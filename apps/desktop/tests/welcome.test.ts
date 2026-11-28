@@ -17,13 +17,15 @@ let defaultDiffLayout = "unified";
 let pendingCategorization = Promise.resolve(null);
 const comparisonStatus = vi.fn();
 let loadWorktreePatches = false;
+const defaultViewportHeight = 700;
+let viewportHeight = defaultViewportHeight;
 beforeEach(() => {
   // Happy DOM does not lay out the scroll viewport.
   const width = 900;
-  const height = 700;
+  viewportHeight = defaultViewportHeight;
   const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
   measure.mockImplementation(function measureViewport(this: HTMLElement) {
-    return this.classList.contains("file-stream") ? new DOMRect(0, 0, width, height) : new DOMRect();
+    return this.classList.contains("file-stream") ? new DOMRect(0, 0, width, viewportHeight) : new DOMRect();
   });
   onTestFinished(() => measure.mockRestore());
 
@@ -1456,4 +1458,43 @@ it("applies global layout changes to an inherited review and reopens an explicit
   await vi.waitFor(() => expect(target.querySelector("#file-review-0 h2 button")).toBeTruthy());
   element(target, "#file-review-0 h2 button").click();
   await vi.waitFor(() => expect(unified()).toBeTruthy());
+});
+
+it("highlights the file reached by scrolling the diff pane", async () => {
+  const shortViewportHeight = 110;
+  viewportHeight = shortViewportHeight;
+  const patches = ["one.txt", "after.txt", "two.txt"].map(path => ({
+    path,
+    status      : "M",
+    previousPath: null,
+    patch       : `@@ -1 +1 @@\n-old content\n+${ path } content\n`,
+    side        : "unstaged",
+    fingerprint : path,
+    reviewed    : false,
+  }));
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce(patches);
+  loadWorktreePatches = true;
+  const target = render();
+  const checkout = await vi.waitFor(() => element(target, "#projects li button"));
+  checkout.click();
+  const activeFile = (): string | null => target.querySelector("[aria-label='Changed files'] [aria-pressed=true]")
+    ?.getAttribute("title") ?? null;
+  await vi.waitFor(() => expect(activeFile()).toBe("one.txt"));
+
+  const stream = element(target, "[aria-label='File diffs']");
+  function scroll(top: number): void {
+    stream.scrollTop = top;
+    stream.dispatchEvent(new Event("scroll"));
+    flushSync();
+  }
+
+  const middle = 100;
+  const beyondEnd = 10_000;
+  scroll(middle);
+  expect(activeFile()).toBe("two.txt");
+  scroll(beyondEnd);
+  expect(activeFile()).toBe("after.txt");
+  scroll(0);
+  expect(activeFile()).toBe("one.txt");
 });

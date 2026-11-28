@@ -87,7 +87,7 @@ let reviewedFiles = $derived(new Set(review?.reviewedFiles));
 let defaultLayout = $state<DiffLayout>("unified");
 let layoutOverride = $state<DiffLayout | null>(null);
 let layout = $derived(layoutOverride ?? defaultLayout);
-let jumpedFileIndex = $state<number | null>(null);
+let activeFileIndex = $state<number | null>(null);
 let reviewSession = $state(0);
 let files = $derived(worktreeReview ?? comparison?.files ?? []);
 let mainCheckout = $derived(projects.find(project => project.id === activeProjectId)?.mainCheckout ?? null);
@@ -98,7 +98,7 @@ const categories = $derived(categorizedFiles?.checkout === mainCheckout && sameP
   : null);
 const groups = $derived(groupFiles(paths, categories ?? []));
 const orderedIndices = $derived([...groups.values()].flatMap(subgroups => [...subgroups.values()].flat()));
-const selectedIndex = $derived(jumpedFileIndex ?? orderedIndices[0] ?? 0);
+const selectedIndex = $derived(activeFileIndex ?? orderedIndices[0] ?? 0);
 const selectedWorktreePatch = $derived(worktreeReview?.[selectedIndex]);
 let error = $state("");
 let busy = $state(false);
@@ -199,19 +199,19 @@ async function closeSettings(): Promise<void> {
   settingsOpen = false;
   await tick();
   const selected = settingsFileIndex;
-  if (selected !== null && selected < files.length && selectedIndex !== selected) jumpedFileIndex = selected;
+  if (selected !== null && selected < files.length && selectedIndex !== selected) activeFileIndex = selected;
 
   settingsFileIndex = null;
   settingsButton?.focus({ preventScroll: true });
 }
 
 function startFileStream(): void {
-  jumpedFileIndex = null;
+  activeFileIndex = null;
   reviewSession++;
 }
 
 function jumpToFile(index: number): void {
-  jumpedFileIndex = index;
+  activeFileIndex = index;
   reviewStream?.jumpTo(index);
 }
 
@@ -286,7 +286,7 @@ function showWorktreeReview(patches: WorktreePatch[], side = selectedWorktreePat
     const samePath = patch.path === selected?.path && patch.pathBytes?.join(",") === pathBytes;
     return patch.side === side && samePath;
   });
-  if (jumpedFileIndex !== null) jumpedFileIndex = index === -1 ? null : index;
+  if (activeFileIndex !== null) activeFileIndex = index === -1 ? null : index;
   openReviewState = {
     kind: "worktree",
     patches,
@@ -642,6 +642,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           {#key reviewSession}
             <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout}
               {layout} patches={patchSummaries} busy={busy || comparisonUpdate === "branch_deleted"}
+              onactivefile={index => { activeFileIndex = index; }}
               onreview={toggleFileReviewed} onstage={stageWorktreePatch} bind:this={reviewStream} />
           {/key}
         {:else}
