@@ -1,9 +1,9 @@
-name: Desktop release
+name: CD
 
 on:
   push:
     tags:
-      - 'desktop@v*'
+      - desktop@v*
   workflow_dispatch:
     inputs:
       tag:
@@ -72,7 +72,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Package Desktop (${{ matrix.platform }})
+    name: Build (${{ matrix.platform }})
     needs: validate
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -121,7 +121,7 @@ jobs:
       - name: Build Desktop installers
         shell: bash
         env:
-          APPLE_SIGNING_IDENTITY: '-'
+          APPLE_SIGNING_IDENTITY: "-"
           TARGET: ${{ matrix.target }}
           BUNDLES: ${{ matrix.bundles }}
         run: pnpm --filter diffest-desktop build --target "$TARGET" --bundles "$BUNDLES" -- --locked

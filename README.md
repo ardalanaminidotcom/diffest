@@ -31,7 +31,7 @@ The script updates the Desktop manifests and Cargo lockfile, then creates a sign
 git push --atomic origin main refs/tags/desktop@v0.1.0
 ```
 
-**Desktop release** builds three ad-hoc-signed macOS DMGs (Apple Silicon, Intel, and Universal), unsigned Windows NSIS and MSI installers for x64 and ARM64, and Linux AppImage, Debian, and RPM packages for x64 and ARM64. Review and publish the GitHub draft after the workflow confirms all 13 assets. Re-run failed jobs or dispatch **Desktop release** from `main` for the same tag to retry infrastructure failures. Use a new version for source fixes. Keep the repository’s **Immutable releases** setting enabled so publication locks the tag and assets. To verify a downloaded installer against the published release, run `gh release verify-asset desktop@v0.1.0 PATH_TO_INSTALLER --repo ardalanaminidotcom/diffest`.
+**CD** builds three ad-hoc-signed macOS DMGs (Apple Silicon, Intel, and Universal), unsigned Windows NSIS and MSI installers for x64 and ARM64, and Linux AppImage, Debian, and RPM packages for x64 and ARM64. Review and publish the GitHub draft after the workflow confirms all 13 assets. Re-run failed jobs or dispatch **CD** from `main` for the same tag to retry infrastructure failures. Use a new version for source fixes. Keep the repository’s **Immutable releases** setting enabled so publication locks the tag and assets. To verify a downloaded installer against the published release, run `gh release verify-asset desktop@v0.1.0 PATH_TO_INSTALLER --repo ardalanaminidotcom/diffest`.
 
 ## 3rd Party Agent Skills Reference
 
