@@ -2,6 +2,11 @@
 
 Diffest desktop application.
 
+> [!WARNING]
+> **Before you download Diffest:** The desktop installers do not have trusted publisher signatures. Windows installers and Linux packages are unsigned. macOS builds are ad-hoc signed and are not notarized. There is currently no active plan to add publisher signing.
+>
+> Download Diffest only from the official Diffest website or this repository’s [GitHub Releases](https://github.com/ardalanaminidotcom/diffest/releases). Avoid mirrors and third-party download sites. macOS Gatekeeper and Windows SmartScreen may warn you, and your system may block installation. If you can’t verify where the file came from or your system blocks it, skip installation. Keep your security protections enabled.
+
 ## Cargo workspace
 
 The desktop app in `apps/desktop/src-tauri` shares the root `Cargo.lock`, release profile, and `target/` directory with other workspace members. Run `cargo new --lib crates/my-crate` from the repository root to create and register a library crate. A default `pnpm build` writes Tauri bundles to `target/release/bundle/`.
