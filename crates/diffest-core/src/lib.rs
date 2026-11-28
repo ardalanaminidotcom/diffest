@@ -73,6 +73,7 @@ pub struct Revisions {
 pub struct Commit {
     pub id: String,
     pub subject: String,
+    pub timestamp: i64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -307,7 +308,15 @@ impl Application {
         let objects = (target == "Working tree")
             .then(|| self.review_objects(&checkout))
             .transpose()?;
-        Self::compare_with_objects(&checkout, base, target, mode, objects.as_ref())
+        let resolved = git::resolve_commit(&checkout, base)?;
+        Self::compare_with_objects(
+            &checkout,
+            &resolved,
+            target,
+            mode,
+            (base, target),
+            objects.as_ref(),
+        )
     }
 
     fn compare_with_objects(
@@ -315,11 +324,10 @@ impl Application {
         base: &str,
         target: &str,
         mode: ComparisonMode,
+        labels: (&str, &str),
         objects: Option<&git::ReviewObjects>,
     ) -> Result<Comparison, String> {
-        let base_label = base.into();
-        let target_label = target.into();
-        let base = git::resolve_commit(checkout, base)?;
+        let base = base.to_owned();
         let head = if objects.is_some() { "HEAD" } else { target };
         let end = git::resolve_commit(checkout, head)?;
         let start = match mode {
@@ -332,8 +340,8 @@ impl Application {
         };
         let files = git::compare_commits(checkout, &start, &end, objects)?;
         Ok(Comparison {
-            base_label,
-            target_label,
+            base_label: labels.0.into(),
+            target_label: labels.1.into(),
             mode,
             base,
             start,

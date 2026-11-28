@@ -152,20 +152,25 @@ function displayedPatch(target: HTMLElement, file?: string): string | null {
     .trimEnd();
 }
 
-function input(target: HTMLElement, selector: string, value: string): void {
+function selectBranch(target: HTMLElement, selector: string, branch: string): void {
   const field = element(target, selector);
-  if (!(field instanceof HTMLInputElement)) throw new TypeError(`Expected an input for ${ selector }`);
+  if (!(field instanceof HTMLSelectElement)) throw new TypeError(`Expected a select for ${ selector }`);
 
-  field.value = value;
-  field.dispatchEvent(new Event("input"));
+  field.value = branch;
+  field.dispatchEvent(new Event("change", { bubbles: true }));
   flushSync();
 }
 
-function chooseSource(target: HTMLElement, revision: string): void {
-  element(target, ".revision-picker .source > summary").click();
+async function chooseBase(target: HTMLElement, branch: string): Promise<void> {
+  const range = await vi.waitFor(() => {
+    const tab = element(target, "#review-tab-range");
+    expect(tab.getAttribute("aria-disabled")).toBe("false");
+    return tab;
+  });
+  range.click();
   flushSync();
-  input(target, "#base", revision);
-  element(target, "#compare button").click();
+  await vi.waitFor(() => expect(target.querySelector<HTMLSelectElement>("#base")?.disabled).toBe(false));
+  selectBranch(target, "#base", branch);
 }
 
 const main = {
@@ -190,8 +195,9 @@ const revisions = {
   branches      : ["main", "topic"],
   commits       : [
     {
-      id     : "abc123",
-      subject: "Initial commit",
+      id       : "abc123",
+      subject  : "Initial commit",
+      timestamp: 1_765_000_000,
     },
   ],
 };
@@ -384,7 +390,7 @@ it("opens the added checkout, switches worktrees, and shows unified patches with
   });
   expect(commands).toHaveBeenCalledWith("open_worktree", { checkout: main.path });
 
-  chooseSource(target, "abc123");
+  await chooseBase(target, "refs/heads/main");
   await vi.waitFor(() => {
     expect(displayedPatch(target)).toBe("+new content");
     expect(target.querySelector(".size-change")?.textContent.trim()).toBe("+1.4 KB");
@@ -392,7 +398,7 @@ it("opens the added checkout, switches worktrees, and shows unified patches with
   });
   expect(commands).toHaveBeenCalledWith("compare_revisions", {
     checkout: main.path,
-    base    : "abc123",
+    base    : "refs/heads/main",
     target  : "HEAD",
     mode    : "between",
   });
@@ -420,14 +426,13 @@ it("opens the added checkout, switches worktrees, and shows unified patches with
     });
   });
 
-  chooseSource(target, "main");
+  await chooseBase(target, "refs/heads/topic");
   await vi.waitFor(() => {
     expect(target.textContent).toContain("No differences.");
   });
   expect(commands).toHaveBeenLastCalledWith("compare_revisions", expect.objectContaining({ mode: "between" }));
 
-  element(target, ".revision-picker .source > summary").click();
-  element(target, ".revision-picker .mode").click();
+  element(target, "#review-panel-range input[type=checkbox]").click();
   await vi.waitFor(() => {
     expect(commands).toHaveBeenLastCalledWith("compare_revisions", expect.objectContaining({ mode: "divergence" }));
   });
@@ -475,7 +480,7 @@ it("reopens a registered project and reports a comparison error", async () => {
     expect(target.querySelector<HTMLDetailsElement>("#projects .project-list details")?.open).toBe(true);
   });
   expect(target.querySelectorAll("#projects .project-list summary")).toHaveLength(2);
-  chooseSource(target, "missing");
+  await chooseBase(target, "refs/heads/topic");
   await vi.waitFor(() => {
     expect(target.querySelector("[role=alert]")?.textContent).toBe("Unknown revision");
   });
@@ -549,46 +554,95 @@ it("opens the default branch comparison and saves its first review mark", async 
   });
 });
 
-it("offers distinct remote branch tips and switches from a clean checkout to a working-tree comparison", async () => {
+it("switches from a clean worktree to a range and reviews a single recent commit", async () => {
+  const references = {
+    ...revisions,
+    commits: [
+      {
+        id       : "def456",
+        subject  : "Follow-up",
+        timestamp: 1_765_000_100,
+      },
+      ...revisions.commits,
+    ],
+    remoteBranches: ["origin/main"],
+  };
   const comparison = {
     baseLabel  : "refs/remotes/origin/main",
-    targetLabel: "Working tree",
+    targetLabel: "HEAD",
     mode       : "between",
     base       : "upstream-tip",
     start      : "upstream-tip",
-    end        : "working-tree",
+    end        : "local-tip",
     files      : [],
-    progress   : null,
+    update     : "current",
   };
   revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce({
     ...revisions,
-    defaultBranch : "refs/heads/main",
-    currentBranch : "refs/heads/main",
-    remoteBranches: ["origin/main"],
+    branches: [],
+    commits : [],
   })
-    .mockResolvedValueOnce(comparison);
+    .mockResolvedValueOnce(references)
+    .mockResolvedValueOnce(comparison)
+    .mockResolvedValueOnce(references)
+    .mockResolvedValueOnce(comparison)
+    .mockResolvedValueOnce({
+      ...comparison,
+      files: [
+        {
+          status      : "A",
+          path        : "initial.txt",
+          previousPath: null,
+          patch       : "+initial\n",
+        },
+      ],
+    });
   const target = render();
-  await vi.waitFor(() => expect(target.querySelector("#projects li button")).toBeTruthy());
-  element(target, "#projects li button").click();
-  await vi.waitFor(() => expect(target.textContent).toContain("Choose a source branch or commit"));
-  element(target, ".revision-picker .target > summary").click();
-  element(target, ".revision-picker .target button[title='Working tree']").click();
+  const checkout = await vi.waitFor(() => element(target, "#projects li button"));
+  checkout.click();
   await vi.waitFor(() => {
-    expect(element(target, ".revision-picker .source > summary").textContent).toContain("HEAD");
-    expect(element(target, ".revision-picker .target > summary").textContent).toContain("Working tree");
+    expect(target.textContent).toContain("No uncommitted changes.");
+    expect(element(target, "#review-tab-worktree").getAttribute("aria-selected")).toBe("true");
   });
-  chooseSource(target, "origin/main");
+
+  await chooseBase(target, "refs/remotes/origin/main");
   await vi.waitFor(() => {
+    expect(target.textContent).toContain("No differences.");
     expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
       checkout: main.path,
       base    : "refs/remotes/origin/main",
-      target  : "Working tree",
+      target  : "HEAD",
       mode    : "between",
     });
   });
+  expect(target.querySelector("#base option[value='abc123']")).toBeNull();
+  expect(target.querySelector("#target option[value='Working tree']")).toBeNull();
+
+  element(target, "#review-tab-commit").click();
+  const latest = await vi.waitFor(() => {
+    const button = element(target, "#review-panel-commit button[title='Follow-up']");
+    expect(button.getAttribute("aria-checked")).toBe("true");
+    return button;
+  });
+  latest.focus();
+  latest.dispatchEvent(new KeyboardEvent("keydown", {
+    key    : "ArrowDown",
+    bubbles: true,
+  }));
+  await vi.waitFor(() => expect(displayedPatch(target)).toBe("+initial"));
+  expect(document.activeElement).toBe(element(target, "#review-panel-commit button[title='Initial commit']"));
+  expect(revisionCommands).toHaveBeenLastCalledWith("open_commit", {
+    checkout: main.path,
+    commit  : "abc123",
+  });
+  expect(element(target, "#changed-files button[title='initial.txt']")).toBeTruthy();
+
+  element(target, "#review-tab-worktree").click();
+  await vi.waitFor(() => expect(target.textContent).toContain("No uncommitted changes."));
+  expect(element(target, "#review-panel-commit").hidden).toBe(true);
 });
 
-it("fetches remote branches in the target picker without rerunning the current comparison", async () => {
+it("fetches remote branches in Range without rerunning the current comparison", async () => {
   const comparison = {
     baseLabel  : "refs/heads/main",
     targetLabel: "HEAD",
@@ -623,32 +677,24 @@ it("fetches remote branches in the target picker without rerunning the current c
   const target = render();
   await vi.waitFor(() => expect(target.querySelector("#projects li button")).toBeTruthy());
   element(target, "#projects li button").click();
-  const picker = ".revision-picker .target";
-  const trigger = `${ picker } > summary`;
-  await vi.waitFor(() => expect(element(target, trigger).textContent).toContain("HEAD"));
-  element(target, trigger).click();
-  flushSync();
-  expect(element(target, picker).textContent).toContain("Recent commits");
-  const fetch = [...target.querySelectorAll<HTMLButtonElement>(`${ picker } button`)]
-    .find(button => button.textContent === "Fetch branches");
-  if (!fetch) throw new Error("Missing Fetch branches button");
+  const picker = "#review-panel-range";
+  await vi.waitFor(() => expect(target.querySelector<HTMLSelectElement>("#target")?.value).toBe("HEAD"));
+  const fetch = element(target, `${ picker } button`);
+  const release = "#target option[value='refs/remotes/origin/release']";
   fetch.click();
-  const release = `${ picker } button[title='origin/release']`;
   await vi.waitFor(() => expect(target.querySelector(release)).toBeTruthy());
   expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path });
   expect(element(target, picker).textContent).toContain("One remote could not be reached");
   fetch.click();
   await vi.waitFor(() => expect(element(target, picker).textContent).toContain("Branches updated."));
   expect(revisionCommands).toHaveBeenLastCalledWith("fetch_revisions", { checkout: main.path });
-  expect(element(target, trigger).textContent).toContain("HEAD");
-  input(target, `${ picker } input`, "release");
-  expect(element(target, picker).textContent).not.toContain("Recent commits");
-  element(target, release).click();
+  expect(target.querySelector<HTMLSelectElement>("#target")?.value).toBe("HEAD");
+  selectBranch(target, "#target", "refs/remotes/origin/release");
   await vi.waitFor(() => expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
     checkout: main.path,
     base    : "refs/heads/main",
     target  : "refs/remotes/origin/release",
-    mode    : "between",
+    mode    : "divergence",
   }));
 });
 
@@ -732,7 +778,7 @@ it("saves the displayed comparison and resumes shared review progress from anoth
     expect(target.querySelector("#base")).toBeTruthy();
   });
 
-  chooseSource(target, "refs/heads/main");
+  await chooseBase(target, "refs/heads/main");
   await vi.waitFor(() => {
     expect(displayedPatch(target)).toBe("+first");
   });
@@ -765,7 +811,7 @@ it("saves the displayed comparison and resumes shared review progress from anoth
   await vi.waitFor(() => {
     expect(target.querySelector("[aria-label='File diffs']")).toBeNull();
   });
-  chooseSource(target, "refs/heads/main");
+  await chooseBase(target, "refs/heads/main");
   await vi.waitFor(() => {
     expect(displayedPatch(target, "#file-review-0")).toBeNull();
     expect(displayedPatch(target, "#file-review-1")).toBe("+second");
@@ -866,7 +912,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
   await vi.waitFor(() => {
     expect(target.querySelector(worktree)?.textContent).toContain("main");
   });
-  expect(target.querySelector("#changed-files")).toBeNull();
+  expect(target.querySelector("#changed-files [aria-label='Changed files'] button")).toBeNull();
   element(target, worktree).click();
   await vi.waitFor(() => {
     expect(target.querySelector("#worktree-review")).toBeTruthy();
@@ -944,7 +990,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
   element(target, "aside ul li:nth-child(2) button").click();
   await vi.waitFor(() => {
     expect(target.textContent).toContain("No uncommitted changes.");
-    expect(target.querySelector("#changed-files")).toBeNull();
+    expect(target.querySelector("#changed-files [aria-label='Changed files'] button")).toBeNull();
   });
   expect(commands).toHaveBeenLastCalledWith("open_worktree_review", { checkout: linked.path });
   element(target, worktree).click();
@@ -1022,7 +1068,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   await vi.waitFor(() => expect(target.querySelector("aside ul button")).toBeTruthy());
   element(target, "aside ul button").click();
   await vi.waitFor(() => expect(target.querySelector("#worktree-review")).toBeTruthy());
-  expect(element(target, ".revision-picker .target > summary").getAttribute("aria-label")).toBe("Target Working tree");
+  expect(element(target, "#review-tab-worktree").getAttribute("aria-selected")).toBe("true");
   const sharedFile = "#file-review-0";
   await vi.waitFor(() => expect(element(target, `${ sharedFile } h2 button`).getAttribute("aria-expanded")).toBe("false"));
   element(target, `${ sharedFile } h2 button`).click();
@@ -1196,7 +1242,7 @@ it("scopes the dedicated settings screen and returns to the same review position
   await vi.waitFor(() => expect(target.querySelector(worktree)).toBeTruthy());
   element(target, worktree).click();
   await vi.waitFor(() => expect(target.querySelector("#base")).toBeTruthy());
-  chooseSource(target, "abc123");
+  await chooseBase(target, "refs/heads/main");
   const secondFile = "[aria-label='Changed files'] button[title='two.txt']";
   await vi.waitFor(() => expect(target.querySelector(secondFile)).toBeTruthy());
   element(target, secondFile).click();
@@ -1369,7 +1415,7 @@ it("applies global layout changes to an inherited review and reopens an explicit
   await vi.waitFor(() => expect(target.querySelector("aside ul button")).toBeTruthy());
   element(target, "aside ul button").click();
   await vi.waitFor(() => expect(target.querySelector("#base")).toBeTruthy());
-  chooseSource(target, "abc123");
+  await chooseBase(target, "refs/heads/main");
   const unified = (): Element | undefined => diffPanes(target, "[data-diff-type=single]").at(0);
   const split = (): Element | undefined => diffPanes(target, "[data-diff-type=split]").at(0);
   await vi.waitFor(() => expect(unified()).toBeTruthy());
@@ -1404,7 +1450,7 @@ it("applies global layout changes to an inherited review and reopens an explicit
 
   element(target, "aside ul button").click();
   await vi.waitFor(() => expect(unified()).toBeUndefined());
-  chooseSource(target, "abc123");
+  await chooseBase(target, "refs/heads/main");
   await vi.waitFor(() => expect(target.querySelector("#file-review-0 h2 button")).toBeTruthy());
   element(target, "#file-review-0 h2 button").click();
   await vi.waitFor(() => expect(unified()).toBeTruthy());

@@ -142,11 +142,32 @@ impl Application {
         mode: ComparisonMode,
         refresh: bool,
     ) -> Result<ComparisonSession, String> {
+        let selection = ReviewSelection::resolve(checkout, base, target, mode)?;
+        self.open_selection(checkout, selection, (base, target), refresh)
+    }
+
+    pub fn open_commit(&self, checkout: &Path, commit: &str) -> Result<ComparisonSession, String> {
+        let target = git::resolve_commit(checkout, commit)?;
+        let base = git::commit_base(checkout, &target)?;
+        let selection = ReviewSelection {
+            base,
+            target,
+            mode: ComparisonMode::Between,
+        };
+        self.open_selection(checkout, selection, ("Parent", commit), false)
+    }
+
+    fn open_selection(
+        &self,
+        checkout: &Path,
+        selection: ReviewSelection,
+        labels: (&str, &str),
+        refresh: bool,
+    ) -> Result<ComparisonSession, String> {
         let mut active = self
             .active_review
             .lock()
             .map_err(|error| error.to_string())?;
-        let selection = ReviewSelection::resolve(checkout, base, target, mode)?;
         let worktree = selection.worktree(checkout)?;
         let mut connection = self.connect()?;
         let project = project_id(&connection, checkout)?;
@@ -178,6 +199,11 @@ impl Application {
                 }
                 saved => {
                     let checkout = git::checkout_root(checkout)?;
+                    let base = if is_branch(&selection.base) {
+                        git::resolve_commit(&checkout, &selection.base)?
+                    } else {
+                        selection.base.clone()
+                    };
                     let storage = if worktree.is_empty() {
                         None
                     } else {
@@ -201,9 +227,10 @@ impl Application {
                     };
                     let latest = Self::compare_with_objects(
                         &checkout,
-                        &selection.base,
+                        &base,
                         &selection.target,
-                        mode,
+                        selection.mode,
+                        labels,
                         storage.as_ref().map(|(_, objects)| objects),
                     )?;
                     snapshot = storage.map(|(storage, objects)| {
@@ -259,8 +286,8 @@ impl Application {
                     (latest, progress)
                 }
             };
-            comparison.base_label = base.to_owned();
-            comparison.target_label = target.to_owned();
+            comparison.base_label = labels.0.to_owned();
+            comparison.target_label = labels.1.to_owned();
             let next = progress.as_ref().map(|progress| progress.summary.id);
             if *active != next {
                 finish_review(&db, *active).map_err(storage_error)?;

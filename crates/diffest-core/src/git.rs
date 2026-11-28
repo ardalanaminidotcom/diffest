@@ -120,6 +120,7 @@ fn git_with_storage(
         GIT_OUTPUT_LIMIT
     };
     let mut child = command
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -434,7 +435,7 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
         "--no-decorate",
         "--color=never",
         "-z",
-        "--format=%H%x00%s",
+        "--format=%H%x00%ct%x00%s",
     ];
     if resolve_commit(checkout, "HEAD").is_ok() {
         args.push("HEAD");
@@ -445,10 +446,15 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
     let mut fields = output.split_terminator('\0');
     let mut commits = Vec::new();
     while let Some(id) = fields.next() {
+        let timestamp = fields
+            .next()
+            .and_then(|value| value.parse().ok())
+            .ok_or("Unexpected commit timestamp from Git log")?;
         let subject = fields.next().ok_or("Unexpected output from Git log")?;
         commits.push(Commit {
             id: id.into(),
             subject: subject.into(),
+            timestamp,
         });
     }
     Ok(Revisions {
@@ -496,6 +502,22 @@ pub(crate) fn resolve_tree(
         objects,
     )?;
     Ok(String::from_utf8_lossy(&output).trim_end().into())
+}
+
+pub(crate) fn commit_base(checkout: &Path, commit: &str) -> Result<String, String> {
+    let object = git(checkout, &["cat-file", "commit", commit])?;
+    let parent = object
+        .split(|&byte| byte == b'\n')
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| line.strip_prefix(b"parent "));
+    if let Some(parent) = parent {
+        let parent = std::str::from_utf8(parent).map_err(|error| error.to_string())?;
+        return resolve_commit(checkout, parent)
+            .map_err(|error| format!("The commit's first parent is unavailable. {error}"));
+    }
+
+    let empty = git(checkout, &["hash-object", "-t", "tree", "--stdin"])?;
+    Ok(String::from_utf8_lossy(&empty).trim_end().to_owned())
 }
 
 pub(crate) fn merge_base(checkout: &Path, base: &str, target: &str) -> Result<String, String> {

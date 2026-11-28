@@ -3,13 +3,13 @@ import type {
   ChangedFile,
   CommitReviewProgress,
   Comparison,
-  ComparisonMode,
   ComparisonSession,
   ComparisonUpdate,
   DiffLayout,
   Project,
   Registration,
   ReviewSelection,
+  ReviewTab,
   Revisions,
   StageWorktreePatchResult,
   WorktreePatch,
@@ -26,8 +26,8 @@ import {
 import CategorySettings from "../lib/category-settings.svelte";
 import { fileName } from "../lib/file-details.js";
 import { parseReviewPatch } from "../lib/patch.js";
+import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
-import RevisionPicker from "../lib/revision-picker.svelte";
 
 const statusLabels: Record<string, string> = {
   A: "Added",
@@ -51,11 +51,6 @@ type OpenReview
     patches: WorktreePatch[];
   };
 
-interface ComparisonOptions {
-  mode: ComparisonMode;
-  refresh?: ReviewSelection | null;
-}
-
 interface CategorizedFiles {
   checkout: string | null;
   paths: string[];
@@ -76,10 +71,14 @@ let projects = $state<Project[]>([]);
 let activeCheckout = $state("");
 let activeProjectId = $state<number>();
 let revisions = $state<Revisions>();
-let base = $state("");
-let target = $state("HEAD");
+let reviewTab = $state<ReviewTab>("worktree");
+let selectedCommit = $state("");
+let range = $state<ReviewSelection>({
+  base  : "",
+  target: "HEAD",
+  mode  : "between",
+});
 let fetchStatus = $state("");
-let mode = $state<ComparisonMode>("between");
 let openReviewState = $state<OpenReview | null>(null);
 let comparison = $derived(openReviewState?.kind === "comparison" ? openReviewState.comparison : null);
 let review = $derived(openReviewState?.kind === "comparison" ? openReviewState.progress : null);
@@ -106,7 +105,6 @@ let busy = $state(false);
 let comparisonUpdate = $state<ComparisonUpdate>("current");
 const comparisonUpdateInterval = 5000;
 let checkingUpdate = false;
-let sourceOpen = $state(false);
 let filesCollapsed = $state(false);
 const filesAction = $derived(filesCollapsed ? "Open Files sidebar" : "Collapse Files sidebar");
 let projectsCollapsed = $state(false);
@@ -260,9 +258,12 @@ onMount(() => {
   return () => globalThis.clearInterval(timer);
 });
 
-async function leaveComparison(): Promise<void> {
+async function leaveReview(): Promise<void> {
   if (openReviewState?.kind === "comparison") await invoke("leave_comparison_review");
   comparisonUpdate = "current";
+  openReviewState = null;
+  layoutOverride = null;
+  startFileStream();
 }
 
 function readReviewLayout(path: string, id: number | null): Promise<DiffLayout | null> {
@@ -292,79 +293,106 @@ function showWorktreeReview(patches: WorktreePatch[], side = selectedWorktreePat
   };
 }
 
-async function displayComparison(
-  source: string,
-  destination: string,
-  { mode: comparisonMode, refresh }: ComparisonOptions,
-): Promise<void> {
-  if (!source) {
-    await leaveComparison();
-    layoutOverride = null;
-    openReviewState = null;
-  } else if (!refresh && destination === "Working tree" && (source === "HEAD" || source === revisions?.currentBranch)) {
-    const patches = await invoke<WorktreePatch[]>("open_worktree_review", { checkout: activeCheckout });
-    const override = await readReviewLayout(activeCheckout, null);
-    await leaveComparison();
-    layoutOverride = override;
-    showWorktreeReview(patches);
-  } else {
-    const { progress, selection, update, layout: override, ...displayed }
-      = await invoke<ComparisonSession>("compare_revisions", {
-        checkout: activeCheckout,
-        base    : refresh?.base ?? source,
-        target  : refresh?.target ?? destination,
-        mode    : comparisonMode,
-        ...refresh ? { refresh: true } : {},
-      });
-    layoutOverride = override ?? (refresh ? layoutOverride : null);
-    openReviewState = {
-      kind      : "comparison",
-      comparison: displayed,
-      progress  : progress ?? null,
-      selection,
-    };
-    comparisonUpdate = update;
-  }
-  base = source;
-  target = destination;
-  mode = comparisonMode;
-  filesCollapsed = false;
+function showComparison(session: ComparisonSession, preserveLayout = false): void {
+  const { progress, selection, update, layout: override, ...displayed } = session;
+  layoutOverride = override ?? (preserveLayout ? layoutOverride : null);
+  openReviewState = {
+    kind      : "comparison",
+    comparison: displayed,
+    progress  : progress ?? null,
+    selection,
+  };
+  comparisonUpdate = update;
   startFileStream();
 }
 
-function compare(source: string, destination: string, comparisonMode: ComparisonMode): void {
-  void run(() => displayComparison(source, destination, { mode: comparisonMode }));
+async function displayRange(next: ReviewSelection, refresh = false): Promise<void> {
+  if (next.base) {
+    const selection = refresh && openReviewState?.kind === "comparison" ? openReviewState.selection : null;
+    const session = await invoke<ComparisonSession>("compare_revisions", {
+      checkout: activeCheckout,
+      base    : selection?.base ?? next.base,
+      target  : selection?.target ?? next.target,
+      mode    : next.mode,
+      ...refresh ? { refresh: true } : {},
+    });
+    showComparison(session, refresh);
+  }
+  range = next;
+}
+
+async function displayCommit(commit: string): Promise<void> {
+  if (commit) {
+    const session = await invoke<ComparisonSession>("open_commit", {
+      checkout: activeCheckout,
+      commit,
+    });
+    showComparison(session, commit === selectedCommit);
+  }
+  selectedCommit = commit;
+}
+
+async function displayWorktree(): Promise<void> {
+  const patches = await invoke<WorktreePatch[]>("open_worktree_review", { checkout: activeCheckout });
+  layoutOverride = patches.length > 0 ? await readReviewLayout(activeCheckout, null) : null;
+  showWorktreeReview(patches);
+}
+
+async function updateRevisions(): Promise<void> {
+  revisions = await invoke<Revisions>("open_worktree", { checkout: activeCheckout });
+}
+
+async function loadCommitReview(): Promise<void> {
+  await updateRevisions();
+  const commits = revisions?.commits ?? [];
+  const selected = commits.find(commit => commit.id === selectedCommit) ?? commits[0];
+  if (!selected) await leaveReview();
+  await displayCommit(selected?.id ?? "");
+}
+
+function selectReviewTab(tab: ReviewTab): void {
+  if (tab === reviewTab) return;
+
+  void run(async () => {
+    await leaveReview();
+    reviewTab = tab;
+
+    if (tab === "range") {
+      if (!revisions?.commits.length) await updateRevisions();
+      await displayRange(range);
+      return;
+    }
+    await (tab === "worktree" ? displayWorktree() : loadCommitReview());
+  });
+}
+
+function compare(next: ReviewSelection): void {
+  void run(() => displayRange(next));
+}
+
+function chooseCommit(commit: string): void {
+  if (commit !== selectedCommit || !comparison) void run(() => displayCommit(commit));
 }
 
 async function openWorktree(path: string, projectId: number): Promise<void> {
   const nextRevisions = await invoke<Revisions>("open_worktree", { checkout: path });
-  await leaveComparison();
-  layoutOverride = null;
+  await leaveReview();
   filesCollapsed = false;
   revisions = nextRevisions;
   activeCheckout = path;
   fetchStatus = "";
   activeProjectId = projectId;
-  base = "";
-  target = "HEAD";
-  mode = "between";
-  sourceOpen = false;
-  openReviewState = null;
-  startFileStream();
-
   const { defaultBranch, currentBranch } = nextRevisions;
-  if (defaultBranch && currentBranch !== defaultBranch) {
-    await displayComparison(defaultBranch, "HEAD", { mode: "divergence" });
-    return;
-  }
+  const base = defaultBranch === currentBranch ? "" : defaultBranch ?? "";
+  range = {
+    base,
+    target: "HEAD",
+    mode  : base ? "divergence" : "between",
+  };
+  selectedCommit = "";
+  reviewTab = base ? "range" : "worktree";
 
-  const patches = await invoke<WorktreePatch[]>("open_worktree_review", { checkout: path });
-  if (patches.length > 0) {
-    layoutOverride = await readReviewLayout(path, null);
-    base = "HEAD";
-    target = "Working tree";
-  }
-  showWorktreeReview(patches);
+  await (reviewTab === "range" ? displayRange(range) : displayWorktree());
 }
 
 function addProject(): void {
@@ -426,25 +454,11 @@ function fetchBranches(): void {
 }
 
 function refreshComparison(): void {
-  const projectId = activeProjectId;
-  if (!base && projectId) {
-    void run(() => openWorktree(activeCheckout, projectId));
-    return;
-  }
-  if (target !== "Working tree" || !worktreeReview) {
-    if (base) {
-      const selection = openReviewState?.kind === "comparison" ? openReviewState.selection : null;
-      void run(() => displayComparison(base, target, {
-        mode,
-        refresh: selection,
-      }));
-    }
-    return;
-  }
   void run(async () => {
-    const patches = await invoke<WorktreePatch[]>("open_worktree_review", { checkout: activeCheckout });
-    layoutOverride = await readReviewLayout(activeCheckout, null);
-    showWorktreeReview(patches);
+    if (reviewTab === "worktree") await displayWorktree();
+    else if (reviewTab === "commit") await loadCommitReview();
+    else if (range.base) await displayRange(range, !!comparison);
+    else await updateRevisions();
   });
 }
 
@@ -519,10 +533,6 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <span class="truncate text-muted">Local Git review</span>
       {/if}
       <div class="ms-auto flex min-w-0 shrink items-center gap-[0.45rem] wrap-toolbar:flex-wrap">
-        {#if revisions}
-          <RevisionPicker {revisions} source={base} {target} {mode} {busy} {fetchStatus}
-            bind:sourceOpen oncompare={compare} onfetch={fetchBranches} />
-        {/if}
         {#if files.length}
           <div class="flex rounded-[5px] border border-divider" role="group" aria-label="Diff layout">
             <button class="control workspace-button rounded-none border-0 bg-transparent text-[0.85rem] aria-pressed:bg-selection aria-pressed:text-accent"
@@ -542,13 +552,13 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             </span>
           {/if}
           <button id="worktree-review" class="control workspace-button flex-none p-[0.23rem] text-[0.85rem] enabled:hover:bg-toolbar" type="button" onclick={refreshComparison}
-            aria-label="Refresh comparison" title="Refresh comparison" disabled={busy || comparisonUpdate === "branch_deleted"}>
+            aria-label="Refresh review" title="Refresh review" disabled={busy || comparisonUpdate === "branch_deleted"}>
             <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M13 7a5 5 0 1 0-.5 4M13 3v4H9" /></svg>
           </button>
         {/if}
       </div>
     </div>
-    {#if files.length}
+    {#if revisions}
       <button class="control workspace-button p-[0.23rem] text-[0.85rem] enabled:hover:bg-toolbar aria-expanded:bg-selection aria-expanded:text-accent" type="button" aria-controls="changed-files"
         aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
         onclick={(event) => {
@@ -620,20 +630,34 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     {#if error}
       <p class="m-0 bg-removed px-[0.85rem] py-[0.55rem] wrap-anywhere text-removed-ink" role="alert">{error}</p>
     {/if}
-    {#if files.length}
+    {#if revisions}
       <!-- Keep the pane full width during collapse without animating when Projects resizes the workspace. -->
       <div class={[
         "grid min-h-0 min-w-0 flex-1 transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
-        "[--files-width:max(12rem,32cqw)] compact:[--files-width:max(9rem,34cqw)]",
-        filesCollapsed ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_max(12rem,32%)] compact:grid-cols-[minmax(0,1fr)_max(9rem,34%)]",
+        "[--files-width:min(100cqw,max(16rem,32cqw))] compact:[--files-width:min(100cqw,max(11rem,38cqw))]",
+        filesCollapsed ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_var(--files-width)]",
       ]}>
-        {#key reviewSession}
-          <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout}
-            {layout} patches={patchSummaries} busy={busy || comparisonUpdate === "branch_deleted"}
-            onreview={toggleFileReviewed} onstage={stageWorktreePatch} bind:this={reviewStream} />
-        {/key}
+        {#if files.length}
+          {#key reviewSession}
+            <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout}
+              {layout} patches={patchSummaries} busy={busy || comparisonUpdate === "branch_deleted"}
+              onreview={toggleFileReviewed} onstage={stageWorktreePatch} bind:this={reviewStream} />
+          {/key}
+        {:else}
+          <div class="min-w-0 overflow-auto p-5">
+            {#if busy}
+              <p class="m-0 text-muted">Loading review…</p>
+            {:else if openReviewState}
+              <h2 class="m-0 text-[1.1rem]">{worktreeReview ? "No uncommitted changes." : "No differences."}</h2>
+            {:else if !error}
+              <h2 class="m-0 text-[1.1rem]">{reviewTab === "range" ? "Choose branches to compare." : "No commits yet."}</h2>
+            {/if}
+          </div>
+        {/if}
         <div class="flex min-h-0 min-w-0 justify-end overflow-clip">
           <aside id="changed-files" class="box-border w-(--files-width) flex-none overflow-auto border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
+            <ReviewSelector tab={reviewTab} {revisions} {range} commit={selectedCommit} patches={worktreeReview}
+              {busy} {fetchStatus} onselect={selectReviewTab} oncompare={compare} oncommit={chooseCommit} onfetch={fetchBranches} />
             <header class="sticky top-0 z-1 bg-surface px-[0.8rem] pt-[0.7rem] pb-[0.4rem]">
               <div class="flex items-center gap-[0.4rem]">
                 <strong>Files <span class="font-normal text-muted">{files.length}</span></strong>
@@ -645,10 +669,14 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                   </span>
                 {/if}
               </div>
-              <p id="review-progress" class="m-0 text-[0.8rem] text-muted" role="status">{reviewStatus(files.length, reviewedFileCount)}</p>
-              <progress class="mbs-[0.4rem] mbe-[0.2rem] block h-[0.2rem] w-full appearance-none overflow-hidden rounded-xs border-0 bg-divider
-                [&::-webkit-progress-bar]:bg-divider [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent"
-                aria-label="Review progress" value={reviewedFileCount} max={files.length}></progress>
+              {#if files.length || review}
+                <p id="review-progress" class="m-0 text-[0.8rem] text-muted" role="status">{reviewStatus(files.length, reviewedFileCount)}</p>
+              {/if}
+              {#if files.length}
+                <progress class="mbs-[0.4rem] mbe-[0.2rem] block h-[0.2rem] w-full appearance-none overflow-hidden rounded-xs border-0 bg-divider
+                  [&::-webkit-progress-bar]:bg-divider [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent"
+                  aria-label="Review progress" value={reviewedFileCount} max={files.length}></progress>
+              {/if}
             </header>
             <CategorizedFileTree {groups} {patchSummaries}>
               {#snippet entry(index)}
@@ -692,20 +720,10 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           </aside>
         </div>
       </div>
-    {:else if openReviewState}
-      <div class="p-5">
-        <h2 class="m-0 mbe-[0.35rem] text-[1.1rem]">{worktreeReview ? "No uncommitted changes." : "No differences."}</h2>
-        {#if !base}
-          <p class="m-0 text-muted">Choose a source branch or commit to compare with HEAD.</p>
-          <button class="control workspace-button enabled:hover:bg-toolbar" type="button" onclick={() => sourceOpen = true} disabled={busy}>Choose source</button>
-        {:else if review}
-          <p id="review-progress" class="m-0 text-[0.8rem] text-muted" role="status">{reviewStatus(0, 0)}</p>
-        {/if}
-      </div>
     {:else}
       <div class="p-5">
-        <h2 class="m-0 mbe-[0.35rem] text-[1.1rem]">{revisions ? "Start a review" : "Open a local checkout"}</h2>
-        <p class="m-0 text-muted">{revisions ? "Choose a source branch or commit to compare with HEAD." : "Add a checkout or select a worktree from Projects."}</p>
+        <h2 class="m-0 mbe-[0.35rem] text-[1.1rem]">Open a local checkout</h2>
+        <p class="m-0 text-muted">Add a checkout or select a worktree from Projects.</p>
       </div>
     {/if}
   </section>

@@ -21,6 +21,7 @@ interface Registration {
 interface Commit {
   id: string;
   subject: string;
+  timestamp: number;
 }
 
 interface Revisions {
@@ -98,6 +99,8 @@ interface ReviewRetention {
   overrideDays: number | null;
 }
 
+type ReviewTab = "worktree" | "range" | "commit";
+
 type DiffLayout = "unified" | "split";
 
 type ComparisonMode = "between" | "divergence";
@@ -106,7 +109,6 @@ export type {
   ChangedFile,
   CommitReviewProgress,
   Comparison,
-  ComparisonMode,
   ComparisonSession,
   ComparisonUpdate,
   DiffLayout,
@@ -114,6 +116,7 @@ export type {
   Registration,
   ReviewRetention,
   ReviewSelection,
+  ReviewTab,
   Revisions,
   StageWorktreePatchResult,
   WorktreePatch,
