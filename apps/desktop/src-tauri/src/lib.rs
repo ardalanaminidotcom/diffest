@@ -70,6 +70,16 @@ async fn compare_revisions(
 }
 
 #[tauri::command]
+async fn open_commit(
+    app: State<'_, Application>,
+    checkout: PathBuf,
+    commit: String,
+) -> Result<ComparisonSession, String> {
+    let checkout = app.require_registered_checkout(&checkout, false)?;
+    app.open_commit(&checkout, &commit)
+}
+
+#[tauri::command]
 async fn start_commit_review(
     app: State<'_, Application>,
     checkout: PathBuf,
@@ -218,6 +228,7 @@ pub fn run() {
             open_worktree,
             fetch_revisions,
             compare_revisions,
+            open_commit,
             start_commit_review,
             comparison_update,
             leave_comparison_review,

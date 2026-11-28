@@ -1310,3 +1310,52 @@ fn pinned_commit_progress_expires_with_project_limits_and_clears_on_completion()
     );
     assert!(open().progress.is_none());
 }
+
+#[test]
+fn commit_reviews_show_only_the_selected_commit_and_support_the_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    fs::write(main.join("first.txt"), "first\n").unwrap();
+    fs::write(main.join("other.txt"), "other\n").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-m", "First"]);
+    let root = git(&main, &["rev-parse", "HEAD"]);
+    fs::write(main.join("second.txt"), "second\n").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-m", "Second"]);
+
+    let app = Application::new(temp.path().join("reviews.sqlite3"));
+    app.register_project(&main).unwrap();
+    let latest = app.open_commit(&main, "HEAD").unwrap().comparison;
+    assert_eq!(latest.start, root);
+    assert_eq!(latest.files.len(), 1);
+    assert_eq!(latest.files[0].path, "second.txt");
+
+    let initial = app.open_commit(&main, &root).unwrap();
+    assert_eq!(initial.comparison.files.len(), 2);
+    assert_eq!(initial.comparison.files[0].path, "first.txt");
+    assert!(initial.comparison.files[0].patch.contains("+first"));
+    app.start_comparison_review(&main, &initial.selection, &initial.comparison, None, 0)
+        .unwrap();
+    app.leave_comparison_review().unwrap();
+    let reopened = app.open_commit(&main, &root).unwrap();
+    assert_eq!(reopened.progress.unwrap().reviewed_files, [0]);
+}
+
+#[test]
+fn shallow_commit_reviews_report_the_missing_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    git(&main, &["commit", "--allow-empty", "-m", "First"]);
+    git(&main, &["commit", "--allow-empty", "-m", "Second"]);
+    git(
+        temp.path(),
+        &["clone", "--no-local", "--depth", "1", "project", "shallow"],
+    );
+
+    let shallow = temp.path().join("shallow");
+    let app = Application::new(temp.path().join("reviews.sqlite3"));
+    app.register_project(&shallow).unwrap();
+    let error = app.open_commit(&shallow, "HEAD").err().unwrap();
+    assert!(error.contains("first parent is unavailable"));
+}

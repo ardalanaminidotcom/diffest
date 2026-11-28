@@ -2,7 +2,13 @@
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { ReviewPatch } from "./patch.js";
 import type { ChangedFile, Comparison, DiffLayout, WorktreePatch } from "./revisions.js";
-import { type CodeViewItem, type CodeViewOptions, CodeView, DEFAULT_CODE_VIEW_FILE_METRICS } from "@pierre/diffs";
+import {
+  type CodeViewItem,
+  type CodeViewOptions,
+  CodeView,
+  DEFAULT_CODE_VIEW_FILE_METRICS,
+  DEFAULT_CODE_VIEW_LAYOUT,
+} from "@pierre/diffs";
 import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
@@ -19,6 +25,7 @@ interface Properties {
   layout: DiffLayout;
   patches: ReviewPatch[];
   busy: boolean;
+  onactivefile(index: number): void;
   onreview(index: number): void;
   onstage(patch: WorktreePatch): void;
 }
@@ -34,7 +41,8 @@ interface MountedFile {
 }
 
 const {
-  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, patches, busy, onreview, onstage,
+  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, patches, busy,
+  onactivefile, onreview, onstage,
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
 const itemsById = new Map<string, VersionedItem>();
@@ -43,6 +51,14 @@ let root: HTMLElement;
 let viewer: CodeView | null = null;
 let pendingFocus: string | null = null;
 let retainedFocus: HTMLElement | null = null;
+let jumpedFile: string | null = null;
+let hasScrolled = false;
+let activeFileSyncQueued = false;
+const activeFileViewportFraction = 0.2;
+
+function fileId(index: number): string {
+  return worktree?.[index]?.fingerprint ?? String(index);
+}
 
 const entries = $derived.by(() => {
   const result = new Map<string, ReviewEntry>();
@@ -51,7 +67,7 @@ const entries = $derived.by(() => {
     const patch = worktree?.[index];
     const category = categories === null ? null : categories[index]?.category;
     const reviewed = patch?.reviewed ?? reviewedFiles.has(index);
-    const id = patch?.fingerprint ?? String(index);
+    const id = fileId(index);
     const collapseByDefault = reviewed || category === generatedCategory;
     result.set(id, {
       id,
@@ -172,6 +188,42 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
   });
 }
 
+function trackActiveFile(scrollTop: number, view: CodeView): void {
+  const lastIndex = order.at(-1);
+  if (lastIndex == null) return;
+
+  const height = view.getHeight();
+
+  // CodeView uses its default padding and no footer here. Use logical scroll coordinates
+  // so the end of a physical scroll page isn't mistaken for the end of a long review.
+  const contentHeight = view.getItemTopOffset() + view.getScrollHeight() + DEFAULT_CODE_VIEW_LAYOUT.paddingBottom;
+  const maximum = Math.max(0, contentHeight - height);
+  const jumpTop = jumpedFile === null ? null : view.getTopForItem(jumpedFile);
+
+  // Preserve a clicked file even when the jump is clamped at the end of the review.
+  if (typeof jumpTop === "number" && Math.abs(scrollTop - Math.min(maximum, jumpTop)) < 1) return;
+  jumpedFile = null;
+
+  if (maximum > 0 && scrollTop >= maximum - 1) {
+    onactivefile(lastIndex);
+    return;
+  }
+
+  // Use CodeView's logical positions so offscreen files and sticky headers don't affect the lookup.
+  const viewportOffset = height * activeFileViewportFraction;
+  const marker = scrollTop + viewportOffset;
+  let low = 0;
+  let high = order.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    const top = view.getTopForItem(fileId(order[mid]));
+    if (typeof top !== "number") return;
+    if (top <= marker) low = mid + 1;
+    else high = mid;
+  }
+  onactivefile(order[Math.max(0, low - 1)]);
+}
+
 onMount(() => {
   const header = root.ownerDocument.createElement("p");
   header.className = "m-0 px-2 pb-2 text-[0.8rem] text-muted";
@@ -203,12 +255,23 @@ onMount(() => {
         if (initial) mountControls(host, initial);
       }
       if (pendingFocus === id || retainedFocus) void tick().then(restoreFocus);
+      if (hasScrolled && !activeFileSyncQueued) {
+        activeFileSyncQueued = true;
+
+        // CodeView measures newly rendered files before this microtask runs.
+        globalThis.queueMicrotask(() => {
+          activeFileSyncQueued = false;
+          if (viewer) trackActiveFile(viewer.getScrollTop(), viewer);
+        });
+      }
     },
   };
   const view = new CodeView(options);
   viewer = view;
   view.setup(root);
-  const unsubscribe = view.subscribeToScroll(() => {
+  const unsubscribe = view.subscribeToScroll((scrollTop) => {
+    hasScrolled = true;
+    trackActiveFile(scrollTop, view);
     if (pendingFocus !== null) void tick().then(restoreFocus);
   });
 
@@ -258,9 +321,10 @@ onMount(() => {
 });
 
 export function jumpTo(index: number): void {
-  const id = worktree?.[index]?.fingerprint ?? String(index);
+  const id = fileId(index);
   pendingFocus = id;
   retainedFocus = null;
+  jumpedFile = id;
   viewer?.scrollTo({
     type : "item",
     id,
