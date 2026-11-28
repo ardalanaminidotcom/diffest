@@ -533,6 +533,17 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <span class="truncate text-muted">Local Git review</span>
       {/if}
       <div class="ms-auto flex min-w-0 shrink items-center gap-[0.45rem] wrap-toolbar:flex-wrap">
+        {#if revisions}
+          {#if comparisonUpdate === "available" || comparisonUpdate === "branch_deleted"}
+            <span class="text-[0.75rem] whitespace-nowrap text-accent" role="status">
+              {comparisonUpdate === "available" ? "Update available" : "Branch deleted"}
+            </span>
+          {/if}
+          <button id="worktree-review" class="control workspace-button flex-none p-[0.23rem] text-[0.85rem] enabled:hover:bg-toolbar" type="button" onclick={refreshComparison}
+            aria-label="Refresh review" title="Refresh review" disabled={busy || comparisonUpdate === "branch_deleted"}>
+            <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M13 7a5 5 0 1 0-.5 4M13 3v4H9" /></svg>
+          </button>
+        {/if}
         {#if files.length}
           <div class="flex rounded-[5px] border border-divider" role="group" aria-label="Diff layout">
             <button class="control workspace-button rounded-none border-0 bg-transparent text-[0.85rem] aria-pressed:bg-selection aria-pressed:text-accent"
@@ -544,17 +555,6 @@ function stageWorktreePatch(patch: WorktreePatch): void {
               Split
             </button>
           </div>
-        {/if}
-        {#if revisions}
-          {#if comparisonUpdate === "available" || comparisonUpdate === "branch_deleted"}
-            <span class="text-[0.75rem] whitespace-nowrap text-accent" role="status">
-              {comparisonUpdate === "available" ? "Update available" : "Branch deleted"}
-            </span>
-          {/if}
-          <button id="worktree-review" class="control workspace-button flex-none p-[0.23rem] text-[0.85rem] enabled:hover:bg-toolbar" type="button" onclick={refreshComparison}
-            aria-label="Refresh review" title="Refresh review" disabled={busy || comparisonUpdate === "branch_deleted"}>
-            <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M13 7a5 5 0 1 0-.5 4M13 3v4H9" /></svg>
-          </button>
         {/if}
       </div>
     </div>
