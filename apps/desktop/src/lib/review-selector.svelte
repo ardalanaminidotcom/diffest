@@ -45,6 +45,14 @@ const commitDate = new Intl.DateTimeFormat([], { dateStyle: "medium" });
 let tabList: HTMLDivElement | null = $state(null);
 let commitList: HTMLDivElement | null = $state(null);
 
+function formatCommitDate(timestamp: number | null): string {
+  if (timestamp === null) return "";
+
+  const millisecondsPerSecond = 1000;
+  const date = new Date(timestamp * millisecondsPerSecond);
+  return Number.isNaN(date.getTime()) ? "" : commitDate.format(date);
+}
+
 function selectionIndex(event: KeyboardEvent, index: number, count: number): number | null {
   const next = {
     ArrowLeft : (index + count - 1) % count,
@@ -181,13 +189,14 @@ function changeBranch(field: HTMLSelectElement, endpoint: "base" | "target"): vo
         <div class="-mx-[0.2rem] mt-1 grid max-h-36 gap-px overflow-auto px-[0.2rem] py-px"
           role="radiogroup" aria-labelledby="recent-commits" bind:this={commitList}>
           {#each revisions.commits as item, index (item.id)}
+            {@const date = formatCommitDate(item.timestamp)}
             <button class="control min-w-0 border-transparent bg-transparent px-[0.35rem] py-[0.2rem] text-start enabled:cursor-pointer
               enabled:hover:bg-toolbar aria-checked:border-accent aria-checked:bg-selection aria-checked:text-accent"
               type="button" role="radio" title={item.subject} aria-checked={commit === item.id} aria-disabled={busy}
               tabindex={commit === item.id || (!commit && index === 0) ? 0 : -1}
               onclick={() => { if (!busy) oncommit(item.id); }} onkeydown={event => moveCommit(event, index)}>
               <span class="block truncate text-[0.9rem]">{item.subject}</span>
-              <span class="block text-[0.78rem] text-muted"><code>{item.id.slice(0, 7)}</code> · {commitDate.format(item.timestamp * 1000)}</span>
+              <span class="block text-[0.78rem] text-muted"><code>{item.id.slice(0, 7)}</code>{date ? ` · ${ date }` : ""}</span>
             </button>
           {/each}
         </div>

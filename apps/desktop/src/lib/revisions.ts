@@ -21,7 +21,7 @@ interface Registration {
 interface Commit {
   id: string;
   subject: string;
-  timestamp: number;
+  timestamp: number | null;
 }
 
 interface Revisions {

@@ -563,7 +563,7 @@ it("switches from a clean worktree to a range and reviews a single recent commit
       {
         id       : "def456",
         subject  : "Follow-up",
-        timestamp: 1_765_000_100,
+        timestamp: Number.MAX_SAFE_INTEGER,
       },
       ...revisions.commits,
     ],
@@ -626,6 +626,7 @@ it("switches from a clean worktree to a range and reviews a single recent commit
   const latest = await vi.waitFor(() => {
     const button = element(target, "#review-panel-commit button[title='Follow-up']");
     expect(button.getAttribute("aria-checked")).toBe("true");
+    expect(button.querySelector("code")?.parentElement?.textContent.trim()).toBe("def456");
     return button;
   });
   latest.focus();

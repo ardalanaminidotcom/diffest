@@ -448,8 +448,9 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
     while let Some(id) = fields.next() {
         let timestamp = fields
             .next()
-            .and_then(|value| value.parse().ok())
-            .ok_or("Unexpected commit timestamp from Git log")?;
+            .ok_or("Unexpected output from Git log")?
+            .parse()
+            .ok();
         let subject = fields.next().ok_or("Unexpected output from Git log")?;
         commits.push(Commit {
             id: id.into(),

@@ -73,7 +73,7 @@ pub struct Revisions {
 pub struct Commit {
     pub id: String,
     pub subject: String,
-    pub timestamp: i64,
+    pub timestamp: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
