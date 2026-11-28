@@ -28,12 +28,12 @@ const tabs = [
     label: "Work tree",
   },
   {
-    id   : "range",
-    label: "Range",
-  },
-  {
     id   : "commit",
     label: "Commit",
+  },
+  {
+    id   : "range",
+    label: "Range",
   },
 ] as const;
 const remotes = $derived([...revisions.remoteBranches, ...revisions.syncedRemoteBranches ?? []]);

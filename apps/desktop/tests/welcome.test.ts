@@ -604,6 +604,8 @@ it("switches from a clean worktree to a range and reviews a single recent commit
     expect(target.textContent).toContain("No uncommitted changes.");
     expect(element(target, "#review-tab-worktree").getAttribute("aria-selected")).toBe("true");
   });
+  const tabs = target.querySelectorAll("[role='tablist'] [role='tab']");
+  expect(Array.from(tabs, tab => tab.textContent.trim())).toEqual(["Work tree", "Commit", "Range"]);
 
   await chooseBase(target, "refs/remotes/origin/main");
   await vi.waitFor(() => {
