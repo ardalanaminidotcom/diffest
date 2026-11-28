@@ -539,13 +539,13 @@ function stageWorktreePatch(patch: WorktreePatch): void {
               {comparisonUpdate === "available" ? "Update available" : "Branch deleted"}
             </span>
           {/if}
-          <button id="worktree-review" class="control workspace-button flex-none p-[0.23rem] text-[0.85rem] enabled:hover:bg-toolbar" type="button" onclick={refreshComparison}
+          <button id="worktree-review" class="control workspace-button grid size-8 flex-none place-items-center p-0 enabled:hover:bg-toolbar" type="button" onclick={refreshComparison}
             aria-label="Refresh review" title="Refresh review" disabled={busy || comparisonUpdate === "branch_deleted"}>
             <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M13 7a5 5 0 1 0-.5 4M13 3v4H9" /></svg>
           </button>
         {/if}
         {#if files.length}
-          <div class="flex rounded-[5px] border border-divider" role="group" aria-label="Diff layout">
+          <div class="box-border flex h-8 rounded-[5px] border border-divider" role="group" aria-label="Diff layout">
             <button class="control workspace-button rounded-none border-0 bg-transparent text-[0.85rem] aria-pressed:bg-selection aria-pressed:text-accent"
               type="button" aria-pressed={layout === "unified"} onclick={() => switchLayout("unified")} disabled={busy}>
               Unified
@@ -559,7 +559,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       </div>
     </div>
     {#if revisions}
-      <button class="control workspace-button p-[0.23rem] text-[0.85rem] enabled:hover:bg-toolbar aria-expanded:bg-selection aria-expanded:text-accent" type="button" aria-controls="changed-files"
+      <button class="control workspace-button grid size-8 place-items-center p-0 enabled:hover:bg-toolbar aria-expanded:bg-selection aria-expanded:text-accent"
+        type="button" aria-controls="changed-files"
         aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
         onclick={(event) => {
           event.currentTarget.focus();
