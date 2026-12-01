@@ -265,6 +265,39 @@ it("shortens home checkout labels and opens the worktree using its full path", a
   });
 });
 
+it("loads the selected worktree when pressing its option blurs the picker", async () => {
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValue(revisions);
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+
+  const trigger = await openWorktreePicker(target);
+  const options = element(target, "#worktree-options");
+  const linkedOption = element(options, `button[title="${ linked.path }"]`);
+  linkedOption.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+
+  // A pointer click can blur the trigger without focusing the option.
+  trigger.blur();
+  flushSync();
+  expect(options.hidden).toBe(false);
+  linkedOption.click();
+  await vi.waitFor(() => {
+    expect(trigger.textContent).toContain("topic");
+    expect(invoke).toHaveBeenCalledWith("open_worktree_review", { checkout: linked.path });
+  });
+  expect(options.hidden).toBe(true);
+
+  await openWorktreePicker(target);
+  row.focus();
+  flushSync();
+  expect(options.hidden).toBe(true);
+
+  await openWorktreePicker(target);
+  row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  flushSync();
+  expect(options.hidden).toBe(true);
+});
+
 it("lists projects by main checkout and switches their worktrees from the header", async () => {
   const remaining = {
     path  : "/tmp/demo-remaining",
