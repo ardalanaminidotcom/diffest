@@ -131,7 +131,7 @@ jobs:
 
       - name: Compile Desktop
         shell: bash
-        run: pnpm --filter diffest-desktop build --target "$TARGET" --no-bundle -- --locked
+        run: pnpm --filter @diffest/desktop build --target "$TARGET" --no-bundle -- --locked
         env:
           TARGET: ${{ matrix.target }}
 

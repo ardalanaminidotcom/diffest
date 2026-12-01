@@ -22,16 +22,16 @@ git switch main
 git pull --ff-only origin main
 node scripts/release-desktop.mjs 0.1.0
 git show --stat HEAD
-git show --stat desktop@v0.1.0
+git show --stat @diffest/desktop@v0.1.0
 ```
 
 The script updates the Desktop manifests and Cargo lockfile, then creates a signed release commit with DCO sign-off and a signed annotated tag. If a commit hook fails, fix the issue and review the staged changes before making the signed release commit. If tag signing fails after the commit succeeds, sign the tag on that commit after correcting the signing setup. Review both refs before pushing them in the same operation.
 
 ```sh
-git push --atomic origin main refs/tags/desktop@v0.1.0
+git push --atomic origin main refs/tags/@diffest/desktop@v0.1.0
 ```
 
-**CD** builds three ad-hoc-signed macOS DMGs (Apple Silicon, Intel, and Universal), unsigned Windows NSIS and MSI installers for x64 and ARM64, and Linux AppImage, Debian, and RPM packages for x64 and ARM64. Review and publish the GitHub draft after the workflow confirms all 13 assets. Re-run failed jobs or dispatch **CD** from `main` for the same tag to retry infrastructure failures. Use a new version for source fixes. Keep the repository’s **Immutable releases** setting enabled so publication locks the tag and assets. To verify a downloaded installer against the published release, run `gh release verify-asset desktop@v0.1.0 PATH_TO_INSTALLER --repo ardalanaminidotcom/diffest`.
+**CD** builds three ad-hoc-signed macOS DMGs (Apple Silicon, Intel, and Universal), unsigned Windows NSIS and MSI installers for x64 and ARM64, and Linux AppImage, Debian, and RPM packages for x64 and ARM64. Review and publish the GitHub draft after the workflow confirms all 13 assets. Re-run failed jobs in the tag-triggered **CD** run to retry infrastructure failures. Use a new version for source fixes. Keep the repository’s **Immutable releases** setting enabled so publication locks the tag and assets. To verify a downloaded installer against the published release, run `gh release verify-asset @diffest/desktop@v0.1.0 PATH_TO_INSTALLER --repo ardalanaminidotcom/diffest`.
 
 ## 3rd Party Agent Skills Reference
 

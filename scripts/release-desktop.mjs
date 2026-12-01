@@ -53,7 +53,7 @@ function prepare(version, parts, files) {
   if (!atMainTip) throw new Error("Start on main at origin/main. Fetch and fast-forward main first.");
 
   if (git("status", "--porcelain")) throw new Error("Start with a clean worktree.");
-  const tag = `desktop@v${ version }`;
+  const tag = `@diffest/desktop@v${ version }`;
   if (git("tag", "--list", tag)) throw new Error(`Tag ${ tag } already exists.`);
 
   const current = files[0].version;

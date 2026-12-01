@@ -49,7 +49,7 @@ test("prepares a signed desktop commit and tag locally", (t) => {
   const current = JSON.parse(readFileSync(join(cwd, "apps/desktop/package.json"))).version;
   const [major, minor, patch] = current.split(".").map(Number);
   const version = [major, minor, patch + 1].join(".");
-  const tag = `desktop@v${ version }`;
+  const tag = `@diffest/desktop@v${ version }`;
   const result = spawnSync(process.execPath, [script, version], {
     cwd,
     encoding: "utf8",
