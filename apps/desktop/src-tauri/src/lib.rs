@@ -17,6 +17,16 @@ async fn list_projects(app: State<'_, Application>) -> Result<Vec<Project>, Stri
 }
 
 #[tauri::command]
+fn checkout_home_prefix(handle: AppHandle) -> Option<String> {
+    let home = handle.path().home_dir().ok()?;
+    // Match the canonical paths returned by Git checkout discovery.
+    let mut home = home.canonicalize().unwrap_or(home);
+    // The trailing native separator keeps the prefix on a directory boundary.
+    home.push("");
+    home.into_os_string().into_string().ok()
+}
+
+#[tauri::command]
 async fn register_project(
     handle: AppHandle,
     app: State<'_, Application>,
@@ -224,6 +234,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_projects,
+            checkout_home_prefix,
             register_project,
             open_worktree,
             fetch_revisions,

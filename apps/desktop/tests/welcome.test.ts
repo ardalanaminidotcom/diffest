@@ -17,6 +17,7 @@ let defaultDiffLayout = "unified";
 let pendingCategorization = Promise.resolve(null);
 const comparisonStatus = vi.fn();
 let loadWorktreePatches = false;
+let checkoutHomePrefix: string | null;
 const defaultViewportHeight = 700;
 let viewportHeight = defaultViewportHeight;
 beforeEach(() => {
@@ -37,7 +38,9 @@ beforeEach(() => {
   comparisonStatus.mockReset().mockResolvedValue("current");
   const retention = new Map<unknown, number>([[null, 7]]);
   loadWorktreePatches = false;
+  checkoutHomePrefix = null;
   vi.mocked(invoke).mockImplementation(async (command, parameters) => {
+    if (command === "checkout_home_prefix") return checkoutHomePrefix;
     if (command === "read_review_layout" || command === "set_review_layout") return layoutCommands(command, parameters);
 
     if (command === "save_default_diff_layout") {
@@ -221,6 +224,46 @@ const revisions = {
     },
   ],
 };
+
+it("shortens home checkout labels and opens the worktree using its full path", async () => {
+  checkoutHomePrefix = "/home/demo/";
+  const homeCheckout = {
+    ...main,
+    path: "/home/demo/projects/demo",
+  };
+  const linkedCheckout = {
+    ...linked,
+    path: "/home/demo/worktrees/demo",
+  };
+  const otherCheckout = {
+    path  : "/home/demo-other/demo",
+    branch: "other",
+  };
+  const homeRoot = {
+    path  : "/home/demo",
+    branch: "home",
+  };
+  const homeProject = {
+    ...project,
+    mainCheckout: homeCheckout.path,
+    worktrees   : [homeCheckout, linkedCheckout, otherCheckout, homeRoot],
+  };
+  revisionCommands.mockResolvedValueOnce([homeProject]).mockResolvedValue(revisions);
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, `${ projectRow }[title="${ homeCheckout.path }"]`));
+  expect(row.querySelector("small")?.textContent).toBe("~/projects/demo");
+  row.click();
+
+  await openWorktreePicker(target);
+  expect(element(target, '#worktree-options button[title="/home/demo"] small').textContent).toBe("~");
+  expect(element(target, `#worktree-options button[title="${ linkedCheckout.path }"] small`).textContent).toBe("~/worktrees/demo");
+  expect(element(target, `#worktree-options button[title="${ otherCheckout.path }"] small`).textContent).toBe(otherCheckout.path);
+  element(target, `#worktree-options button[title="${ linkedCheckout.path }"]`).click();
+  await vi.waitFor(() => {
+    expect(revisionCommands).toHaveBeenCalledWith("open_worktree", { checkout: linkedCheckout.path });
+  });
+});
 
 it("lists projects by main checkout and switches their worktrees from the header", async () => {
   const remaining = {
