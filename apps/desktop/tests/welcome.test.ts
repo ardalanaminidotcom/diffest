@@ -223,6 +223,10 @@ const revisions = {
 };
 
 it("lists projects by main checkout and switches their worktrees from the header", async () => {
+  const remaining = {
+    path  : "/tmp/demo-remaining",
+    branch: "remaining",
+  };
   const otherCheckout = "/tmp/another";
   const otherProject = {
     id          : 2,
@@ -236,7 +240,12 @@ it("lists projects by main checkout and switches their worktrees from the header
     ],
     worktreeError: null,
   };
-  revisionCommands.mockResolvedValueOnce([project, otherProject]).mockResolvedValue(revisions);
+  revisionCommands.mockResolvedValueOnce([
+    {
+      ...project,
+      worktrees: [main, linked, remaining],
+    }, otherProject,
+  ]).mockResolvedValue(revisions);
   const target = render();
   const projectButton = (path: string): HTMLElement => element(target, `${ projectRow }[title="${ path }"]`);
   const first = await vi.waitFor(() => projectButton(main.path));
@@ -275,10 +284,15 @@ it("lists projects by main checkout and switches their worktrees from the header
 
   projectButton(otherCheckout).click();
   await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("stable"));
-  revisionCommands.mockRejectedValueOnce("Checkout is missing");
+  revisionCommands.mockRejectedValueOnce("Remembered checkout is missing")
+    .mockRejectedValueOnce("Main checkout is missing");
   first.click();
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("main"));
-  expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path });
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("remaining"));
+  expect(revisionCommands.mock.calls.slice(-3)).toEqual([
+    ["open_worktree", { checkout: linked.path }],
+    ["open_worktree", { checkout: main.path }],
+    ["open_worktree", { checkout: remaining.path }],
+  ]);
 });
 
 it("resizes and resets each sidebar independently of the other sidebar's visibility", async () => {

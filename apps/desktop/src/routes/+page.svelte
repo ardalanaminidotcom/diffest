@@ -390,14 +390,7 @@ function chooseCommit(commit: string): void {
   if (commit !== selectedCommit || !comparison) void run(() => displayCommit(commit));
 }
 
-async function openWorktree(path: string, projectId: number, fallback?: string): Promise<void> {
-  let checkout = path;
-  const nextRevisions = await invoke<Revisions>("open_worktree", { checkout }).catch((checkoutError: unknown) => {
-    if (!fallback || fallback === checkout) throw checkoutError;
-
-    checkout = fallback;
-    return invoke<Revisions>("open_worktree", { checkout });
-  });
+async function showCheckout(checkout: string, projectId: number, nextRevisions: Revisions): Promise<void> {
   await leaveReview();
   filesCollapsed = false;
   revisions = nextRevisions;
@@ -418,19 +411,33 @@ async function openWorktree(path: string, projectId: number, fallback?: string):
   await (reviewTab === "range" ? displayRange(range) : displayWorktree());
 }
 
+async function openWorktree(checkout: string, projectId: number): Promise<void> {
+  const nextRevisions = await invoke<Revisions>("open_worktree", { checkout });
+  await showCheckout(checkout, projectId, nextRevisions);
+}
+
 function openProject(project: Project): void {
-  if (project.id === activeProjectId) return;
+  if (project.id === activeProjectId || project.worktrees.length === 0) return;
 
-  const firstCheckout = project.mainCheckout ?? project.worktrees[0]?.path;
-  if (!firstCheckout) return;
+  const remembered = project.worktrees.find(item => item.path === lastCheckouts.get(project.id));
+  const candidates = new Set([remembered?.path, project.mainCheckout, ...project.worktrees.map(item => item.path)]);
+  void run(async () => {
+    let openError: unknown;
+    for (const checkout of candidates) {
+      if (!checkout) continue;
 
-  const lastCheckout = lastCheckouts.get(project.id);
-  const remembered = project.worktrees.find(item => item.path === lastCheckout);
-  const checkout = remembered?.path ?? firstCheckout;
-  const fallback = checkout === firstCheckout
-    ? project.worktrees.find(item => item.path !== checkout)?.path
-    : firstCheckout;
-  void run(() => openWorktree(checkout, project.id, fallback));
+      let nextRevisions: Revisions;
+      try {
+        // eslint-disable-next-line no-await-in-loop -- Stop after the first checkout that opens.
+        nextRevisions = await invoke<Revisions>("open_worktree", { checkout });
+      } catch (checkoutError) {
+        openError = checkoutError;
+        continue;
+      }
+      return showCheckout(checkout, project.id, nextRevisions);
+    }
+    throw openError;
+  });
 }
 
 function addProject(): void {
