@@ -97,10 +97,9 @@ it("copies inherited rules, reorders them, and keeps the draft when a save confl
   });
 
   const target = render();
-  const picker = target.querySelector<HTMLSelectElement>("select");
-  if (!picker) throw new Error("Missing scope picker");
-  picker.value = "1";
-  picker.dispatchEvent(new Event("change", { bubbles: true }));
+  button(target, "Settings scope").click();
+  flushSync();
+  button(target, "Project · demo").click();
   const form = await vi.waitFor(() => {
     const projectForm = target.querySelector<HTMLFormElement>("form[aria-label='Project category rules']");
     expect(projectForm).toBeTruthy();

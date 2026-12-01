@@ -1,6 +1,8 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { ReviewSelection, ReviewTab, Revisions, WorktreePatch } from "./revisions.js";
+import Button from "./ui/button.svelte";
+import Picker from "./ui/picker.svelte";
 
 interface Properties {
   tab: ReviewTab;
@@ -39,8 +41,32 @@ const tabs = [
 const remotes = $derived([...revisions.remoteBranches, ...revisions.syncedRemoteBranches ?? []]);
 const staged = $derived(patches?.filter(patch => patch.side === "staged").length ?? 0);
 const unstaged = $derived((patches?.length ?? 0) - staged);
-const control = `control min-w-0 px-[0.4rem] py-[0.25rem] text-[0.9rem] enabled:cursor-pointer
-  enabled:hover:bg-toolbar`;
+const branches = $derived([
+  {
+    choices: revisions.commits.length > 0
+      ? [
+          {
+            value: "HEAD",
+            label: "HEAD",
+          },
+        ]
+      : [],
+  },
+  {
+    label  : "Local branches",
+    choices: revisions.branches.map(label => ({
+      value: `refs/heads/${ label }`,
+      label,
+    })),
+  },
+  {
+    label  : "Remote branches",
+    choices: remotes.map(label => ({
+      value: `refs/remotes/${ label }`,
+      label,
+    })),
+  },
+].filter(group => group.choices.length));
 const commitDate = new Intl.DateTimeFormat([], { dateStyle: "medium" });
 let tabList: HTMLDivElement | null = $state(null);
 let commitList: HTMLDivElement | null = $state(null);
@@ -92,56 +118,30 @@ function moveCommit(event: KeyboardEvent, index: number): void {
   oncommit(item.id);
 }
 
-function changeBranch(field: HTMLSelectElement, endpoint: "base" | "target"): void {
-  const next = field.value;
-  field.value = endpoint === "base" ? base : target;
+function changeBranch(value: string, endpoint: "base" | "target"): void {
+  if (value === range[endpoint]) return;
+
   oncompare({
     ...range,
-    [endpoint]: next,
+    [endpoint]: value,
   });
+}
+
+function branchLabel(value: string): string {
+  return value.replace(/^refs\/(heads|remotes)\//u, "") || "Choose a branch";
 }
 </script>
 
-<div class="mx-[0.65rem] mt-[0.65rem] grid grid-cols-3 gap-px rounded-[6px] border border-divider bg-toolbar p-[0.16rem]" role="tablist"
-  aria-label="Review mode" bind:this={tabList}>
+<div class="mx-3 grid grid-cols-3 border-be border-divider" role="tablist" aria-label="Review mode" bind:this={tabList}>
   {#each tabs as item, index (item.id)}
-    <button class="control min-w-0 border-transparent bg-transparent px-px py-[0.28rem] text-[0.9rem] whitespace-nowrap text-muted
-      enabled:cursor-pointer enabled:hover:bg-surface aria-selected:border-divider aria-selected:bg-canvas aria-selected:font-[650]
-      aria-selected:text-accent compact:text-[0.72rem]"
-      id={`review-tab-${ item.id }`} type="button" role="tab" aria-controls={`review-panel-${ item.id }`}
+    <Button variant="tab" class="text-[0.9rem] compact:text-[0.76rem]"
+      id={`review-tab-${ item.id }`} role="tab" aria-controls={`review-panel-${ item.id }`}
       aria-selected={tab === item.id} tabindex={tab === item.id ? 0 : -1} aria-disabled={busy}
       onclick={() => { if (!busy) onselect(item.id); }} onkeydown={event => moveTab(event, index)}>
       {item.label}
-    </button>
+    </Button>
   {/each}
 </div>
-
-{#snippet branches(selected: string)}
-  {#if !selected}
-    <option value="" disabled>Choose a branch</option>
-  {:else if selected !== "HEAD"
-    && !revisions.branches.some(branch => selected === `refs/heads/${ branch }`)
-    && !remotes.some(branch => selected === `refs/remotes/${ branch }`)}
-    <option value={selected} disabled>{selected.replace(/^refs\/(heads|remotes)\//u, "")}</option>
-  {/if}
-  {#if revisions.commits.length}
-    <option value="HEAD">HEAD</option>
-  {/if}
-  {#if revisions.branches.length}
-    <optgroup label="Local branches">
-      {#each revisions.branches as branch (branch)}
-        <option value={`refs/heads/${ branch }`}>{branch}</option>
-      {/each}
-    </optgroup>
-  {/if}
-  {#if remotes.length}
-    <optgroup label="Remote branches">
-      {#each remotes as branch (branch)}
-        <option value={`refs/remotes/${ branch }`}>{branch}</option>
-      {/each}
-    </optgroup>
-  {/if}
-{/snippet}
 
 <div class="border-be border-divider px-[0.8rem] py-[0.6rem]">
   <div id="review-panel-worktree" role="tabpanel" aria-labelledby="review-tab-worktree" hidden={tab !== "worktree"} tabindex="0">
@@ -152,18 +152,14 @@ function changeBranch(field: HTMLSelectElement, endpoint: "base" | "target"): vo
   <div id="review-panel-range" role="tabpanel" aria-labelledby="review-tab-range" hidden={tab !== "range"}>
     <div class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-[0.45rem] gap-y-[0.32rem] text-[0.9rem]">
       <label for="base" class="text-muted">Base</label>
-      <select id="base" class={control} value={base} disabled={busy || !revisions.commits.length}
-        onchange={event => changeBranch(event.currentTarget, "base")}>
-        {@render branches(base)}
-      </select>
+      <Picker id="base" label="Base" value={base} groups={branches} disabled={busy || !revisions.commits.length}
+        placeholder={branchLabel(base)} onselect={value => changeBranch(value, "base")} />
       <label for="target" class="text-muted">Target</label>
-      <select id="target" class={control} value={target} disabled={busy || !revisions.commits.length}
-        onchange={event => changeBranch(event.currentTarget, "target")}>
-        {@render branches(target)}
-      </select>
+      <Picker id="target" label="Target" value={target} groups={branches} disabled={busy || !revisions.commits.length}
+        placeholder={branchLabel(target)} onselect={value => changeBranch(value, "target")} />
     </div>
     <label class="mt-[0.45rem] flex items-center gap-[0.35rem] text-[0.9rem]">
-      <input class="m-0" type="checkbox" checked={mode === "divergence"} disabled={busy || !revisions.commits.length}
+      <input class="ui-checkbox" type="checkbox" checked={mode === "divergence"} disabled={busy || !revisions.commits.length}
         onclick={event => {
           event.preventDefault();
           oncompare({
@@ -177,7 +173,7 @@ function changeBranch(field: HTMLSelectElement, endpoint: "base" | "target"): vo
       {mode === "divergence" ? "Compare from the common ancestor." : "Compare the selected branch tips."}
     </p>
     <div class="mt-[0.45rem] flex flex-wrap items-center gap-[0.35rem]">
-      <button class={control} type="button" disabled={busy} onclick={onfetch}>Fetch branches</button>
+      <Button disabled={busy} onclick={onfetch}>Fetch branches</Button>
       <span class="text-[0.8rem] wrap-anywhere text-muted" role="status">{fetchStatus}</span>
     </div>
   </div>
@@ -190,14 +186,13 @@ function changeBranch(field: HTMLSelectElement, endpoint: "base" | "target"): vo
           role="radiogroup" aria-labelledby="recent-commits" bind:this={commitList}>
           {#each revisions.commits as item, index (item.id)}
             {@const date = formatCommitDate(item.timestamp)}
-            <button class="control min-w-0 border-transparent bg-transparent px-[0.35rem] py-[0.2rem] text-start enabled:cursor-pointer
-              enabled:hover:bg-toolbar aria-checked:border-accent aria-checked:bg-selection aria-checked:text-accent"
+            <Button variant="row" class="px-1.5 py-1"
               type="button" role="radio" title={item.subject} aria-checked={commit === item.id} aria-disabled={busy}
               tabindex={commit === item.id || (!commit && index === 0) ? 0 : -1}
               onclick={() => { if (!busy) oncommit(item.id); }} onkeydown={event => moveCommit(event, index)}>
               <span class="block truncate text-[0.9rem]">{item.subject}</span>
               <span class="block text-[0.78rem] text-muted"><code>{item.id.slice(0, 7)}</code>{date ? ` · ${ date }` : ""}</span>
-            </button>
+            </Button>
           {/each}
         </div>
       {:else}

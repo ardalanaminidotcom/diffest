@@ -1,0 +1,33 @@
+---
+name: Diffest
+description: A compact desktop workspace for local Git review.
+---
+
+## Overview
+
+Keep the review workspace organized around Projects on the left, the review toolbar above the diff, and Files on the right. Settings use the same controls and focus treatment as the workspace. The Files sidebar should make the group structure, current file, and review progress legible with a quick scan.
+
+## Colors
+
+The semantic `--ui-*` properties in [app.css](apps/desktop/src/app.css) are the source for both themes. Light mode uses white and slate-tinted gray. Dark mode uses graphite panels with lighter slate group headers. System appearance chooses the default colors. A future theme can override the same properties at the app root.
+
+Use the accent for focus, active tabs, and review progress. Use the selection fill and border for the active project or file. A checkmark identifies a reviewed file independently of selection. Added and removed counts pair their colors with explicit signs.
+
+## Typography
+
+Use the system sans-serif for interface labels and filenames. Reserve monospace for paths when shown as code, revision identifiers, and change counts. Use stronger weight for section headers and filenames, and muted text for secondary metadata.
+
+## Layout
+
+Use a readable category band, an indented subcategory with a nesting guide, and distinct file rows. Reserve a consistent trailing area for change counts and review status. Show a nested file's directory without the trailing slash. A root file has one line, with staging status on that line when applicable. The row tooltip exposes the full path and any previous name.
+
+## Shapes
+
+Standard controls use a 32px minimum height and 5px corner radius. The segmented control uses that height for the whole group. Use square icon buttons for toolbar actions and give every icon-only control an accessible name.
+
+## Components
+
+- Use [Button](apps/desktop/src/lib/ui/button.svelte) for actions, navigation rows, tabs, and icon buttons. Choose the variant that matches the control's role.
+- Use [Picker](apps/desktop/src/lib/ui/picker.svelte) for single selection. It styles the trigger, grouped options, and selected state using theme tokens. Worktree options include a branch and path. Menus support arrow keys, Home, End, type-ahead, Escape, and Tab.
+- Use [DiffLayoutControl](apps/desktop/src/lib/ui/diff-layout-control.svelte) for the Unified/Split choice in the toolbar and settings.
+- Use `.ui-input` and `.ui-checkbox` for form controls. Preserve native form semantics such as value validation, labels, and keyboard activation.

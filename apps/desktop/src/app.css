@@ -4,28 +4,76 @@
 @import "tailwindcss/utilities.css" layer(utilities) source(".");
 
 @theme {
-  --color-canvas: light-dark(#fbfcfb, #171b1e);
-  --color-surface: light-dark(#f4f6f5, #1b2024);
-  --color-toolbar: light-dark(#edf1ef, #20262a);
-  --color-divider: light-dark(#d6dfdc, #343c41);
-  --color-foreground: light-dark(#202d30, #e3e8eb);
-  --color-muted: light-dark(#526267, #a4afb7);
-  --color-accent: light-dark(#25596a, #a4d7e6);
-  --color-selection: light-dark(#e2edf0, #273941);
-  --color-added: light-dark(#e2f3e9, #21392f);
-  --color-removed: light-dark(#f9e7ea, #402b32);
-  --color-added-ink: light-dark(#276044, #9bdcb4);
-  --color-removed-ink: light-dark(#8f3b4b, #f2aeba);
   --font-sans: system-ui, sans-serif;
   --font-mono: ui-monospace, monospace;
   --font-diff: ui-monospace, "SF Mono", Consolas, monospace;
   --ease-sidebar: cubic-bezier(0.2, 0.72, 0.28, 1);
 }
 
+@theme inline {
+  --color-canvas: var(--ui-canvas);
+  --color-surface: var(--ui-surface);
+  --color-toolbar: var(--ui-toolbar);
+  --color-field: var(--ui-field);
+  --color-group: var(--ui-group);
+  --color-divider: var(--ui-divider);
+  --color-foreground: var(--ui-foreground);
+  --color-muted: var(--ui-muted);
+  --color-accent: var(--ui-accent);
+  --color-selection: var(--ui-selection);
+  --color-selection-border: var(--ui-selection-border);
+  --color-hover: var(--ui-hover);
+  --color-added: var(--ui-added);
+  --color-removed: var(--ui-removed);
+  --color-added-ink: var(--ui-added-ink);
+  --color-removed-ink: var(--ui-removed-ink);
+}
+
 @custom-variant compact (@media (max-width: 520px));
 @custom-variant wrap-toolbar (@media (max-width: 680px));
 
 @layer base {
+  :root {
+    --ui-canvas: light-dark(#ffffff, #171b21);
+    --ui-surface: light-dark(#f8fafc, #191e25);
+    --ui-toolbar: light-dark(#eef2f6, #212832);
+    --ui-field: light-dark(#ffffff, #212832);
+    --ui-group: light-dark(#e7edf4, #282f39);
+    --ui-divider: light-dark(#c3cfdd, #394351);
+    --ui-foreground: light-dark(#172637, #ecf1f7);
+    --ui-muted: light-dark(#4b5c71, #a6b2c2);
+    --ui-accent: light-dark(#194e9b, #98bfff);
+    --ui-selection: light-dark(#deebff, #263a54);
+    --ui-selection-border: light-dark(#789bd0, #6487b4);
+    --ui-hover: light-dark(#edf2f8, #26303c);
+    --ui-added: light-dark(#e2f3e9, #21392f);
+    --ui-removed: light-dark(#f9e7ea, #402b32);
+    --ui-added-ink: light-dark(#186443, #8fdbad);
+    --ui-removed-ink: light-dark(#a1334c, #f4a6b3);
+    --ui-control-height: 32px;
+    --ui-control-radius: 5px;
+    --ui-icon-size: 16px;
+  }
+
+  /* The diff stream retains its existing palette, including its slotted controls. */
+  .file-stream {
+    --ui-canvas: light-dark(#fbfcfb, #171b1e);
+    --ui-surface: light-dark(#f4f6f5, #1b2024);
+    --ui-toolbar: light-dark(#edf1ef, #20262a);
+    --ui-divider: light-dark(#d6dfdc, #343c41);
+    --ui-foreground: light-dark(#202d30, #e3e8eb);
+    --ui-muted: light-dark(#526267, #a4afb7);
+    --ui-accent: light-dark(#25596a, #a4d7e6);
+    --ui-selection: light-dark(#e2edf0, #273941);
+    --ui-added: light-dark(#e2f3e9, #21392f);
+    --ui-removed: light-dark(#f9e7ea, #402b32);
+    --ui-added-ink: light-dark(#276044, #9bdcb4);
+    --ui-removed-ink: light-dark(#8f3b4b, #f2aeba);
+    background-color: var(--ui-canvas);
+    accent-color: var(--ui-accent);
+    color: var(--ui-foreground);
+  }
+
   html {
     @apply scheme-light-dark bg-canvas font-sans text-[13px]/[1.45] text-foreground accent-accent;
   }
@@ -54,5 +102,162 @@
 
   .toolbar-icon {
     @apply block size-4 stroke-current stroke-[1.4];
+  }
+
+  .ui-button,
+  .ui-input {
+    @apply box-border min-w-0 border border-divider bg-field px-2 py-1 [color:inherit] [font:inherit];
+    min-height: var(--ui-control-height);
+    border-radius: var(--ui-control-radius);
+  }
+
+  .ui-button {
+    @apply font-[550] enabled:cursor-pointer disabled:cursor-default disabled:opacity-[0.58]
+      aria-disabled:cursor-default aria-disabled:opacity-[0.58];
+  }
+
+  .ui-button:where(:not(:disabled, [aria-disabled="true"])):hover {
+    @apply bg-hover;
+  }
+
+  .ui-button:where(:not(:disabled, [aria-disabled="true"])):active {
+    @apply bg-selection;
+  }
+
+  .ui-button[aria-expanded="true"],
+  .ui-button[aria-pressed="true"],
+  .ui-button[aria-checked="true"],
+  .ui-button[aria-current]:not([aria-current="false"]),
+  .ui-button-primary {
+    @apply border-selection-border bg-selection text-accent;
+  }
+
+  .ui-button-icon,
+  .ui-button-quiet {
+    @apply inline-grid shrink-0 place-items-center p-0;
+    inline-size: var(--ui-control-height);
+    block-size: var(--ui-control-height);
+  }
+
+  .ui-button-quiet:where(:not([aria-expanded="true"])),
+  .ui-button-row:where(:not([aria-current], [aria-checked="true"], [aria-pressed="true"])),
+  .ui-button-text,
+  .ui-button-tab {
+    @apply border-transparent bg-transparent;
+  }
+
+  .ui-button-row {
+    @apply text-start font-normal;
+  }
+
+  .ui-button-tab {
+    @apply rounded-none border-b-2 px-0 whitespace-nowrap text-muted;
+  }
+
+  .ui-button-tab[aria-selected="true"] {
+    @apply border-b-accent font-[650] text-accent;
+  }
+
+  .ui-button-text {
+    @apply min-h-0 p-0 text-accent underline underline-offset-2;
+  }
+
+  .ui-segmented {
+    @apply box-border inline-flex shrink-0 gap-0.5 rounded-[6px] border border-divider bg-field p-0.5;
+    min-height: var(--ui-control-height);
+  }
+
+  .ui-button-segment {
+    @apply min-h-[1.65rem] border-transparent bg-transparent px-2 py-0.5 text-[0.88rem];
+  }
+
+  .ui-icon {
+    @apply block shrink-0 fill-none stroke-current stroke-[1.4] [stroke-linecap:round] [stroke-linejoin:round];
+    width: var(--ui-icon-size);
+    height: var(--ui-icon-size);
+  }
+
+  .ui-input:disabled {
+    @apply opacity-[0.58];
+  }
+
+  .ui-checkbox {
+    @apply m-0 grid size-4 shrink-0 cursor-pointer appearance-none place-items-center rounded-sm border border-divider bg-field;
+  }
+
+  .ui-checkbox:checked {
+    @apply border-selection-border bg-selection text-accent;
+  }
+
+  .ui-checkbox:checked::before {
+    content: "";
+    @apply block h-[0.35rem] w-[0.55rem] -translate-y-px -rotate-45 border-b-2 border-s-2;
+  }
+
+  .ui-checkbox:disabled {
+    @apply cursor-default opacity-[0.58];
+  }
+
+  .ui-picker {
+    @apply min-w-0;
+  }
+
+  .ui-picker-trigger {
+    @apply flex w-full items-center gap-1.5 text-start;
+  }
+
+  .ui-picker-value {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .ui-picker-chevron {
+    @apply size-[14px] text-muted;
+  }
+
+  .ui-picker-menu {
+    @apply fixed z-10 box-border overflow-auto overscroll-contain rounded-[7px] border border-divider bg-field p-1 text-foreground;
+  }
+
+  .ui-picker-option {
+    @apply flex min-h-7 w-full cursor-pointer items-center gap-1.5 rounded-[4px] border border-transparent bg-transparent px-1.5 py-1
+      text-start [color:inherit] [font:inherit] focus-visible:-outline-offset-2;
+  }
+
+  .ui-picker-option:hover {
+    @apply bg-hover;
+  }
+
+  .ui-picker-option[aria-selected="true"] {
+    @apply border-selection-border bg-selection;
+  }
+
+  .ui-picker-option-text {
+    @apply min-w-0 flex-1;
+  }
+
+  .ui-picker-option-label {
+    @apply flex items-baseline gap-1.5 font-[550];
+  }
+
+  .ui-picker-group,
+  .ui-picker-hint,
+  .ui-picker-detail {
+    @apply text-[0.82rem] text-muted;
+  }
+
+  .ui-picker-group {
+    @apply px-1.5 pt-1 pb-0.5 font-[620];
+  }
+
+  .ui-picker-hint {
+    @apply shrink-0;
+  }
+
+  .ui-picker-detail {
+    @apply block truncate;
+  }
+
+  .ui-picker-check {
+    @apply size-[14px] text-accent;
   }
 }

@@ -7,6 +7,8 @@ import {
   type RuleSettings,
   builtInCategories,
 } from "./category-settings.js";
+import Button from "./ui/button.svelte";
+import Picker from "./ui/picker.svelte";
 
 interface Properties {
   scope: string;
@@ -121,11 +123,15 @@ function submit(event: SubmitEvent): void {
     void persist(draft.version, rules);
   }
 }
-const inputStyle = "control box-border block w-full rounded-[0.35rem] px-[0.45rem] py-[0.35rem]";
-const buttonBase = "control box-border rounded-[0.35rem] enabled:cursor-pointer enabled:hover:bg-selection";
-const buttonStyle = `${ buttonBase } px-[0.45rem] py-[0.35rem]`;
-const primaryButton = `${ buttonStyle } bg-selection text-accent`;
-const textAction = `${ buttonBase } border-0 bg-transparent p-0 text-accent underline underline-offset-[3px]`;
+const inputStyle = "ui-input block w-full";
+const categoryChoices = [
+  {
+    choices: [...builtInCategories].map(label => ({
+      label,
+      value: label,
+    })),
+  },
+];
 const fieldLabel = "box-border w-[32%] pe-[0.35rem] text-[0.8rem] wrap-anywhere";
 </script>
 
@@ -136,9 +142,9 @@ const fieldLabel = "box-border w-[32%] pe-[0.35rem] text-[0.8rem] wrap-anywhere"
       <span class="rounded-sm border border-divider px-[0.38rem] py-[0.08rem] text-[0.8rem] text-muted">{tier.custom ? "Custom rules" : scope === "Project" ? "Inherited from Global" : "Built-in rules"}</span>
     </div>
     {#if !draft}
-      <button class={primaryButton} type="button" disabled={saving || !tier.version} onclick={edit}>
+      <Button variant="primary" disabled={saving || !tier.version} onclick={edit}>
         {tier.custom ? "Edit rules" : "Customize rules"}
-      </button>
+      </Button>
     {/if}
   </div>
   {#if changed}
@@ -149,9 +155,6 @@ const fieldLabel = "box-border w-[32%] pe-[0.35rem] text-[0.8rem] wrap-anywhere"
   {#if draft}
     <fieldset class="m-0 min-inline-0 border border-divider px-[0.8rem] py-[0.6rem]" disabled={saving}>
       <legend>Rules in match order</legend>
-      <datalist id="built-in-category-names">
-        {#each builtInCategories as name (name)}<option value={name}></option>{/each}
-      </datalist>
       <ol class="ps-6">
         {#each draft.rules as rule, index (index)}
           {@const startsCategory = !rule.category || draft.rules[index - 1]?.category !== rule.category}
@@ -160,40 +163,41 @@ const fieldLabel = "box-border w-[32%] pe-[0.35rem] text-[0.8rem] wrap-anywhere"
             {#if startsCategory && builtIn}
               <p class="m-0 mbe-[0.35rem] block"><strong>{rule.category}</strong> <small class="ms-1 text-muted">Built-in</small></p>
             {:else if startsCategory}
-              <label class={[fieldLabel, "category-name mbe-[0.35rem] block"]}>Category
-                <input class={inputStyle} value={rule.category} list="built-in-category-names" required
-                  onchange={(event) => renameCategory(index, event.currentTarget.value)}
-                  onkeydown={(event) => {
-                    if (event.key === "Enter") event.currentTarget.blur();
-                  }} />
-              </label>
+              <div class="category-name mbe-1.5 max-w-64">
+                <label for={`category-name-${ index }`} class="text-[0.8rem]">Category</label>
+                <div class="flex items-center gap-1">
+                  <input id={`category-name-${ index }`} class={inputStyle} value={rule.category} required
+                    onchange={(event) => renameCategory(index, event.currentTarget.value)}
+                    onkeydown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }} />
+                  <Picker id={`category-suggestions-${ index }`} label="Built-in categories" value={rule.category}
+                    groups={categoryChoices} disabled={saving} minMenuWidth={144} iconOnly onselect={value => renameCategory(index, value)} />
+                </div>
+              </div>
             {/if}
             <label class={[fieldLabel, "inline-block"]}>Glob <input class={inputStyle} name="glob" bind:value={rule.glob} required /></label>
             <label class={[fieldLabel, "inline-block"]}>Subcategory <input class={inputStyle} bind:value={rule.subcategory} /></label>
             <div class="mbs-[0.35rem] inline-block text-[0.8rem]">
               {#if !builtIn && rule.category && (draft.rules[index - 1]?.category === rule.category || draft.rules[index + 1]?.category === rule.category)}
-                <button class={buttonStyle} type="button" onclick={() => changeRuleCategory(index)}>Change category</button>
+                <Button onclick={() => changeRuleCategory(index)}>Change category</Button>
               {/if}
-              <button
-                class={buttonStyle}
-                type="button"
+              <Button variant="icon"
                 aria-label={`Move rule ${index + 1} up`}
                 disabled={index === 0}
-                onclick={() => move(index, index - 1)}>↑</button>
-              <button
-                class={buttonStyle}
-                type="button"
+                onclick={() => move(index, index - 1)}>↑</Button>
+              <Button variant="icon"
                 aria-label={`Move rule ${index + 1} down`}
                 disabled={index === draft!.rules.length - 1}
-                onclick={() => move(index, index + 1)}>↓</button>
-              <button class={buttonStyle} type="button" onclick={() => draft?.rules.splice(index, 1)}>Remove rule</button>
+                onclick={() => move(index, index + 1)}>↓</Button>
+              <Button onclick={() => draft?.rules.splice(index, 1)}>Remove rule</Button>
             </div>
           </li>
         {/each}
       </ol>
-      <button class={buttonStyle} type="button" onclick={addRule}>Add rule</button>
-      <button class={primaryButton} type="submit" disabled={changed}>Save rules</button>
-      <button class={buttonStyle} type="button" onclick={discard}>Discard edits</button>
+      <Button onclick={addRule}>Add rule</Button>
+      <Button variant="primary" type="submit" disabled={changed}>Save rules</Button>
+      <Button onclick={discard}>Discard edits</Button>
     </fieldset>
   {:else}
     {#if tier.rules.length}
@@ -213,14 +217,13 @@ const fieldLabel = "box-border w-[32%] pe-[0.35rem] text-[0.8rem] wrap-anywhere"
       <p class="my-2 text-muted">No category rules.</p>
     {/if}
     {#if tier.custom}
-      <button class={[textAction, tier.rules.length > 0 && "mbs-[0.45rem]"]}
-        type="button"
+      <Button variant="text" class={tier.rules.length > 0 ? "mbs-[0.45rem]" : undefined}
         disabled={saving || !tier.version}
-        onclick={() => tier.version && persist(tier.version, null)}>Reset to {parent} rules</button>
+        onclick={() => tier.version && persist(tier.version, null)}>Reset to {parent} rules</Button>
     {:else if scope === "Project"}
       <p class="my-2 text-muted">
         Uses Global rules across this project's worktrees.
-        <button type="button" class={textAction} onclick={onglobal}>View Global rules</button>
+        <Button variant="text" onclick={onglobal}>View Global rules</Button>
       </p>
     {/if}
   {/if}
