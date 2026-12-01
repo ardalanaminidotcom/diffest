@@ -65,7 +65,8 @@ async function navigate(event: KeyboardEvent): Promise<void> {
 
 <div class="relative min-w-0 wrap-toolbar:static" bind:this={picker} role="group" aria-label="Worktree selection"
   onfocusout={event => {
-    if (!(event.relatedTarget instanceof globalThis.Node) || !picker.contains(event.relatedTarget)) open = false;
+    // Some webviews blur the trigger when pressing an option without focusing it.
+    if (event.relatedTarget instanceof globalThis.Node && !picker.contains(event.relatedTarget)) open = false;
   }}>
   <button id="worktree-picker" class="control workspace-button flex max-w-[min(20rem,28vw)] items-center gap-[0.35rem]
     hover:bg-selection aria-expanded:border-accent aria-expanded:bg-selection aria-disabled:cursor-default aria-disabled:opacity-[0.58]"
