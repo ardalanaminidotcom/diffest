@@ -85,6 +85,8 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
 
+    if: github.event_name == 'pull_request'
+
     needs:
       - lint
       - test
