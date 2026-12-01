@@ -28,6 +28,7 @@ import { fileName } from "../lib/file-details.js";
 import { parseReviewPatch } from "../lib/patch.js";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
+import SidebarResizer from "../lib/sidebar-resizer.svelte";
 
 const statusLabels: Record<string, string> = {
   A: "Added",
@@ -109,6 +110,27 @@ let filesCollapsed = $state(false);
 const filesAction = $derived(filesCollapsed ? "Open Files sidebar" : "Collapse Files sidebar");
 let projectsCollapsed = $state(false);
 const projectsAction = $derived(projectsCollapsed ? "Open Projects sidebar" : "Collapse Projects sidebar");
+const projectsDefaultWidth = 224;
+const projectsMinWidth = 160;
+const projectsWidthLimit = 360;
+const projectsWindowShare = 0.3;
+const filesDefaultWidth = 272;
+const filesMinWidth = 208;
+const filesWidthLimit = 440;
+const filesWindowShare = 0.38;
+let windowWidth = $state(0);
+
+function sidebarMaxWidth(defaultWidth: number, limit: number, windowShare: number): number {
+  // Calculate from the window so toggling either sidebar leaves the other width alone.
+  return Math.max(defaultWidth, Math.min(limit, Math.floor(windowWidth * windowShare)));
+}
+
+const projectsMaxWidth = $derived(sidebarMaxWidth(projectsDefaultWidth, projectsWidthLimit, projectsWindowShare));
+const filesMaxWidth = $derived(sidebarMaxWidth(filesDefaultWidth, filesWidthLimit, filesWindowShare));
+let preferredProjectsWidth = $state(projectsDefaultWidth);
+let preferredFilesWidth = $state(filesDefaultWidth);
+const projectsWidth = $derived(Math.min(preferredProjectsWidth, projectsMaxWidth));
+const filesWidth = $derived(Math.min(preferredFilesWidth, filesMaxWidth));
 let settingsOpen = $state(false);
 let settingsFileIndex: number | null = null;
 const drafts: Record<string, CategoryRuleDraft | null> = {};
@@ -509,16 +531,16 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 }
 </script>
 
-<svelte:window onfocus={() => {
+<svelte:window bind:innerWidth={windowWidth} onfocus={() => {
   void refreshReviewSettings();
   void checkComparisonUpdate();
 }} />
 
 <main class={[
   "grid h-dvh grid-rows-[auto_minmax(0,1fr)] transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
-  "[--projects-width:max(10rem,20vw)] [--toolbar-height:3.9rem] compact:[--projects-width:max(8rem,22vw)]",
+  "[--toolbar-height:3.9rem] has-[[data-resizing]]:transition-none",
   projectsCollapsed ? "grid-cols-[0px_minmax(0,1fr)]" : "grid-cols-[var(--projects-width)_minmax(0,1fr)]",
-]} inert={settingsOpen}>
+]} style:--projects-width={`${ projectsWidth }px`} inert={settingsOpen}>
   <header class="app-bar relative z-2 col-start-2 row-start-1 box-border grid min-h-(--toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
     content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
     <div class="flex min-w-0 items-center gap-[0.45rem] wrap-toolbar:flex-wrap">
@@ -572,7 +594,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   </header>
 
   <div class="col-start-1 row-[1/-1] min-h-0 min-w-0 overflow-clip">
-    <aside id="projects" class="box-border grid h-full min-h-0 w-(--projects-width) min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface"
+    <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface"
       aria-label="Projects" inert={projectsCollapsed} bind:this={projectSidebar}>
       <header class="box-border flex min-h-(--toolbar-height) items-center justify-between gap-[0.45rem] border-be border-divider px-[0.85rem] py-[0.55rem] font-bold">
         <span>Projects</span>
@@ -622,9 +644,14 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       </footer>
     </aside>
   </div>
+  {#if !projectsCollapsed}
+    <SidebarResizer side="left" controls="projects" label="Projects sidebar width" width={projectsWidth}
+      minWidth={projectsMinWidth} maxWidth={projectsMaxWidth} defaultWidth={projectsDefaultWidth}
+      onresize={width => { preferredProjectsWidth = width; }} />
+  {/if}
 
   <section class={[
-    "@container relative col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col",
+    "relative col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col",
     !files.length && "overflow-auto",
   ]} aria-label="Review workspace" aria-busy={busy}>
     <span class="sr-only" aria-live="polite">{settingsAnnouncement}</span>
@@ -632,12 +659,11 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       <p class="m-0 bg-removed px-[0.85rem] py-[0.55rem] wrap-anywhere text-removed-ink" role="alert">{error}</p>
     {/if}
     {#if revisions}
-      <!-- Keep the pane full width during collapse without animating when Projects resizes the workspace. -->
       <div class={[
         "grid min-h-0 min-w-0 flex-1 transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
-        "[--files-width:min(100cqw,max(16rem,32cqw))] compact:[--files-width:min(100cqw,max(11rem,38cqw))]",
+        "has-[[data-resizing]]:transition-none",
         filesCollapsed ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_var(--files-width)]",
-      ]}>
+      ]} style:--files-width={`${ filesWidth }px`}>
         {#if files.length}
           {#key reviewSession}
             <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout}
@@ -656,8 +682,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             {/if}
           </div>
         {/if}
-        <div class="flex min-h-0 min-w-0 justify-end overflow-clip">
-          <aside id="changed-files" class="box-border w-(--files-width) flex-none overflow-auto border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
+        <div class="col-start-2 row-start-1 flex min-h-0 min-w-0 justify-end overflow-clip">
+          <aside id="changed-files" class="box-border w-[max(100%,var(--files-width))] flex-none overflow-auto border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
             <ReviewSelector tab={reviewTab} {revisions} {range} commit={selectedCommit} patches={worktreeReview}
               {busy} {fetchStatus} onselect={selectReviewTab} oncompare={compare} oncommit={chooseCommit} onfetch={fetchBranches} />
             <header class="sticky top-0 z-1 bg-surface px-[0.8rem] pt-[0.7rem] pb-[0.4rem]">
@@ -721,6 +747,11 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             </CategorizedFileTree>
           </aside>
         </div>
+        {#if !filesCollapsed}
+          <SidebarResizer side="right" controls="changed-files" label="Files sidebar width" width={filesWidth}
+            minWidth={filesMinWidth} maxWidth={filesMaxWidth} defaultWidth={filesDefaultWidth}
+            onresize={width => { preferredFilesWidth = width; }} />
+        {/if}
       </div>
     {:else}
       <div class="p-5">

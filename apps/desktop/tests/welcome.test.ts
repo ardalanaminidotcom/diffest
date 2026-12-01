@@ -204,6 +204,90 @@ const revisions = {
   ],
 };
 
+it("resizes and resets each sidebar independently of the other sidebar's visibility", async () => {
+  const desktopWidth = 1200;
+  vi.stubGlobal("innerWidth", desktopWidth);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce(revisions);
+  const target = render();
+  const checkout = await vi.waitFor(() => element(target, "#projects li button"));
+  checkout.click();
+  await vi.waitFor(() => element(target, "[role=separator][aria-controls=changed-files]"));
+
+  const handle = (id: string): HTMLElement => element(target, `[role=separator][aria-controls=${ id }]`);
+  const measure = (id: string): string | null => {
+    const divider = handle(id);
+    const width = divider.getAttribute("aria-valuenow");
+    const property = id === "projects" ? "--projects-width" : "--files-width";
+    expect(divider.parentElement?.style.getPropertyValue(property)).toBe(`${ width }px`);
+    return width;
+  };
+  const toggle = (id: string): void => {
+    element(target, `button[aria-controls=${ id }]`).click();
+    flushSync();
+  };
+  const drag = (id: string, distance: number): void => {
+    const divider = handle(id);
+
+    // Happy DOM does not route pointer events through native pointer capture.
+    divider.setPointerCapture = vi.fn();
+    divider.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles  : true,
+      pointerId: 1,
+    }));
+    divider.dispatchEvent(new PointerEvent("pointermove", {
+      bubbles  : true,
+      pointerId: 1,
+      clientX  : distance,
+    }));
+    divider.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1 }));
+    flushSync();
+  };
+  const step = 24;
+  drag("projects", step);
+  drag("changed-files", -step);
+  expect(measure("projects")).toBe("248");
+  expect(measure("changed-files")).toBe("296");
+
+  toggle("projects");
+  expect(target.querySelector("[role=separator][aria-controls=projects]")).toBeNull();
+  expect(measure("changed-files")).toBe("296");
+  toggle("projects");
+  expect(measure("projects")).toBe("248");
+  toggle("changed-files");
+  expect(target.querySelector("[role=separator][aria-controls=changed-files]")).toBeNull();
+  expect(measure("projects")).toBe("248");
+  toggle("changed-files");
+  expect(measure("changed-files")).toBe("296");
+
+  const beyondLimit = 600;
+  drag("projects", -beyondLimit);
+  drag("changed-files", beyondLimit);
+  expect(measure("projects")).toBe("160");
+  expect(measure("changed-files")).toBe("208");
+  drag("projects", beyondLimit);
+  expect(measure("projects")).toBe(handle("projects").getAttribute("aria-valuemax"));
+  handle("projects").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  handle("changed-files").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  flushSync();
+  expect(measure("projects")).toBe("224");
+  expect(measure("changed-files")).toBe("272");
+
+  const key = (name: string): void => {
+    handle("changed-files").dispatchEvent(new KeyboardEvent("keydown", {
+      bubbles: true,
+      key    : name,
+    }));
+    flushSync();
+  };
+  key("ArrowLeft");
+  expect(measure("changed-files")).toBe("288");
+  key("Enter");
+  expect(measure("changed-files")).toBe("272");
+});
+
 it("starts generated diffs collapsed and keeps their review checkbox independent", async () => {
   const patch = {
     path        : "pnpm-lock.yaml",
