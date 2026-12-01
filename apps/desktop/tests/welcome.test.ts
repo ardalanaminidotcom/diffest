@@ -492,7 +492,7 @@ it("starts generated diffs collapsed and keeps their review checkbox independent
 });
 
 it("reviews a continuous file stream in sidebar order and jumps to a collapsed file", async () => {
-  const patches = ["one.txt", "after.txt", "two.txt"].map(path => ({
+  const patches = ["a/nested/one.txt", "after.txt", "two.txt"].map(path => ({
     path,
     status      : "M",
     previousPath: null,
@@ -523,8 +523,12 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     return Array.from(names, name => name.getAttribute("aria-label") ?? name.textContent.trim());
   }
   await vi.waitFor(() => {
-    expect(displayedNames(headings)).toEqual(["one.txt", "two.txt", "after.txt"]);
-    expect(displayedNames(headings)).toEqual(displayedNames(sidebarNames));
+    expect(displayedNames(headings)).toEqual(["a/nested/one.txt", "two.txt", "after.txt"]);
+    const titles = diffPanes(target, "[data-title]").map(title => title.textContent);
+    expect(titles).toEqual(["one.txt", "two.txt", "after.txt"]);
+    expect(titles).toEqual(displayedNames(sidebarNames));
+    expect(element(target, "#file-review-0 [slot='header-filename-suffix']").textContent).toBe("a/nested");
+    expect(element(target, "#file-review-2").querySelector("[slot='header-filename-suffix']")).toBeNull();
     const source = element(target, "nav[aria-label='Changed files'] > details > summary");
     expect(source.getAttribute("aria-label")).toBe("Source, lines added 2, lines removed 2");
     expect(source.textContent).toContain("+2");

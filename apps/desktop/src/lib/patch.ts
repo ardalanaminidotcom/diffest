@@ -1,6 +1,7 @@
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { ChangedFile } from "./revisions.js";
 import { type CodeViewItem, type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
+import { fileName } from "./file-details.js";
 
 interface PatchSummary {
   added: number;
@@ -19,6 +20,7 @@ function parseFiles(patch: string): FileDiffMetadata[] {
 
 function parseReviewPatch(file: ChangedFile): ReviewPatch {
   const { patch, path, previousPath } = file;
+  const name = fileName(path);
 
   // Older snapshots can contain only hunks. The original path is applied to the parsed result.
   const input = patch.startsWith("@@ ") ? `--- a/file\n+++ b/file\n${ patch }` : patch;
@@ -50,7 +52,7 @@ function parseReviewPatch(file: ChangedFile): ReviewPatch {
   if (files.length === 1 && diff && diff.hunks.length > 0) {
     const fileDiff = {
       ...diff,
-      name: path,
+      name,
     };
     if (previousPath) fileDiff.prevName = previousPath;
     else delete fileDiff.prevName;
@@ -71,7 +73,7 @@ function parseReviewPatch(file: ChangedFile): ReviewPatch {
     item: {
       type: "file",
       file: {
-        name    : path,
+        name,
         contents: patch,
         lang    : "text",
       },

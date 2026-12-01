@@ -234,6 +234,18 @@ onMount(() => {
     stickyHeaders       : true,
     renderCodeViewHeader: () => header,
     renderHeaderPrefix  : (file, { item }) => headerSlot(item.id, "prefix"),
+    renderHeaderFilenameSuffix(file, { item }) {
+      const path = entries.get(item.id)?.file.path ?? "";
+      const separator = path.lastIndexOf("/");
+      if (separator === -1) return null;
+
+      const directory = root.ownerDocument.createElement("bdi");
+      const parentPath = path.slice(0, separator);
+      directory.className = "block truncate font-normal text-muted";
+      directory.textContent = parentPath;
+      directory.title = parentPath;
+      return directory;
+    },
     renderHeaderMetadata: (file, { item }) => headerSlot(item.id, "metadata"),
     renderAnnotation    : (annotation, file, { item }) => slotsFor(item.id).body,
     onItemCollapsedChange(item, next) {
@@ -336,4 +348,5 @@ export function jumpTo(index: number): void {
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling of the file stream.) -->
 <section class="file-stream min-h-0 min-w-0 overflow-auto [scrollbar-gutter:stable] focus-visible:-outline-offset-2
-  [--diffs-font-family:var(--font-diff)]" aria-label="File diffs" tabindex="0" bind:this={root}></section>
+  [--diffs-font-family:var(--font-diff)] [&_[slot=header-filename-suffix]]:min-w-0
+  [&_[slot=header-filename-suffix]]:flex-[1_1_0px]" aria-label="File diffs" tabindex="0" bind:this={root}></section>
