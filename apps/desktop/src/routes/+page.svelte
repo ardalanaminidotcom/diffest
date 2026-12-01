@@ -31,6 +31,7 @@ import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
 import Button from "../lib/ui/button.svelte";
 import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
+import WorkspaceBrand from "../lib/workspace-brand.svelte";
 import WorktreePicker from "../lib/worktree-picker.svelte";
 
 const statusLabels: Record<string, string> = {
@@ -572,10 +573,10 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 
 <main class={[
   "grid h-dvh grid-rows-[auto_minmax(0,1fr)] transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
-  "[--toolbar-height:3.9rem] has-[[data-resizing]]:transition-none",
+  "has-[[data-resizing]]:transition-none",
   projectsCollapsed ? "grid-cols-[0px_minmax(0,1fr)]" : "grid-cols-[var(--projects-width)_minmax(0,1fr)]",
 ]} style:--projects-width={`${ projectsWidth }px`} inert={settingsOpen}>
-  <header class="app-bar relative z-4 col-start-2 row-start-1 box-border grid min-h-(--toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
+  <header class="app-bar relative z-4 col-start-2 row-start-1 box-border grid min-h-(--ui-toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
     content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
     <div class="flex min-w-0 items-center gap-[0.45rem] wrap-toolbar:flex-wrap">
       <Button variant="icon" aria-controls="projects"
@@ -622,7 +623,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   <div class="col-start-1 row-[1/-1] min-h-0 min-w-0 overflow-clip">
     <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface"
       aria-label="Projects" inert={projectsCollapsed}>
-      <header class="box-border flex min-h-(--toolbar-height) items-center justify-between gap-[0.45rem] border-be border-divider px-[0.85rem] py-[0.55rem] font-bold">
+      <header class="workspace-sidebar-header font-bold">
         <span>Projects</span>
         <Button variant="quiet" aria-label="Add checkout" title="Add checkout"
           onclick={addProject} disabled={busy}>
@@ -643,8 +644,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           {/if}
         {/each}
       </div>
-      <footer class="relative z-2 flex items-center justify-between gap-[0.45rem] border-bs border-divider px-[0.85rem] py-[0.55rem]">
-        <h1 class="m-0 flex items-center gap-[0.45rem] text-[1rem]"><svg class="size-5 stroke-accent stroke-[1.4]" aria-hidden="true" viewBox="0 0 18 18" fill="none"><rect x="1.5" y="1.5" width="15" height="15" rx="3" /><path d="M6 7h6M9 4v6m-3 3h6" /></svg>Diffest</h1>
+      <footer class="workspace-sidebar-footer relative z-2">
+        <h1 class="m-0 text-[1rem]"><WorkspaceBrand /></h1>
         <Button variant="quiet" class={[
           "relative",
           settingsAnnouncement && "after:absolute after:top-[0.12rem] after:right-[0.12rem] after:size-[0.35rem] after:rounded-full after:bg-removed-ink after:content-['']",
@@ -782,5 +783,5 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   </section>
 </main>
 {#if settingsOpen}
-  <CategorySettings {projects} {drafts} onback={closeSettings} onsaved={refreshReviewSettings} />
+  <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings} />
 {/if}

@@ -35,6 +35,7 @@ import {
   isImageVersion,
 } from "./file-details.js";
 import FilePreviews from "./file-previews.svelte";
+import Button from "./ui/button.svelte";
 
 interface Properties {
   entry: ReviewEntry;
@@ -145,13 +146,13 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
 <div hidden>
   <div class="flex items-center gap-1" use:portal={slots.prefix}>
     <h2 class="m-0">
-      <button class="control group workspace-button border-transparent bg-transparent enabled:hover:bg-toolbar"
-        data-review-disclosure type="button" aria-expanded={!collapsed} onclick={ontoggle}>
-        <svg class="block size-[0.9rem] stroke-muted stroke-[1.4] group-aria-expanded:rotate-90" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="m6 4 4 4-4 4" /></svg>
+      <Button variant="quiet" class="group aria-expanded:border-transparent aria-expanded:bg-transparent hover:bg-hover"
+        data-review-disclosure aria-expanded={!collapsed} onclick={ontoggle}>
+        <svg class="ui-icon text-muted group-aria-expanded:rotate-90" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4" /></svg>
         <span class="sr-only">Toggle diff for {name}</span>
-      </button>
+      </Button>
     </h2>
-    <input class="m-0 size-4 flex-none cursor-pointer aria-disabled:cursor-default aria-disabled:opacity-[0.58]"
+    <input class="ui-checkbox"
       type="checkbox" checked={reviewed} aria-disabled={busy} aria-label={"Reviewed: " + name}
       title={reviewed ? "Clear review mark" : "Mark as reviewed"} onclick={(event) => {
         event.preventDefault();
@@ -173,8 +174,8 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     {#if file.status === "U"}{@render badge("Conflicted")}{/if}
     {#if patch?.side === "unstaged"}
       {@const unstaged = patch}
-      <button class="control workspace-button text-[0.85rem] enabled:hover:bg-toolbar"
-        type="button" onclick={() => onstage(unstaged)} disabled={busy || !unstaged.reviewed || unstaged.status === "U"}>Stage file</button>
+      <Button class="text-[0.85rem] whitespace-nowrap" onclick={() => onstage(unstaged)}
+        disabled={busy || !unstaged.reviewed || unstaged.status === "U"}>Stage file</Button>
     {/if}
   </div>
 

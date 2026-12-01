@@ -8,15 +8,17 @@ import CategoryRuleForm from "./category-rule-form.svelte";
 import Button from "./ui/button.svelte";
 import DiffLayoutControl from "./ui/diff-layout-control.svelte";
 import Picker from "./ui/picker.svelte";
+import WorkspaceBrand from "./workspace-brand.svelte";
 
 interface Properties {
   projects: Project[];
   drafts: Record<string, CategoryRuleDraft | null>;
+  sidebarWidth: number;
   onback(): void;
   onsaved(): Promise<void>;
 }
 
-let { projects, drafts, onback, onsaved }: Properties = $props();
+let { projects, drafts, sidebarWidth, onback, onsaved }: Properties = $props();
 const configurableProjects = $derived(projects.filter(project => project.mainCheckout !== null));
 let scope = $state("");
 let section = $state<"general" | "categories">("general");
@@ -157,15 +159,16 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
   onback();
 }} />
 
-<main class="fixed inset-0 z-5 grid grid-cols-[max(10rem,20vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas compact:grid-cols-[max(7rem,24vw)_minmax(0,1fr)]" aria-label="Settings">
+<main class="fixed inset-0 z-5 grid grid-cols-[min(var(--projects-width),40vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas"
+  style:--projects-width={`${ sidebarWidth }px`} aria-label="Settings">
   <aside class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface" aria-label="Settings sidebar">
-    <header class="box-border flex min-h-[3.9rem] items-center border-be border-divider px-[0.65rem] py-[0.45rem] compact:px-1">
+    <header class="workspace-sidebar-header">
       <Button variant="row" class={navButton} bind:element={backButton} aria-label="Back to review" disabled={saving} onclick={onback}>
         <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M13.5 8h-11m4-4-4 4 4 4" /></svg>
         Back to review
       </Button>
     </header>
-    <nav class="grid content-start gap-[0.2rem] overflow-auto px-[0.65rem] py-3 compact:px-1" aria-label="Settings sections">
+    <nav class="grid content-start gap-[0.2rem] overflow-auto px-[0.65rem] py-[0.35rem] compact:px-1" aria-label="Settings sections">
       <Button variant="row" class={navButton} aria-current={showGeneral ? "page" : undefined}
         disabled={saving} onclick={() => section = "general"}>
         <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M2.5 4h11m-11 4h11m-11 4h11M6 2.6v2.8m4 1.2v2.8M6 10.6v2.8" /></svg>
@@ -177,14 +180,13 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
         File categories
       </Button>
     </nav>
-    <footer class="flex items-center gap-2 border-bs border-divider px-[0.9rem] py-[0.65rem] font-[680]">
-      <svg class="size-[1.125rem] flex-none fill-none stroke-accent stroke-[1.4] [stroke-linecap:round] [stroke-linejoin:round]" aria-hidden="true" viewBox="0 0 18 18"><rect x="1.5" y="1.5" width="15" height="15" rx="3" /><path d="M6 7h6M9 4v6m-3 3h6" /></svg>
-      Diffest
+    <footer class="workspace-sidebar-footer">
+      <WorkspaceBrand />
     </footer>
   </aside>
 
   <div class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)]">
-    <header class="box-border flex min-h-[3.9rem] items-center justify-between gap-[0.65rem] border-be border-divider bg-toolbar px-5 py-[0.45rem] compact:px-[0.7rem]">
+    <header class="box-border flex min-h-(--ui-toolbar-height) items-center justify-between gap-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
       <strong class="text-[0.95rem]">Settings</strong>
       <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups}
         class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
