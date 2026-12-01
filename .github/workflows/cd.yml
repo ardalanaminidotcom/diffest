@@ -22,7 +22,6 @@ jobs:
     outputs:
       sha: ${{ steps.tag.outputs.sha }}
       version: ${{ steps.tag.outputs.version }}
-      changelog: ${{ steps.changelog.outputs.changelog }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -59,15 +58,6 @@ jobs:
           node scripts/release-desktop.mjs --verify "$version"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Generate Desktop changelog
-        id: changelog
-        uses: ardalanamini/auto-changelog@d1bf07e4b9aa751c458406bb50fc9908929c9b86 # v5
-        with:
-          release-name: ${{ env.RELEASE_TAG }}
-          monorepo-detectors: pnpm
-          include-root-commits: all
-          mention-new-contributors: false
 
   build:
     name: Build (${{ matrix.platform }})
@@ -180,6 +170,15 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Generate Desktop changelog
+        id: changelog
+        uses: ardalanamini/auto-changelog@d1bf07e4b9aa751c458406bb50fc9908929c9b86 # v5
+        with:
+          release-name: ${{ env.RELEASE_TAG }}
+          monorepo-detectors: pnpm
+          include-root-commits: all
+          mention-new-contributors: true
+
       - name: Verify packages and assemble the draft
         id: release
         shell: bash
@@ -187,7 +186,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.validate.outputs.sha }}
           VERSION: ${{ needs.validate.outputs.version }}
-          CHANGELOG: ${{ needs.validate.outputs.changelog }}
+          CHANGELOG: ${{ steps.changelog.outputs.changelog }}
         run: |
           prefix="Diffest-Desktop-$VERSION"
           expected=(
