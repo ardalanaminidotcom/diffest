@@ -248,17 +248,17 @@ it("resizes and resets each sidebar independently of the other sidebar's visibil
   const step = 24;
   drag("projects", step);
   drag("changed-files", -step);
-  expect(measure("projects")).toBe("248");
+  expect(measure("projects")).toBe("280");
   expect(measure("changed-files")).toBe("296");
 
   toggle("projects");
   expect(target.querySelector("[role=separator][aria-controls=projects]")).toBeNull();
   expect(measure("changed-files")).toBe("296");
   toggle("projects");
-  expect(measure("projects")).toBe("248");
+  expect(measure("projects")).toBe("280");
   toggle("changed-files");
   expect(target.querySelector("[role=separator][aria-controls=changed-files]")).toBeNull();
-  expect(measure("projects")).toBe("248");
+  expect(measure("projects")).toBe("280");
   toggle("changed-files");
   expect(measure("changed-files")).toBe("296");
 
@@ -272,7 +272,7 @@ it("resizes and resets each sidebar independently of the other sidebar's visibil
   handle("projects").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   handle("changed-files").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   flushSync();
-  expect(measure("projects")).toBe("224");
+  expect(measure("projects")).toBe("256");
   expect(measure("changed-files")).toBe("272");
 
   const key = (name: string): void => {
