@@ -175,6 +175,24 @@ async function chooseBase(target: HTMLElement, branch: string): Promise<void> {
   selectBranch(target, "#base", branch);
 }
 
+const projectRow = "#projects .project-list button";
+
+async function openWorktreePicker(target: HTMLElement): Promise<HTMLElement> {
+  const picker = await vi.waitFor(() => {
+    const button = element(target, "#worktree-picker");
+    expect(button.getAttribute("aria-disabled")).toBe("false");
+    return button;
+  });
+  picker.click();
+  flushSync();
+  return picker;
+}
+
+async function chooseWorktree(target: HTMLElement, path: string): Promise<void> {
+  await openWorktreePicker(target);
+  element(target, `#worktree-options button[title="${ path }"]`).click();
+}
+
 const main = {
   path  : "/tmp/demo",
   branch: "main",
@@ -204,6 +222,65 @@ const revisions = {
   ],
 };
 
+it("lists projects by main checkout and switches their worktrees from the header", async () => {
+  const otherCheckout = "/tmp/another";
+  const otherProject = {
+    id          : 2,
+    name        : "another",
+    mainCheckout: otherCheckout,
+    worktrees   : [
+      {
+        path  : otherCheckout,
+        branch: "stable",
+      },
+    ],
+    worktreeError: null,
+  };
+  revisionCommands.mockResolvedValueOnce([project, otherProject]).mockResolvedValue(revisions);
+  const target = render();
+  const projectButton = (path: string): HTMLElement => element(target, `${ projectRow }[title="${ path }"]`);
+  const first = await vi.waitFor(() => projectButton(main.path));
+  expect(first.textContent).toContain(main.path);
+  expect(target.querySelector("#projects .project-list")?.textContent).not.toContain(linked.path);
+  first.click();
+  await vi.waitFor(() => expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path }));
+
+  await chooseWorktree(target, linked.path);
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("topic"));
+  expect(element(target, "#worktree-picker").getAttribute("aria-expanded")).toBe("false");
+
+  projectButton(otherCheckout).click();
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("stable"));
+  const picker = await openWorktreePicker(target);
+  const choices = element(target, "#worktree-options");
+  expect([...choices.querySelectorAll("button")].map(button => button.title)).toEqual([otherCheckout]);
+  expect(choices.querySelector("[aria-current=true]")?.textContent).toContain("stable");
+
+  expect(choices.textContent).toContain("Main checkout");
+  picker.dispatchEvent(new KeyboardEvent("keydown", {
+    key    : "ArrowDown",
+    bubbles: true,
+  }));
+  await vi.waitFor(() => expect(document.activeElement).toBe(element(choices, "button")));
+  document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", {
+    key    : "Escape",
+    bubbles: true,
+  }));
+  flushSync();
+  expect(picker.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(picker);
+
+  first.click();
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("topic"));
+
+  projectButton(otherCheckout).click();
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("stable"));
+  revisionCommands.mockRejectedValueOnce("Checkout is missing");
+  first.click();
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("main"));
+  expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path });
+});
+
 it("resizes and resets each sidebar independently of the other sidebar's visibility", async () => {
   const desktopWidth = 1200;
   vi.stubGlobal("innerWidth", desktopWidth);
@@ -212,7 +289,7 @@ it("resizes and resets each sidebar independently of the other sidebar's visibil
   });
   revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce(revisions);
   const target = render();
-  const checkout = await vi.waitFor(() => element(target, "#projects li button"));
+  const checkout = await vi.waitFor(() => element(target, projectRow));
   checkout.click();
   await vi.waitFor(() => element(target, "[role=separator][aria-controls=changed-files]"));
 
@@ -304,8 +381,8 @@ it("starts generated diffs collapsed and keeps their review checkbox independent
   const categorization = Promise.withResolvers<null>();
   pendingCategorization = categorization.promise;
   const target = render();
-  const worktree = await vi.waitFor(() => element(target, "aside ul button"));
-  worktree.click();
+  const checkout = await vi.waitFor(() => element(target, projectRow));
+  checkout.click();
 
   const file = await vi.waitFor(() => element(target, "#file-review-0"));
   const diff = (): Element | undefined => diffPanes(file, "[data-diff-type=single]").at(0);
@@ -346,9 +423,8 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     .mockResolvedValueOnce(patches);
   loadWorktreePatches = true;
   const target = render();
-  const worktree = "aside ul button";
-  await vi.waitFor(() => expect(target.querySelector(worktree)).toBeTruthy());
-  element(target, worktree).click();
+  await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
+  element(target, projectRow).click();
 
   const headings = "[aria-label='File diffs'] diffs-container";
   const sidebarNames = "[aria-label='Changed files'] button strong";
@@ -458,11 +534,11 @@ it("opens the added checkout, switches worktrees, and shows unified patches with
     expect(target.querySelector<HTMLButtonElement>(addCheckout)?.disabled).toBe(false);
   });
   expect(invoke).toHaveBeenLastCalledWith("register_project");
-  expect(target.querySelector("#projects ul")).toBeNull();
+  expect(target.querySelector(projectRow)).toBeNull();
   expect(target.querySelector("[role='alert']")).toBeNull();
   element(target, addCheckout).click();
   await vi.waitFor(() => {
-    expect(target.querySelector("[aria-pressed=true]")?.textContent).toContain("topic");
+    expect(element(target, "#worktree-picker").textContent).toContain("topic");
   });
   expect(commands).toHaveBeenCalledWith("open_worktree", { checkout: linked.path });
   expect(invoke).toHaveBeenCalledWith("read_category_settings", {
@@ -470,10 +546,8 @@ it("opens the added checkout, switches worktrees, and shows unified patches with
     paths       : [],
   });
 
-  element(target, "aside ul button").click();
-  await vi.waitFor(() => {
-    expect(target.querySelector("[aria-pressed=true]")?.textContent).toContain("main");
-  });
+  await chooseWorktree(target, main.path);
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("main"));
   expect(commands).toHaveBeenCalledWith("open_worktree", { checkout: main.path });
 
   await chooseBase(target, "refs/heads/main");
@@ -551,21 +625,18 @@ it("reopens a registered project and reports a comparison error", async () => {
     .mockRejectedValueOnce("Unknown revision");
   const target = render();
   await vi.waitFor(() => {
-    expect(target.querySelector("aside ul button")?.textContent).toContain("main");
+    expect(element(target, projectRow).textContent).toContain(main.path);
   });
-  element(target, "aside ul button").click();
+  element(target, projectRow).click();
   await vi.waitFor(() => {
     expect(target.querySelector("#base")).toBeTruthy();
   });
   expect(target.textContent).toContain("Checkout is missing");
-  element(target, "#projects .project-list summary").click();
-  expect(target.querySelector<HTMLDetailsElement>("#projects .project-list details")?.open).toBe(false);
   element(target, "#projects button[aria-label='Add checkout']").click();
   await vi.waitFor(() => {
-    expect(target.querySelector("[aria-pressed=true]")?.textContent).toContain("Detached HEAD");
-    expect(target.querySelector<HTMLDetailsElement>("#projects .project-list details")?.open).toBe(true);
+    expect(element(target, "#worktree-picker").textContent).toContain("Detached HEAD");
   });
-  expect(target.querySelectorAll("#projects .project-list summary")).toHaveLength(2);
+  expect(target.querySelectorAll(projectRow)).toHaveLength(2);
   await chooseBase(target, "refs/heads/topic");
   await vi.waitFor(() => {
     expect(target.querySelector("[role=alert]")?.textContent).toBe("Unknown revision");
@@ -613,15 +684,16 @@ it("opens the default branch comparison and saves its first review mark", async 
   };
   revisionCommands
     .mockResolvedValueOnce([project])
+    .mockResolvedValueOnce(revisions)
     .mockResolvedValueOnce(checkoutRevisions)
     .mockResolvedValueOnce(comparison)
     .mockResolvedValueOnce(progress)
     .mockResolvedValueOnce(checkoutRevisions)
     .mockResolvedValueOnce(resumedComparison);
   const target = render();
-  const topic = "#projects li:nth-child(2) button";
-  await vi.waitFor(() => expect(target.querySelector(topic)).toBeTruthy());
-  element(target, topic).click();
+  const checkout = await vi.waitFor(() => element(target, projectRow));
+  checkout.click();
+  await chooseWorktree(target, linked.path);
   const mark = ".file-stream input[type=checkbox]";
   await vi.waitFor(() => expect(target.querySelector(mark)).toBeTruthy());
   expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
@@ -633,7 +705,7 @@ it("opens the default branch comparison and saves its first review mark", async 
   element(target, mark).click();
   await vi.waitFor(() => expect(target.querySelector("#review-progress")?.textContent).toBe("Reviewed"));
   expect(revisionCommands).toHaveBeenLastCalledWith("start_commit_review", expect.objectContaining({ fileIndex: 0 }));
-  element(target, topic).click();
+  await chooseWorktree(target, linked.path);
   await vi.waitFor(() => {
     expect(target.querySelector<HTMLInputElement>(mark)?.checked).toBe(true);
     expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", expect.objectContaining({ target: "HEAD" }));
@@ -684,7 +756,7 @@ it("switches from a clean worktree to a range and reviews a single recent commit
       ],
     });
   const target = render();
-  const checkout = await vi.waitFor(() => element(target, "#projects li button"));
+  const checkout = await vi.waitFor(() => element(target, projectRow));
   checkout.click();
   await vi.waitFor(() => {
     expect(target.textContent).toContain("No uncommitted changes.");
@@ -764,8 +836,8 @@ it("fetches remote branches in Range without rerunning the current comparison", 
     .mockResolvedValueOnce(fetched)
     .mockResolvedValueOnce(releaseComparison);
   const target = render();
-  await vi.waitFor(() => expect(target.querySelector("#projects li button")).toBeTruthy());
-  element(target, "#projects li button").click();
+  await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
+  element(target, projectRow).click();
   const picker = "#review-panel-range";
   await vi.waitFor(() => expect(target.querySelector<HTMLSelectElement>("#target")?.value).toBe("HEAD"));
   const fetch = element(target, `${ picker } button`);
@@ -860,9 +932,9 @@ it("saves the displayed comparison and resumes shared review progress from anoth
 
   const target = render();
   await vi.waitFor(() => {
-    expect(target.querySelector("aside ul button")?.textContent).toContain("main");
+    expect(element(target, projectRow).textContent).toContain(main.path);
   });
-  element(target, "aside ul button").click();
+  element(target, projectRow).click();
   await vi.waitFor(() => {
     expect(target.querySelector("#base")).toBeTruthy();
   });
@@ -896,7 +968,7 @@ it("saves the displayed comparison and resumes shared review progress from anoth
   expect(element(target, file).textContent).toContain("Reviewed");
 
   expect(element(target, "#projects").hidden).toBe(false);
-  element(target, "aside ul li:nth-child(2) button").click();
+  await chooseWorktree(target, linked.path);
   await vi.waitFor(() => {
     expect(target.querySelector("[aria-label='File diffs']")).toBeNull();
   });
@@ -993,16 +1065,15 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
 
   const target = render();
   loadWorktreePatches = true;
-  const worktree = "aside ul button";
   const files = "[aria-label='Changed files'] button";
   const unstagedFile = "#file-review-1";
   const mark = `${ unstagedFile } input[type=checkbox]`;
   const stage = `${ unstagedFile } button:not([data-review-disclosure])`;
   await vi.waitFor(() => {
-    expect(target.querySelector(worktree)?.textContent).toContain("main");
+    expect(target.querySelector(projectRow)?.textContent).toContain(main.path);
   });
   expect(target.querySelector("#changed-files [aria-label='Changed files'] button")).toBeNull();
-  element(target, worktree).click();
+  element(target, projectRow).click();
   await vi.waitFor(() => {
     expect(target.querySelector("#worktree-review")).toBeTruthy();
   });
@@ -1076,13 +1147,13 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
   element(target, ".app-bar [aria-controls=changed-files]").click();
   flushSync();
   expect(element(target, "#changed-files").inert).toBe(true);
-  element(target, "aside ul li:nth-child(2) button").click();
+  await chooseWorktree(target, linked.path);
   await vi.waitFor(() => {
     expect(target.textContent).toContain("No uncommitted changes.");
     expect(target.querySelector("#changed-files [aria-label='Changed files'] button")).toBeNull();
   });
   expect(commands).toHaveBeenLastCalledWith("open_worktree_review", { checkout: linked.path });
-  element(target, worktree).click();
+  await chooseWorktree(target, main.path);
   await vi.waitFor(() => {
     expect(element(target, "#changed-files").inert).toBe(false);
     expect(displayedPatch(target)).toBe(staged.patch.trimEnd());
@@ -1154,8 +1225,8 @@ it("shows numbered changes and file counts, and restores the chosen split layout
 
   loadWorktreePatches = true;
   const target = render();
-  await vi.waitFor(() => expect(target.querySelector("aside ul button")).toBeTruthy());
-  element(target, "aside ul button").click();
+  await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
+  element(target, projectRow).click();
   await vi.waitFor(() => expect(target.querySelector("#worktree-review")).toBeTruthy());
   expect(element(target, "#review-tab-worktree").getAttribute("aria-selected")).toBe("true");
   const sharedFile = "#file-review-0";
@@ -1276,8 +1347,8 @@ it("keeps a mode-only image patch visible alongside its previews", async () => {
     .mockResolvedValueOnce(revisions)
     .mockResolvedValueOnce([file, textImage]);
   const target = render();
-  await vi.waitFor(() => expect(target.querySelector("aside ul button")).toBeTruthy());
-  element(target, "aside ul button").click();
+  await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
+  element(target, projectRow).click();
   await vi.waitFor(() => {
     expect(target.querySelector(".size-change")?.textContent.trim()).toBe("0 B");
     expect(target.querySelector("#file-review-0 [aria-label='Image comparison'] img")).toBeTruthy();
@@ -1327,9 +1398,8 @@ it("scopes the dedicated settings screen and returns to the same review position
   revisionCommands.mockResolvedValueOnce([project, otherProject]).mockResolvedValueOnce(revisions)
     .mockResolvedValueOnce(comparison);
   const target = render();
-  const worktree = "#projects ul button";
-  await vi.waitFor(() => expect(target.querySelector(worktree)).toBeTruthy());
-  element(target, worktree).click();
+  await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
+  element(target, projectRow).click();
   await vi.waitFor(() => expect(target.querySelector("#base")).toBeTruthy());
   await chooseBase(target, "refs/heads/main");
   const secondFile = "[aria-label='Changed files'] button[title='two.txt']";
@@ -1438,8 +1508,8 @@ it("shows an update beside Refresh without moving the pinned comparison", async 
   comparisonStatus.mockResolvedValueOnce("available");
 
   const target = render();
-  const worktree = await vi.waitFor(() => element(target, "aside ul button"));
-  worktree.click();
+  const checkout = await vi.waitFor(() => element(target, projectRow));
+  checkout.click();
   await vi.waitFor(() => expect(displayedPatch(target)).toContain("pinned"));
   globalThis.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(target.textContent).toContain("Update available"));
@@ -1501,8 +1571,8 @@ it("applies global layout changes to an inherited review and reopens an explicit
     });
 
   const target = render();
-  await vi.waitFor(() => expect(target.querySelector("aside ul button")).toBeTruthy());
-  element(target, "aside ul button").click();
+  await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
+  element(target, projectRow).click();
   await vi.waitFor(() => expect(target.querySelector("#base")).toBeTruthy());
   await chooseBase(target, "refs/heads/main");
   const unified = (): Element | undefined => diffPanes(target, "[data-diff-type=single]").at(0);
@@ -1537,7 +1607,7 @@ it("applies global layout changes to an inherited review and reopens an explicit
     layout  : "unified",
   });
 
-  element(target, "aside ul button").click();
+  await chooseWorktree(target, main.path);
   await vi.waitFor(() => expect(unified()).toBeUndefined());
   await chooseBase(target, "refs/heads/main");
   await vi.waitFor(() => expect(target.querySelector("#file-review-0 h2 button")).toBeTruthy());
@@ -1561,7 +1631,7 @@ it("highlights the file reached by scrolling the diff pane", async () => {
     .mockResolvedValueOnce(patches);
   loadWorktreePatches = true;
   const target = render();
-  const checkout = await vi.waitFor(() => element(target, "#projects li button"));
+  const checkout = await vi.waitFor(() => element(target, projectRow));
   checkout.click();
   const activeFile = (): string | null => target.querySelector("[aria-label='Changed files'] [aria-pressed=true]")
     ?.getAttribute("title") ?? null;
