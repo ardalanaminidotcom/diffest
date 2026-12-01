@@ -35,9 +35,10 @@ function render(): HTMLDivElement {
           worktreeError: null,
         },
       ],
-      drafts : {},
-      onback : vi.fn(),
-      onsaved: vi.fn().mockResolvedValue(null),
+      drafts      : {},
+      sidebarWidth: 256,
+      onback      : vi.fn(),
+      onsaved     : vi.fn().mockResolvedValue(null),
     },
   });
   onTestFinished(async () => {

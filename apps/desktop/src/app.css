@@ -53,25 +53,7 @@
     --ui-control-height: 32px;
     --ui-control-radius: 5px;
     --ui-icon-size: 16px;
-  }
-
-  /* The diff stream retains its existing palette, including its slotted controls. */
-  .file-stream {
-    --ui-canvas: light-dark(#fbfcfb, #171b1e);
-    --ui-surface: light-dark(#f4f6f5, #1b2024);
-    --ui-toolbar: light-dark(#edf1ef, #20262a);
-    --ui-divider: light-dark(#d6dfdc, #343c41);
-    --ui-foreground: light-dark(#202d30, #e3e8eb);
-    --ui-muted: light-dark(#526267, #a4afb7);
-    --ui-accent: light-dark(#25596a, #a4d7e6);
-    --ui-selection: light-dark(#e2edf0, #273941);
-    --ui-added: light-dark(#e2f3e9, #21392f);
-    --ui-removed: light-dark(#f9e7ea, #402b32);
-    --ui-added-ink: light-dark(#276044, #9bdcb4);
-    --ui-removed-ink: light-dark(#8f3b4b, #f2aeba);
-    background-color: var(--ui-canvas);
-    accent-color: var(--ui-accent);
-    color: var(--ui-foreground);
+    --ui-toolbar-height: 3.9rem;
   }
 
   html {
@@ -92,16 +74,26 @@
 }
 
 @layer components {
-  .control {
-    @apply rounded-[5px] border border-divider bg-canvas [color:inherit] [font:inherit];
+  .file-stream diffs-container {
+    --diffs-bg: var(--ui-canvas);
+    --diffs-fg: var(--ui-foreground);
+    --diffs-fg-number-override: var(--ui-muted);
+    --diffs-addition-color-override: var(--ui-added-ink);
+    --diffs-deletion-color-override: var(--ui-removed-ink);
+    --diffs-modified-color-override: var(--ui-accent);
   }
 
-  .workspace-button {
-    @apply box-border min-w-0 px-[0.52rem] py-[0.3rem] enabled:cursor-pointer disabled:cursor-default disabled:opacity-[0.58];
+  .workspace-sidebar-header,
+  .workspace-sidebar-footer {
+    @apply box-border flex items-center justify-between gap-[0.45rem] border-divider px-[0.85rem] py-[0.55rem];
   }
 
-  .toolbar-icon {
-    @apply block size-4 stroke-current stroke-[1.4];
+  .workspace-sidebar-header {
+    @apply min-h-(--ui-toolbar-height) border-be;
+  }
+
+  .workspace-sidebar-footer {
+    @apply min-h-[calc(var(--ui-control-height)+1.1rem+1px)] border-bs;
   }
 
   .ui-button,
@@ -194,7 +186,8 @@
     @apply block h-[0.35rem] w-[0.55rem] -translate-y-px -rotate-45 border-b-2 border-s-2;
   }
 
-  .ui-checkbox:disabled {
+  .ui-checkbox:disabled,
+  .ui-checkbox[aria-disabled="true"] {
     @apply cursor-default opacity-[0.58];
   }
 
