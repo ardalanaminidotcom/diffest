@@ -1,5 +1,5 @@
 {
-  "name": "diffest-desktop",
+  "name": "@diffest/desktop",
   "version": "0.0.0",
   "description": "Diffest desktop application",
   "type": "module",
