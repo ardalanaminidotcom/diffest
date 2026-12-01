@@ -6,12 +6,13 @@ import { tick } from "svelte";
 interface Properties {
   project: Project;
   checkout: string;
+  checkoutLabel(path: string): string;
   busy: boolean;
   onselect(path: string): void;
 }
 /* eslint-enable @stylistic/key-spacing */
 
-const { project, checkout, busy, onselect }: Properties = $props();
+const { project, checkout, checkoutLabel, busy, onselect }: Properties = $props();
 const branch = $derived(project.worktrees.find(worktree => worktree.path === checkout)?.branch ?? "Detached HEAD");
 let open = $state(false);
 let picker: HTMLDivElement;
@@ -96,7 +97,7 @@ async function navigate(event: KeyboardEvent): Promise<void> {
               <small class="shrink-0 text-[0.75rem] text-muted">Main checkout</small>
             {/if}
           </span>
-          <small class="block truncate text-[0.85rem] text-muted">{worktree.path}</small>
+          <small class="block truncate text-[0.85rem] text-muted">{checkoutLabel(worktree.path)}</small>
         </span>
         {#if worktree.path === checkout}
           <svg class="toolbar-icon flex-none" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="m3 8 3 3 7-7" /></svg>

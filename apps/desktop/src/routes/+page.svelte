@@ -70,6 +70,7 @@ function samePaths(first: string[], second: string[]): boolean {
 }
 
 let projects = $state<Project[]>([]);
+let checkoutHomePrefix = $state<string | null>(null);
 let activeCheckout = $state("");
 let activeProjectId = $state<number>();
 const lastCheckouts = new Map<number, string>();
@@ -272,9 +273,18 @@ async function checkComparisonUpdate(): Promise<void> {
   }
 }
 
+function checkoutLabel(path: string): string {
+  if (!checkoutHomePrefix) return path;
+  if (path === checkoutHomePrefix.slice(0, -1) || path === checkoutHomePrefix) return "~";
+  return path.startsWith(checkoutHomePrefix) ? `~${ path.slice(checkoutHomePrefix.length - 1) }` : path;
+}
+
 onMount(() => {
   void run(async () => {
-    projects = await invoke<Project[]>("list_projects");
+    [projects, checkoutHomePrefix] = await Promise.all([
+      invoke<Project[]>("list_projects"),
+      invoke<string | null>("checkout_home_prefix").catch(() => null),
+    ]);
   });
   const timer = globalThis.setInterval(() => void checkComparisonUpdate(), comparisonUpdateInterval);
   return () => globalThis.clearInterval(timer);
@@ -573,7 +583,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {#if activeProject}
         {@const project = activeProject}
         <span class="max-w-(--project-name-max-width) truncate text-muted" title={project.name}>{project.name}</span>
-        <WorktreePicker {project} checkout={activeCheckout} {busy} onselect={path => { void run(() => openWorktree(path, project.id)); }} />
+        <WorktreePicker {project} checkout={activeCheckout} {checkoutLabel} {busy}
+          onselect={path => { void run(() => openWorktree(path, project.id)); }} />
       {:else}
         <span class="truncate text-muted">Local Git review</span>
       {/if}
@@ -634,7 +645,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             onclick={() => openProject(project)} disabled={busy || !project.worktrees.length}>
             <strong class="block truncate">{project.name}</strong>
             {#if project.mainCheckout}
-              <small class="block truncate text-[0.85rem] text-muted">{project.mainCheckout}</small>
+              <small class="block truncate text-[0.85rem] text-muted">{checkoutLabel(project.mainCheckout)}</small>
             {/if}
           </button>
           {#if project.worktreeError}
