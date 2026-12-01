@@ -157,12 +157,25 @@ function displayedPatch(target: HTMLElement, file?: string): string | null {
     .trimEnd();
 }
 
-function selectBranch(target: HTMLElement, selector: string, branch: string): void {
-  const field = element(target, selector);
-  if (!(field instanceof HTMLSelectElement)) throw new TypeError(`Expected a select for ${ selector }`);
+function pressFocusedKey(key: string): void {
+  document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", {
+    key,
+    bubbles   : true,
+    cancelable: true,
+  }));
+  flushSync();
+}
 
-  field.value = branch;
-  field.dispatchEvent(new Event("change", { bubbles: true }));
+function selectPickerOption(target: HTMLElement, selector: string, branch: string): void {
+  const picker = element(target, selector);
+  const options = picker.getAttribute("aria-controls");
+  if (picker.getAttribute("aria-expanded") !== "true") picker.click();
+  flushSync();
+  const option = [...target.querySelectorAll<HTMLButtonElement>(`#${ options } [role=option]`)]
+    .find(item => item.value === branch);
+  if (!option) throw new Error(`Missing option ${ branch } in ${ selector }`);
+
+  option.click();
   flushSync();
 }
 
@@ -174,8 +187,8 @@ async function chooseBase(target: HTMLElement, branch: string): Promise<void> {
   });
   range.click();
   flushSync();
-  await vi.waitFor(() => expect(target.querySelector<HTMLSelectElement>("#base")?.disabled).toBe(false));
-  selectBranch(target, "#base", branch);
+  await vi.waitFor(() => expect(element(target, "#base").getAttribute("aria-disabled")).toBe("false"));
+  selectPickerOption(target, "#base", branch);
 }
 
 const projectRow = "#projects .project-list button";
@@ -193,7 +206,7 @@ async function openWorktreePicker(target: HTMLElement): Promise<HTMLElement> {
 
 async function chooseWorktree(target: HTMLElement, path: string): Promise<void> {
   await openWorktreePicker(target);
-  element(target, `#worktree-options button[title="${ path }"]`).click();
+  element(target, `#worktree-picker-options button[title="${ path }"]`).click();
 }
 
 const main = {
@@ -256,10 +269,10 @@ it("shortens home checkout labels and opens the worktree using its full path", a
   row.click();
 
   await openWorktreePicker(target);
-  expect(element(target, '#worktree-options button[title="/home/demo"] small').textContent).toBe("~");
-  expect(element(target, `#worktree-options button[title="${ linkedCheckout.path }"] small`).textContent).toBe("~/worktrees/demo");
-  expect(element(target, `#worktree-options button[title="${ otherCheckout.path }"] small`).textContent).toBe(otherCheckout.path);
-  element(target, `#worktree-options button[title="${ linkedCheckout.path }"]`).click();
+  expect(element(target, '#worktree-picker-options button[title="/home/demo"] small').textContent).toBe("~");
+  expect(element(target, `#worktree-picker-options button[title="${ linkedCheckout.path }"] small`).textContent).toBe("~/worktrees/demo");
+  expect(element(target, `#worktree-picker-options button[title="${ otherCheckout.path }"] small`).textContent).toBe(otherCheckout.path);
+  element(target, `#worktree-picker-options button[title="${ linkedCheckout.path }"]`).click();
   await vi.waitFor(() => {
     expect(revisionCommands).toHaveBeenCalledWith("open_worktree", { checkout: linkedCheckout.path });
   });
@@ -272,7 +285,7 @@ it("loads the selected worktree when pressing its option blurs the picker", asyn
   row.click();
 
   const trigger = await openWorktreePicker(target);
-  const options = element(target, "#worktree-options");
+  const options = element(target, "#worktree-picker-options");
   const linkedOption = element(options, `button[title="${ linked.path }"]`);
   linkedOption.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
 
@@ -286,6 +299,21 @@ it("loads the selected worktree when pressing its option blurs the picker", asyn
     expect(invoke).toHaveBeenCalledWith("open_worktree_review", { checkout: linked.path });
   });
   expect(options.hidden).toBe(true);
+
+  pressFocusedKey("ArrowDown");
+  await vi.waitFor(() => expect(document.activeElement).toBe(linkedOption));
+  const mainOption = element(options, `button[title="${ main.path }"]`);
+  pressFocusedKey("Home");
+  expect(document.activeElement).toBe(mainOption);
+  pressFocusedKey("End");
+  expect(document.activeElement).toBe(linkedOption);
+  pressFocusedKey("m");
+  expect(document.activeElement).toBe(mainOption);
+  pressFocusedKey("ArrowDown");
+  expect(document.activeElement).toBe(linkedOption);
+  pressFocusedKey("Tab");
+  expect(options.hidden).toBe(true);
+  expect(document.activeElement).toBe(trigger);
 
   await openWorktreePicker(target);
   row.focus();
@@ -337,9 +365,9 @@ it("lists projects by main checkout and switches their worktrees from the header
   projectButton(otherCheckout).click();
   await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("stable"));
   const picker = await openWorktreePicker(target);
-  const choices = element(target, "#worktree-options");
+  const choices = element(target, "#worktree-picker-options");
   expect([...choices.querySelectorAll("button")].map(button => button.title)).toEqual([otherCheckout]);
-  expect(choices.querySelector("[aria-current=true]")?.textContent).toContain("stable");
+  expect(choices.querySelector("[aria-selected=true]")?.textContent).toContain("stable");
 
   expect(choices.textContent).toContain("Main checkout");
   picker.dispatchEvent(new KeyboardEvent("keydown", {
@@ -527,6 +555,9 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     const titles = diffPanes(target, "[data-title]").map(title => title.textContent);
     expect(titles).toEqual(["one.txt", "two.txt", "after.txt"]);
     expect(titles).toEqual(displayedNames(sidebarNames));
+    const files = "nav[aria-label='Changed files'] button";
+    expect(element(target, `${ files }[title='a/nested/one.txt'] small`).textContent).toBe("Unstaged · a/nested");
+    expect(element(target, `${ files }[title='after.txt']`).querySelector("small")).toBeNull();
     expect(element(target, "#file-review-0 [slot='header-filename-suffix']").textContent).toBe("a/nested");
     expect(element(target, "#file-review-2").querySelector("[slot='header-filename-suffix']")).toBeNull();
     const source = element(target, "nav[aria-label='Changed files'] > details > summary");
@@ -869,8 +900,8 @@ it("switches from a clean worktree to a range and reviews a single recent commit
       mode    : "between",
     });
   });
-  expect(target.querySelector("#base option[value='abc123']")).toBeNull();
-  expect(target.querySelector("#target option[value='Working tree']")).toBeNull();
+  expect(target.querySelector("#base-options [role=option][value='abc123']")).toBeNull();
+  expect(target.querySelector("#target-options [role=option][value='Working tree']")).toBeNull();
 
   element(target, "#review-tab-commit").click();
   const latest = await vi.waitFor(() => {
@@ -933,9 +964,10 @@ it("fetches remote branches in Range without rerunning the current comparison", 
   await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
   element(target, projectRow).click();
   const picker = "#review-panel-range";
-  await vi.waitFor(() => expect(target.querySelector<HTMLSelectElement>("#target")?.value).toBe("HEAD"));
-  const fetch = element(target, `${ picker } button`);
-  const release = "#target option[value='refs/remotes/origin/release']";
+  await vi.waitFor(() => expect(element(target, "#target").textContent.trim()).toBe("HEAD"));
+  const fetch = [...target.querySelectorAll<HTMLButtonElement>(`${ picker } button`)]
+    .find(button => button.textContent.trim() === "Fetch branches")!;
+  const release = "#target-options [role=option][value='refs/remotes/origin/release']";
   fetch.click();
   await vi.waitFor(() => expect(target.querySelector(release)).toBeTruthy());
   expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path });
@@ -943,8 +975,8 @@ it("fetches remote branches in Range without rerunning the current comparison", 
   fetch.click();
   await vi.waitFor(() => expect(element(target, picker).textContent).toContain("Branches updated."));
   expect(revisionCommands).toHaveBeenLastCalledWith("fetch_revisions", { checkout: main.path });
-  expect(target.querySelector<HTMLSelectElement>("#target")?.value).toBe("HEAD");
-  selectBranch(target, "#target", "refs/remotes/origin/release");
+  expect(element(target, "#target").textContent.trim()).toBe("HEAD");
+  selectPickerOption(target, "#target", "refs/remotes/origin/release");
   await vi.waitFor(() => expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
     checkout: main.path,
     base    : "refs/heads/main",
@@ -1509,20 +1541,11 @@ it("scopes the dedicated settings screen and returns to the same review position
   expect(screen.querySelector("h1")?.textContent).toBe("General");
   expect(element(target, "main:has(#projects)").inert).toBe(true);
 
-  const scope = screen.querySelector<HTMLSelectElement>("select[aria-label='Settings scope']");
-  if (!scope) throw new Error("Missing settings scope");
-  expect(scope.selectedOptions[0]?.textContent).toBe("Global");
-  const selectScope = (label: string): void => {
-    const option = [...scope.options].find(item => item.textContent.includes(label));
-    if (!option) throw new Error(`Missing scope ${ label }`);
-    scope.value = option.value;
-    scope.dispatchEvent(new Event("change", { bubbles: true }));
-    flushSync();
-  };
-  selectScope("Global");
+  expect(element(screen, "#settings-scope").textContent.trim()).toBe("Global");
+  selectPickerOption(screen, "#settings-scope", "");
   element(screen, "nav button:first-child").click();
   await vi.waitFor(() => expect(screen.textContent).toContain("Default diff layout"));
-  selectScope("another");
+  selectPickerOption(screen, "#settings-scope", String(otherProject.id));
   expect(screen.querySelector("h1")?.textContent).toBe("File categories");
   expect(screen.textContent).toContain("File categories");
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("read_category_settings", {
@@ -1678,11 +1701,7 @@ it("applies global layout changes to an inherited review and reopens an explicit
   element(target, "#file-review-0 h2 button").click();
   element(target, "#projects footer button[title=Settings]").click();
   const screen = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
-  const scope = screen.querySelector<HTMLSelectElement>("select[aria-label='Settings scope']");
-  if (!scope) throw new Error("Missing settings scope");
-  scope.selectedIndex = 0;
-  scope.dispatchEvent(new Event("change", { bubbles: true }));
-  flushSync();
+  selectPickerOption(screen, "#settings-scope", "");
   element(screen, "nav button:first-child").click();
   const splitDefault = "[aria-label='Default diff layout'] button:last-child";
   await vi.waitFor(() => expect(element(screen, splitDefault).getAttribute("aria-pressed")).toBe("false"));

@@ -29,6 +29,8 @@ import { parseReviewPatch } from "../lib/patch.js";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
+import Button from "../lib/ui/button.svelte";
+import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
 import WorktreePicker from "../lib/worktree-picker.svelte";
 
 const statusLabels: Record<string, string> = {
@@ -574,15 +576,15 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   projectsCollapsed ? "grid-cols-[0px_minmax(0,1fr)]" : "grid-cols-[var(--projects-width)_minmax(0,1fr)]",
 ]} style:--projects-width={`${ projectsWidth }px`} inert={settingsOpen}>
   <header class="app-bar relative z-4 col-start-2 row-start-1 box-border grid min-h-(--toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
-    content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem] [--project-name-max-width:min(14rem,17vw)]">
+    content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
     <div class="flex min-w-0 items-center gap-[0.45rem] wrap-toolbar:flex-wrap">
-      <button class="control workspace-button flex-none p-[0.23rem] text-[0.85rem] text-accent enabled:hover:bg-toolbar" type="button" aria-controls="projects"
+      <Button variant="icon" aria-controls="projects"
         aria-expanded={!projectsCollapsed} aria-label={projectsAction} title={projectsAction} onclick={toggleProjects}>
-        <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></svg>
-      </button>
+        <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></svg>
+      </Button>
       {#if activeProject}
         {@const project = activeProject}
-        <span class="max-w-(--project-name-max-width) truncate text-muted" title={project.name}>{project.name}</span>
+        <span class="max-w-[min(14rem,17vw)] truncate font-[650] text-foreground" title={project.name}>{project.name}</span>
         <WorktreePicker {project} checkout={activeCheckout} {checkoutLabel} {busy}
           onselect={path => { void run(() => openWorktree(path, project.id)); }} />
       {:else}
@@ -595,35 +597,25 @@ function stageWorktreePatch(patch: WorktreePatch): void {
               {comparisonUpdate === "available" ? "Update available" : "Branch deleted"}
             </span>
           {/if}
-          <button id="worktree-review" class="control workspace-button grid size-8 flex-none place-items-center p-0 enabled:hover:bg-toolbar" type="button" onclick={refreshComparison}
+          <Button id="worktree-review" variant="icon" onclick={refreshComparison}
             aria-label="Refresh review" title="Refresh review" disabled={busy || comparisonUpdate === "branch_deleted"}>
-            <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M13 7a5 5 0 1 0-.5 4M13 3v4H9" /></svg>
-          </button>
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M13 7a5 5 0 1 0-.5 4M13 3v4H9" /></svg>
+          </Button>
         {/if}
         {#if files.length}
-          <div class="box-border flex h-8 rounded-[5px] border border-divider" role="group" aria-label="Diff layout">
-            <button class="control workspace-button rounded-none border-0 bg-transparent text-[0.85rem] aria-pressed:bg-selection aria-pressed:text-accent"
-              type="button" aria-pressed={layout === "unified"} onclick={() => switchLayout("unified")} disabled={busy}>
-              Unified
-            </button>
-            <button class="control workspace-button rounded-none border-0 border-s border-divider bg-transparent text-[0.85rem] aria-pressed:bg-selection aria-pressed:text-accent"
-              type="button" aria-pressed={layout === "split"} onclick={() => switchLayout("split")} disabled={busy}>
-              Split
-            </button>
-          </div>
+          <DiffLayoutControl value={layout} label="Diff layout" disabled={busy} onselect={switchLayout} />
         {/if}
       </div>
     </div>
     {#if revisions}
-      <button class="control workspace-button grid size-8 place-items-center p-0 enabled:hover:bg-toolbar aria-expanded:bg-selection aria-expanded:text-accent"
-        type="button" aria-controls="changed-files"
+      <Button variant="icon" aria-controls="changed-files"
         aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
         onclick={(event) => {
           event.currentTarget.focus();
           filesCollapsed = !filesCollapsed;
         }}>
-        <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M10 3v10" /></svg>
-      </button>
+        <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M10 3v10" /></svg>
+      </Button>
     {/if}
   </header>
 
@@ -632,22 +624,20 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       aria-label="Projects" inert={projectsCollapsed}>
       <header class="box-border flex min-h-(--toolbar-height) items-center justify-between gap-[0.45rem] border-be border-divider px-[0.85rem] py-[0.55rem] font-bold">
         <span>Projects</span>
-        <button class="control workspace-button p-[0.23rem] enabled:hover:bg-toolbar" type="button" aria-label="Add checkout" title="Add checkout"
+        <Button variant="quiet" aria-label="Add checkout" title="Add checkout"
           onclick={addProject} disabled={busy}>
-          <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" /></svg>
-        </button>
+          <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" /></svg>
+        </Button>
       </header>
       <div class="project-list overflow-auto px-[0.65rem] py-[0.35rem]">
         {#each projects as project (project.id)}
-          <button class="control workspace-button not-first:mt-[0.2rem] block w-full border-transparent bg-transparent text-start
-            enabled:hover:bg-toolbar aria-current:border-accent aria-current:bg-selection aria-current:text-accent"
-            type="button" title={project.mainCheckout ?? project.name} aria-current={activeProjectId === project.id ? "true" : undefined}
+          <Button variant="row" class="not-first:mt-0.5 block w-full py-1.5" title={project.mainCheckout ?? project.name} aria-current={activeProjectId === project.id ? "true" : undefined}
             onclick={() => openProject(project)} disabled={busy || !project.worktrees.length}>
             <strong class="block truncate">{project.name}</strong>
             {#if project.mainCheckout}
               <small class="block truncate text-[0.85rem] text-muted">{checkoutLabel(project.mainCheckout)}</small>
             {/if}
-          </button>
+          </Button>
           {#if project.worktreeError}
             <p class="m-0 px-[0.52rem] text-[0.85rem] wrap-anywhere text-muted">{project.worktreeError}</p>
           {/if}
@@ -655,17 +645,17 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       </div>
       <footer class="relative z-2 flex items-center justify-between gap-[0.45rem] border-bs border-divider px-[0.85rem] py-[0.55rem]">
         <h1 class="m-0 flex items-center gap-[0.45rem] text-[1rem]"><svg class="size-5 stroke-accent stroke-[1.4]" aria-hidden="true" viewBox="0 0 18 18" fill="none"><rect x="1.5" y="1.5" width="15" height="15" rx="3" /><path d="M6 7h6M9 4v6m-3 3h6" /></svg>Diffest</h1>
-        <button class={[
-          "control workspace-button relative p-[0.23rem] enabled:hover:bg-selection",
+        <Button variant="quiet" class={[
+          "relative",
           settingsAnnouncement && "after:absolute after:top-[0.12rem] after:right-[0.12rem] after:size-[0.35rem] after:rounded-full after:bg-removed-ink after:content-['']",
         ]}
-          type="button" bind:this={settingsButton} title="Settings"
+          bind:element={settingsButton} title="Settings"
           aria-label={settingsAnnouncement ? "Settings, error" : "Settings"} onclick={openSettings}>
-          <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none">
+          <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none">
             <path d="m6.8 1.8-.4 1.4-1.1.6-1.4-.4-1.2 2 .9 1.2v1.3l-.9 1.2 1.2 2 1.4-.4 1.1.6.4 1.4h2.4l.4-1.4 1.1-.6 1.4.4 1.2-2-.9-1.2V6.6l.9-1.2-1.2-2-1.4.4-1.1-.6-.4-1.4Z" transform="translate(0 .75)" />
             <circle cx="8" cy="8" r="2" />
           </svg>
-        </button>
+        </Button>
       </footer>
     </aside>
   </div>
@@ -711,11 +701,11 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           <aside id="changed-files" class="box-border w-[max(100%,var(--files-width))] flex-none overflow-auto border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
             <ReviewSelector tab={reviewTab} {revisions} {range} commit={selectedCommit} patches={worktreeReview}
               {busy} {fetchStatus} onselect={selectReviewTab} oncompare={compare} oncommit={chooseCommit} onfetch={fetchBranches} />
-            <header class="sticky top-0 z-1 bg-surface px-[0.8rem] pt-[0.7rem] pb-[0.4rem]">
+            <header class="sticky top-0 z-1 border-be border-divider bg-surface px-3 pt-3 pb-2">
               <div class="flex items-center gap-[0.4rem]">
                 <strong>Files <span class="font-normal text-muted">{files.length}</span></strong>
                 {#if lineTotals.added || lineTotals.removed}
-                  <span class="ms-auto flex gap-[0.3rem] font-mono text-[0.75rem]/[normal] compact:gap-[0.16rem]" role="group"
+                  <span class="ms-auto flex min-w-8 shrink-0 justify-end gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums compact:gap-[0.16rem]" role="group"
                     aria-label={`Total lines added ${ lineTotals.added }, lines removed ${ lineTotals.removed }`}>
                     {#if lineTotals.added}<span class="text-added-ink" aria-hidden="true">+{lineTotals.added}</span>{/if}
                     {#if lineTotals.removed}<span class="text-removed-ink" aria-hidden="true">−{lineTotals.removed}</span>{/if}
@@ -723,7 +713,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                 {/if}
               </div>
               {#if files.length || review}
-                <p id="review-progress" class="m-0 text-[0.8rem] text-muted" role="status">{reviewStatus(files.length, reviewedFileCount)}</p>
+                <p id="review-progress" class="m-0 mt-0.5 text-[0.85rem] text-muted" role="status">{reviewStatus(files.length, reviewedFileCount)}</p>
               {/if}
               {#if files.length}
                 <progress class="mbs-[0.4rem] mbe-[0.2rem] block h-[0.2rem] w-full appearance-none overflow-hidden rounded-xs border-0 bg-divider
@@ -737,37 +727,42 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                 {@const worktreePatch = worktreeReview?.[index]}
                 {@const checked = worktreePatch?.reviewed ?? reviewedFiles.has(index)}
                 {@const counts = patchSummaries[index]}
-                <button class="control workspace-button relative flex min-h-8 w-full items-center gap-[0.36rem] border-transparent bg-transparent text-start
-                  enabled:hover:bg-toolbar aria-pressed:border-accent aria-pressed:bg-selection aria-pressed:text-accent compact:gap-[0.24rem] compact:px-[0.22rem]"
-                  type="button" aria-pressed={selectedIndex === index}
+                {@const directory = file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")))}
+                {@const staging = worktreePatch && (worktreePatch.side === "staged" ? "Staged" : "Unstaged")}
+                <Button variant="row" class="relative flex w-full items-center gap-1 px-1 py-0.5"
+                  aria-pressed={selectedIndex === index}
                   title={file.previousPath ? `${ file.previousPath } → ${ file.path }` : file.path}
                   aria-controls={`file-review-${ index }`} onclick={() => jumpToFile(index)}>
                   <span class={["w-[1em] flex-none font-mono text-[0.76rem]/[normal]", file.status === "U" ? "text-removed-ink" : "text-muted"]}
                     aria-hidden="true">{file.status}</span>
                   <span class="sr-only">{statusLabels[file.status] ?? file.status}</span>
+                  {#if file.previousPath}<span class="sr-only">From {file.previousPath}</span>{/if}
                   <span class="min-w-0 flex-1">
-                    <strong class="block truncate text-[0.9rem] font-[550]">{fileName(file.path)}</strong>
-                    {#if worktreePatch || file.previousPath || file.path.includes("/")}
-                      <small class="block truncate text-[0.75rem] text-muted">
-                        {#if worktreePatch}{worktreePatch.side === "staged" ? "Staged" : "Unstaged"}{/if}
-                        {#if worktreePatch && (file.previousPath || file.path.includes("/"))}<span aria-hidden="true"> · </span>{/if}
-                        {#if file.previousPath}{file.previousPath} → {:else}{file.path.slice(0, file.path.lastIndexOf("/") + 1)}{/if}
+                    <span class="flex min-w-0 items-baseline gap-1">
+                      <strong class="truncate text-[0.92rem] font-[650]">{fileName(file.path)}</strong>
+                      {#if staging && !directory}
+                        <span class="shrink-0 text-[0.75rem] text-muted">{staging}</span>
+                      {/if}
+                    </span>
+                    {#if directory}
+                      <small class="block truncate text-[0.78rem] text-muted">
+                        {#if staging}{staging}<span aria-hidden="true">{" · "}</span>{/if}{directory}
                       </small>
                     {/if}
                   </span>
-                  <span class="ms-auto flex gap-[0.3rem] font-mono text-[0.75rem]/[normal] compact:gap-[0.16rem]">
+                  <span class="ms-auto flex min-w-8 shrink-0 justify-end gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums compact:gap-[0.16rem]">
                     {#if counts.added}<span class="text-added-ink">+{counts.added}</span>{/if}
                     {#if counts.removed}<span class="text-removed-ink">−{counts.removed}</span>{/if}
                   </span>
                   {#if worktreePatch || comparison}
                     <span class={["flex-none", checked ? "text-accent" : "text-muted"]}>
                       <span class="sr-only">{checked ? "Reviewed" : "Unreviewed"}</span>
-                      <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none">
+                      <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none">
                         {#if checked}<path d="m3 8 3 3 7-7" />{:else}<circle cx="8" cy="8" r="4" />{/if}
                       </svg>
                     </span>
                   {/if}
-                </button>
+                </Button>
               {/snippet}
             </CategorizedFileTree>
           </aside>
