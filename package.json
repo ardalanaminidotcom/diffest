@@ -13,6 +13,7 @@
   "scripts": {
     "typecheck": "tsrs --noEmit",
     "build": "pnpm -r run --if-present build",
+    "release:desktop": "node scripts/release-desktop.mjs",
     "lint": "oxlint",
     "lint:fix": "pnpm lint --fix",
     "lint:typecheck": "oxlint --type-check",

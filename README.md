@@ -20,7 +20,7 @@ To prepare a release, configure Git commit and tag signing with a signing key re
 ```sh
 git switch main
 git pull --ff-only origin main
-node scripts/release-desktop.mjs 0.1.0
+pnpm release:desktop 0.1.0
 git show --stat HEAD
 git show --stat @diffest/desktop@v0.1.0
 ```
