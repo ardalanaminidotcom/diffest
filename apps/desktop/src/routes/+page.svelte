@@ -29,6 +29,7 @@ import { parseReviewPatch } from "../lib/patch.js";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
+import WorktreePicker from "../lib/worktree-picker.svelte";
 
 const statusLabels: Record<string, string> = {
   A: "Added",
@@ -71,6 +72,7 @@ function samePaths(first: string[], second: string[]): boolean {
 let projects = $state<Project[]>([]);
 let activeCheckout = $state("");
 let activeProjectId = $state<number>();
+const lastCheckouts = new Map<number, string>();
 let revisions = $state<Revisions>();
 let reviewTab = $state<ReviewTab>("worktree");
 let selectedCommit = $state("");
@@ -139,10 +141,8 @@ let settingsButton: HTMLButtonElement | undefined = $state();
 let pendingSettingsRead = 0;
 let categorizedCheckout: string | null | undefined;
 let categorizedPaths: string[] = [];
-let projectSidebar: HTMLElement | undefined = $state();
 let reviewStream: ReturnType<typeof ReviewStream> | undefined = $state();
 const activeProject = $derived(projects.find(project => project.id === activeProjectId));
-const activeBranch = $derived(activeProject?.worktrees.find(worktree => worktree.path === activeCheckout)?.branch);
 let patchCache: ParsedFile[] = [];
 const patchSummaries = $derived.by(() => {
   patchCache = files.map((file, index) => {
@@ -295,12 +295,6 @@ function readReviewLayout(path: string, id: number | null): Promise<DiffLayout |
   });
 }
 
-async function revealProject(id: number): Promise<void> {
-  await tick();
-  const group = projectSidebar?.querySelector<HTMLDetailsElement>(`#project-${ id }`);
-  if (group) group.open = true;
-}
-
 function showWorktreeReview(patches: WorktreePatch[], side = selectedWorktreePatch?.side): void {
   const selected = selectedWorktreePatch;
   const pathBytes = selected?.pathBytes?.join(",");
@@ -396,14 +390,14 @@ function chooseCommit(commit: string): void {
   if (commit !== selectedCommit || !comparison) void run(() => displayCommit(commit));
 }
 
-async function openWorktree(path: string, projectId: number): Promise<void> {
-  const nextRevisions = await invoke<Revisions>("open_worktree", { checkout: path });
+async function showCheckout(checkout: string, projectId: number, nextRevisions: Revisions): Promise<void> {
   await leaveReview();
   filesCollapsed = false;
   revisions = nextRevisions;
-  activeCheckout = path;
+  activeCheckout = checkout;
   fetchStatus = "";
   activeProjectId = projectId;
+  lastCheckouts.set(projectId, checkout);
   const { defaultBranch, currentBranch } = nextRevisions;
   const base = defaultBranch === currentBranch ? "" : defaultBranch ?? "";
   range = {
@@ -417,6 +411,35 @@ async function openWorktree(path: string, projectId: number): Promise<void> {
   await (reviewTab === "range" ? displayRange(range) : displayWorktree());
 }
 
+async function openWorktree(checkout: string, projectId: number): Promise<void> {
+  const nextRevisions = await invoke<Revisions>("open_worktree", { checkout });
+  await showCheckout(checkout, projectId, nextRevisions);
+}
+
+function openProject(project: Project): void {
+  if (project.id === activeProjectId || project.worktrees.length === 0) return;
+
+  const remembered = project.worktrees.find(item => item.path === lastCheckouts.get(project.id));
+  const candidates = new Set([remembered?.path, project.mainCheckout, ...project.worktrees.map(item => item.path)]);
+  void run(async () => {
+    let openError: unknown;
+    for (const checkout of candidates) {
+      if (!checkout) continue;
+
+      let nextRevisions: Revisions;
+      try {
+        // eslint-disable-next-line no-await-in-loop -- Stop after the first checkout that opens.
+        nextRevisions = await invoke<Revisions>("open_worktree", { checkout });
+      } catch (checkoutError) {
+        openError = checkoutError;
+        continue;
+      }
+      return showCheckout(checkout, project.id, nextRevisions);
+    }
+    throw openError;
+  });
+}
+
 function addProject(): void {
   void run(async () => {
     const registration = await invoke<Registration | null>("register_project");
@@ -425,7 +448,6 @@ function addProject(): void {
     projects = [...projects.filter(item => item.id !== project.id), project]
       .toSorted((first, second) => first.id - second.id);
     await openWorktree(registration.checkout, project.id);
-    await revealProject(project.id);
   });
 }
 
@@ -541,16 +563,17 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   "[--toolbar-height:3.9rem] has-[[data-resizing]]:transition-none",
   projectsCollapsed ? "grid-cols-[0px_minmax(0,1fr)]" : "grid-cols-[var(--projects-width)_minmax(0,1fr)]",
 ]} style:--projects-width={`${ projectsWidth }px`} inert={settingsOpen}>
-  <header class="app-bar relative z-2 col-start-2 row-start-1 box-border grid min-h-(--toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
-    content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
+  <header class="app-bar relative z-4 col-start-2 row-start-1 box-border grid min-h-(--toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
+    content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem] [--project-name-max-width:min(14rem,17vw)]">
     <div class="flex min-w-0 items-center gap-[0.45rem] wrap-toolbar:flex-wrap">
       <button class="control workspace-button flex-none p-[0.23rem] text-[0.85rem] text-accent enabled:hover:bg-toolbar" type="button" aria-controls="projects"
         aria-expanded={!projectsCollapsed} aria-label={projectsAction} title={projectsAction} onclick={toggleProjects}>
         <svg class="toolbar-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></svg>
       </button>
       {#if activeProject}
-        <span class="truncate text-muted">{activeProject.name}</span>
-        <span class="max-w-[min(18rem,25vw)] min-w-0 truncate" title={activeBranch ?? activeCheckout}>{activeBranch ?? "Detached HEAD"}</span>
+        {@const project = activeProject}
+        <span class="max-w-(--project-name-max-width) truncate text-muted" title={project.name}>{project.name}</span>
+        <WorktreePicker {project} checkout={activeCheckout} {busy} onselect={path => { void run(() => openWorktree(path, project.id)); }} />
       {:else}
         <span class="truncate text-muted">Local Git review</span>
       {/if}
@@ -595,7 +618,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 
   <div class="col-start-1 row-[1/-1] min-h-0 min-w-0 overflow-clip">
     <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface"
-      aria-label="Projects" inert={projectsCollapsed} bind:this={projectSidebar}>
+      aria-label="Projects" inert={projectsCollapsed}>
       <header class="box-border flex min-h-(--toolbar-height) items-center justify-between gap-[0.45rem] border-be border-divider px-[0.85rem] py-[0.55rem] font-bold">
         <span>Projects</span>
         <button class="control workspace-button p-[0.23rem] enabled:hover:bg-toolbar" type="button" aria-label="Add checkout" title="Add checkout"
@@ -605,27 +628,18 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       </header>
       <div class="project-list overflow-auto px-[0.65rem] py-[0.35rem]">
         {#each projects as project (project.id)}
-          <details id={`project-${ project.id }`} open>
-            <summary class="cursor-pointer px-[0.2rem] py-[0.4rem] font-[650] wrap-anywhere hover:bg-toolbar" title={project.mainCheckout ?? project.name}>{project.name}</summary>
-            {#if project.worktreeError}
-              <p class="m-0">{project.worktreeError}</p>
+          <button class="control workspace-button not-first:mt-[0.2rem] block w-full border-transparent bg-transparent text-start
+            enabled:hover:bg-toolbar aria-current:border-accent aria-current:bg-selection aria-current:text-accent"
+            type="button" title={project.mainCheckout ?? project.name} aria-current={activeProjectId === project.id ? "true" : undefined}
+            onclick={() => openProject(project)} disabled={busy || !project.worktrees.length}>
+            <strong class="block truncate">{project.name}</strong>
+            {#if project.mainCheckout}
+              <small class="block truncate text-[0.85rem] text-muted">{project.mainCheckout}</small>
             {/if}
-            <ul class="m-0 list-none p-0 ps-[0.45rem]">
-              {#each project.worktrees as worktree (worktree.path)}
-                <li class="not-first:mt-[0.2rem]">
-                  <button class="control workspace-button block w-full border-transparent bg-transparent text-start wrap-anywhere
-                    enabled:hover:bg-toolbar aria-pressed:border-accent aria-pressed:bg-selection aria-pressed:text-accent"
-                    type="button"
-                    aria-pressed={activeCheckout === worktree.path}
-                    onclick={() => run(() => openWorktree(worktree.path, project.id))}
-                    disabled={busy}>
-                    <strong>{worktree.branch ?? "Detached HEAD"}</strong>
-                    <small class="block text-[0.85rem] text-muted">{worktree.path}</small>
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          </details>
+          </button>
+          {#if project.worktreeError}
+            <p class="m-0 px-[0.52rem] text-[0.85rem] wrap-anywhere text-muted">{project.worktreeError}</p>
+          {/if}
         {/each}
       </div>
       <footer class="relative z-2 flex items-center justify-between gap-[0.45rem] border-bs border-divider px-[0.85rem] py-[0.55rem]">
@@ -756,7 +770,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     {:else}
       <div class="p-5">
         <h2 class="m-0 mbe-[0.35rem] text-[1.1rem]">Open a local checkout</h2>
-        <p class="m-0 text-muted">Add a checkout or select a worktree from Projects.</p>
+        <p class="m-0 text-muted">Add a checkout or select a project.</p>
       </div>
     {/if}
   </section>
