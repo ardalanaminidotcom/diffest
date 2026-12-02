@@ -1,11 +1,33 @@
 use crate::git::{GITLINK_MODE, SYMLINK_MODE};
-use crate::{Application, PatchSide, git};
+use crate::{Application, PatchSide, PatchVersion, git};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Read, path::Path};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 // Keep the image payload sent through Tauri IPC bounded.
 const PREVIEW_LIMIT: u64 = 16 * 1024 * 1024;
+const DIFF_TEXT_LIMIT: u64 = 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileRead {
+    Metadata,
+    Preview,
+    DiffText,
+}
+
+impl FileRead {
+    fn limit(self) -> u64 {
+        match self {
+            Self::Metadata => 0,
+            Self::Preview => PREVIEW_LIMIT,
+            Self::DiffText => DIFF_TEXT_LIMIT,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(
@@ -45,6 +67,8 @@ pub struct FileVersionDetails {
     pub byte_size: Option<u64>,
     pub format: Option<&'static str>,
     pub preview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 impl Application {
@@ -61,6 +85,28 @@ impl Application {
         checkout: &Path,
         source: FileDetailsSource,
         include_preview: bool,
+    ) -> Result<FileDetails, String> {
+        let read = if include_preview {
+            FileRead::Preview
+        } else {
+            FileRead::Metadata
+        };
+        self.read_file_versions(checkout, source, read)
+    }
+
+    pub fn file_details_with_text(
+        &self,
+        checkout: &Path,
+        source: FileDetailsSource,
+    ) -> Result<FileDetails, String> {
+        self.read_file_versions(checkout, source, FileRead::DiffText)
+    }
+
+    fn read_file_versions(
+        &self,
+        checkout: &Path,
+        source: FileDetailsSource,
+        read: FileRead,
     ) -> Result<FileDetails, String> {
         let checkout = git::checkout_root(checkout)?;
         match source {
@@ -95,9 +141,9 @@ impl Application {
                     .or_else(|| legacy.as_ref().filter(|objects| objects.directory.is_dir()));
                 Ok(FileDetails {
                     before: (status != 'A')
-                        .then(|| tree_version(&checkout, &start, before_path, None, include_preview)),
+                        .then(|| tree_version(&checkout, &start, before_path, None, read)),
                     after: (status != 'D')
-                        .then(|| tree_version(&checkout, &end, path, objects, include_preview)),
+                        .then(|| tree_version(&checkout, &end, path, objects, read)),
                 })
             }
             FileDetailsSource::Worktree {
@@ -130,13 +176,13 @@ impl Application {
                         &version.mode,
                         &version.object_id,
                         None,
-                        include_preview,
+                        read,
                     )
                 });
                 if patch.file.status == 'U' {
                     return Ok(FileDetails {
                         before,
-                        after: working_version(&checkout, path, include_preview),
+                        after: working_version(&checkout, path, read),
                     });
                 }
                 Ok(FileDetails {
@@ -148,10 +194,15 @@ impl Application {
                             &version.mode,
                             &version.object_id,
                             None,
-                            include_preview,
+                            read,
                         ),
-                        PatchSide::Unstaged => working_version(&checkout, path, include_preview)
-                            .unwrap_or_else(|| version_details(path, &version.mode, None, None)),
+                        PatchSide::Unstaged if read == FileRead::DiffText => {
+                            worktree_diff_version(&checkout, path, &version)
+                        }
+                        PatchSide::Unstaged => working_version(&checkout, path, read)
+                            .unwrap_or_else(|| {
+                                version_details(path, &version.mode, None, None, read)
+                            }),
                     }),
                 })
             }
@@ -164,7 +215,7 @@ fn tree_version(
     revision: &str,
     path: &[u8],
     objects: Option<&git::ReviewObjects>,
-    include_preview: bool,
+    read: FileRead,
 ) -> FileVersionDetails {
     let entry = git::resolve_tree(checkout, revision, objects).and_then(|tree| {
         git::git_with_objects(
@@ -183,10 +234,10 @@ fn tree_version(
         if let (Some(mode), Some(_), Some(object_id)) =
             (fields.next(), fields.next(), fields.next())
         {
-            return object_version(checkout, path, mode, object_id, objects, include_preview);
+            return object_version(checkout, path, mode, object_id, objects, read);
         }
     }
-    version_details(path, "", None, None)
+    version_details(path, "", None, None, read)
 }
 
 fn object_version(
@@ -195,23 +246,57 @@ fn object_version(
     mode: &str,
     object_id: &str,
     objects: Option<&git::ReviewObjects>,
-    include_preview: bool,
+    read: FileRead,
 ) -> FileVersionDetails {
     if mode == GITLINK_MODE {
-        return version_details(path, mode, None, None);
+        return version_details(path, mode, None, None, read);
     }
     let size = git::git_with_objects(checkout, &["cat-file", "-s", object_id], &[], objects)
         .ok()
         .and_then(|size| String::from_utf8_lossy(&size).trim().parse::<u64>().ok());
     let bytes = size
-        .filter(|&size| include_preview && size <= PREVIEW_LIMIT && mode != SYMLINK_MODE)
+        .filter(|&size| read != FileRead::Metadata && size <= read.limit() && mode != SYMLINK_MODE)
         .and_then(|_| {
             git::git_with_objects(checkout, &["cat-file", "blob", object_id], &[], objects).ok()
         });
-    version_details(path, mode, size, bytes.as_deref())
+    version_details(path, mode, size, bytes.as_deref(), read)
 }
 
-fn working_version(checkout: &Path, path: &[u8], include_preview: bool) -> Option<FileVersionDetails> {
+fn worktree_diff_version(
+    checkout: &Path,
+    path: &[u8],
+    version: &PatchVersion,
+) -> FileVersionDetails {
+    let read = FileRead::DiffText;
+    let context = || {
+        let (_, metadata) = working_file(checkout, path)?;
+        if !metadata.is_file() || metadata.len() > read.limit() {
+            return None;
+        }
+        // Let Git apply its built-in clean conversions and check the full postimage
+        // hash. The temporary object store leaves the reviewed repository untouched.
+        let scratch = tempfile::tempdir().ok()?;
+        let objects = git::ReviewObjects {
+            directory: scratch.path().to_owned(),
+            alternate: String::new(),
+        };
+        let id = git::store_worktree_blob(checkout, git::os_path(path).ok()?, &objects).ok()?;
+        if id != version.object_id {
+            return None;
+        }
+        Some(object_version(
+            checkout,
+            path,
+            &version.mode,
+            &id,
+            Some(&objects),
+            read,
+        ))
+    };
+    context().unwrap_or_else(|| version_details(path, &version.mode, None, None, read))
+}
+
+fn working_file(checkout: &Path, path: &[u8]) -> Option<(PathBuf, fs::Metadata)> {
     let file = checkout.join(git::os_path(path).ok()?);
     let parent = file.parent()?.canonicalize().ok()?;
     if !parent.starts_with(checkout) {
@@ -219,26 +304,33 @@ fn working_version(checkout: &Path, path: &[u8], include_preview: bool) -> Optio
     }
     let file = parent.join(file.file_name()?);
     let metadata = file.symlink_metadata().ok()?;
+    Some((file, metadata))
+}
+
+fn working_version(checkout: &Path, path: &[u8], read: FileRead) -> Option<FileVersionDetails> {
+    let (file, metadata) = working_file(checkout, path)?;
     if metadata.is_symlink() {
         let size = fs::read_link(file)
             .ok()
             .map(|target| target.as_os_str().len() as u64);
-        return Some(version_details(path, SYMLINK_MODE, size, None));
+        return Some(version_details(path, SYMLINK_MODE, size, None, read));
     }
     if metadata.is_dir() {
-        return Some(version_details(path, GITLINK_MODE, None, None));
+        return Some(version_details(path, GITLINK_MODE, None, None, read));
     }
     let size = metadata.is_file().then(|| metadata.len());
-    let bytes = size.filter(|&size| include_preview && size <= PREVIEW_LIMIT).and_then(|size| {
-        let mut bytes = Vec::new();
-        fs::File::open(file)
-            .ok()?
-            .take(size + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (bytes.len() as u64 == size).then_some(bytes)
-    });
-    Some(version_details(path, "", size, bytes.as_deref()))
+    let bytes = size
+        .filter(|&size| read != FileRead::Metadata && size <= read.limit())
+        .and_then(|size| {
+            let mut bytes = Vec::new();
+            fs::File::open(file)
+                .ok()?
+                .take(size + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            (bytes.len() as u64 == size).then_some(bytes)
+        });
+    Some(version_details(path, "", size, bytes.as_deref(), read))
 }
 
 fn version_details(
@@ -246,7 +338,20 @@ fn version_details(
     mode: &str,
     byte_size: Option<u64>,
     bytes: Option<&[u8]>,
+    read: FileRead,
 ) -> FileVersionDetails {
+    if read == FileRead::DiffText {
+        return FileVersionDetails {
+            path: git::display_path(path),
+            byte_size,
+            format: None,
+            preview: None,
+            text: bytes
+                .filter(|bytes| !bytes.contains(&0))
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map(str::to_owned),
+        };
+    }
     let path = git::display_path(path);
     let mut preview = None;
     let data = bytes.unwrap_or_default();
@@ -288,6 +393,7 @@ fn version_details(
         byte_size,
         format,
         preview,
+        text: None,
     }
 }
 
