@@ -2,6 +2,11 @@
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { Categorization, CategoryRule, CategoryRuleDraft } from "./category-settings.js";
 import type { DiffLayout, Project, ReviewRetention } from "./revisions.js";
+import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import arrowLeft from "@iconify-icons/lucide/arrow-left";
+import folder from "@iconify-icons/lucide/folder";
+import globe from "@iconify-icons/lucide/globe";
+import slidersHorizontal from "@iconify-icons/lucide/sliders-horizontal";
 import { invoke } from "@tauri-apps/api/core";
 import { onMount } from "svelte";
 import CategoryRuleForm from "./category-rule-form.svelte";
@@ -164,19 +169,19 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
   <aside class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface" aria-label="Settings sidebar">
     <header class="workspace-sidebar-header">
       <Button variant="row" class={navButton} bind:element={backButton} aria-label="Back to review" disabled={saving} onclick={onback}>
-        <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M13.5 8h-11m4-4-4 4 4 4" /></svg>
+        <Icon icon={arrowLeft} class="ui-icon" aria-hidden="true" />
         Back to review
       </Button>
     </header>
     <nav class="grid content-start gap-[0.2rem] overflow-auto px-[0.65rem] py-[0.35rem] compact:px-1" aria-label="Settings sections">
       <Button variant="row" class={navButton} aria-current={showGeneral ? "page" : undefined}
         disabled={saving} onclick={() => section = "general"}>
-        <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M2.5 4h11m-11 4h11m-11 4h11M6 2.6v2.8m4 1.2v2.8M6 10.6v2.8" /></svg>
+        <Icon icon={slidersHorizontal} class="ui-icon" aria-hidden="true" />
         General
       </Button>
       <Button variant="row" class={navButton} aria-current={!showGeneral ? "page" : undefined}
         disabled={saving} onclick={() => section = "categories"}>
-        <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M1.8 4.6a1.2 1.2 0 0 1 1.2-1.2h3l1.4 1.5H13a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2Z" /></svg>
+        <Icon icon={folder} class="ui-icon" aria-hidden="true" />
         File categories
       </Button>
     </nav>
@@ -198,9 +203,9 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
         }}>
         {#snippet icon()}
           {#if checkout === null}
-            <svg class="ui-icon text-muted" aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.8" /><ellipse cx="8" cy="8" rx="2.5" ry="5.8" /><path d="M2.2 8h11.6" /></svg>
+            <Icon icon={globe} class="ui-icon text-muted" aria-hidden="true" />
           {:else}
-            <svg class="ui-icon text-muted" aria-hidden="true" viewBox="0 0 16 16"><path d="M1.8 4.6a1.2 1.2 0 0 1 1.2-1.2h3l1.4 1.5H13a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2Z" /></svg>
+            <Icon icon={folder} class="ui-icon text-muted" aria-hidden="true" />
           {/if}
         {/snippet}
       </Picker>

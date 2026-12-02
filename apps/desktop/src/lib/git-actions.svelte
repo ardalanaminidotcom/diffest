@@ -3,6 +3,8 @@ export type GitAction = "fetch" | "pull" | "rebase";
 </script>
 
 <script lang="ts">
+import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import download from "@iconify-icons/lucide/download";
 import Button from "./ui/button.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
 
@@ -46,7 +48,7 @@ function select(value: string): void {
 
 <div class="ui-split-button flex shrink-0" role="group" aria-label="Synchronize repository">
   <Button id="fetch-branches" class="ui-split-button-main inline-flex items-center gap-1.5" disabled={busy} onclick={() => onaction("fetch")}>
-    <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M8 2v7m-3-3 3 3 3-3M3 10v3h10v-3" /></svg>
+    <Icon icon={download} class="ui-icon" aria-hidden="true" />
     Fetch
   </Button>
   <Picker id="git-actions" label="Git actions" value="" {groups} disabled={busy} iconOnly actionMenu minMenuWidth={152} onselect={select} />

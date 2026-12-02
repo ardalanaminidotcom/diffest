@@ -16,6 +16,16 @@ import type {
   StageWorktreePatchResult,
   WorktreePatch,
 } from "../lib/revisions.js";
+import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import check from "@iconify-icons/lucide/check";
+import circleSmall from "@iconify-icons/lucide/circle-small";
+import gitBranch from "@iconify-icons/lucide/git-branch";
+import gitCommitHorizontal from "@iconify-icons/lucide/git-commit-horizontal";
+import panelLeft from "@iconify-icons/lucide/panel-left";
+import panelRight from "@iconify-icons/lucide/panel-right";
+import plus from "@iconify-icons/lucide/plus";
+import rotateCw from "@iconify-icons/lucide/rotate-cw";
+import settingsIcon from "@iconify-icons/lucide/settings";
 import { invoke } from "@tauri-apps/api/core";
 import { onMount, tick, untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -712,7 +722,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     <div class="flex min-w-0 items-center gap-[0.45rem] wrap-toolbar:flex-wrap">
       <Button variant="icon" aria-controls="projects"
         aria-expanded={!projectsCollapsed} aria-label={projectsAction} title={projectsAction} onclick={toggleProjects}>
-        <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></svg>
+        <Icon icon={panelLeft} class="ui-icon" aria-hidden="true" />
       </Button>
       {#if activeProject}
         {@const project = activeProject}
@@ -726,14 +736,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             class={revisions.currentBranch ? "max-w-[min(16rem,24vw)]" : "max-w-[min(16rem,24vw)] [&_.ui-picker-value]:font-mono"}
             onselect={switchBranch}>
             {#snippet icon()}
-              <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16">
-                {#if revisions?.currentBranch}
-                  <circle cx="4" cy="3.5" r="1.5" /><circle cx="4" cy="12.5" r="1.5" /><circle cx="12" cy="4" r="1.5" />
-                  <path d="M4 5v6m0-2h4a4 4 0 0 0 4-3.5" />
-                {:else}
-                  <circle cx="8" cy="8" r="3" /><path d="M1.5 8H5m6 0h3.5" />
-                {/if}
-              </svg>
+              <Icon icon={revisions?.currentBranch ? gitBranch : gitCommitHorizontal} class="ui-icon" aria-hidden="true" />
             {/snippet}
           </Picker>
         {/if}
@@ -749,7 +752,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           {/if}
           <Button id="worktree-review" variant="icon" onclick={refreshComparison}
             aria-label="Refresh review" title="Refresh review" disabled={busy || comparisonUpdate === "branch_deleted"}>
-            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M13 7a5 5 0 1 0-.5 4M13 3v4H9" /></svg>
+            <Icon icon={rotateCw} class="ui-icon" aria-hidden="true" />
           </Button>
         {/if}
         {#if files.length}
@@ -766,7 +769,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             event.currentTarget.focus();
             filesCollapsed = !filesCollapsed;
           }}>
-          <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M10 3v10" /></svg>
+          <Icon icon={panelRight} class="ui-icon" aria-hidden="true" />
         </Button>
       </div>
       <span id="git-action-status" class="col-span-full min-w-0 text-[0.8rem] wrap-anywhere text-muted empty:hidden" role="status">{gitActionStatus}</span>
@@ -780,7 +783,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <span>Projects</span>
         <Button variant="quiet" aria-label="Add checkout" title="Add checkout"
           onclick={addProject} disabled={busy}>
-          <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" /></svg>
+          <Icon icon={plus} class="ui-icon" aria-hidden="true" />
         </Button>
       </header>
       <div class="project-list overflow-auto px-[0.65rem] py-[0.35rem]">
@@ -805,10 +808,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         ]}
           bind:element={settingsButton} title="Settings"
           aria-label={settingsAnnouncement ? "Settings, error" : "Settings"} onclick={openSettings}>
-          <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none">
-            <path d="m6.8 1.8-.4 1.4-1.1.6-1.4-.4-1.2 2 .9 1.2v1.3l-.9 1.2 1.2 2 1.4-.4 1.1.6.4 1.4h2.4l.4-1.4 1.1-.6 1.4.4 1.2-2-.9-1.2V6.6l.9-1.2-1.2-2-1.4.4-1.1-.6-.4-1.4Z" transform="translate(0 .75)" />
-            <circle cx="8" cy="8" r="2" />
-          </svg>
+          <Icon icon={settingsIcon} class="ui-icon" aria-hidden="true" />
         </Button>
       </footer>
     </aside>
@@ -923,9 +923,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                   {#if worktreePatch || comparison}
                     <span class={["flex-none", checked ? "text-accent" : "text-muted"]}>
                       <span class="sr-only">{checked ? "Reviewed" : "Unreviewed"}</span>
-                      <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none">
-                        {#if checked}<path d="m3 8 3 3 7-7" />{:else}<circle cx="8" cy="8" r="4" />{/if}
-                      </svg>
+                      <Icon icon={checked ? check : circleSmall} class="ui-icon" aria-hidden="true" />
                     </span>
                   {/if}
                 </Button>

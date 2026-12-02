@@ -3,6 +3,9 @@
 import type {
   CommitHistoryPage, CommitHistoryWindow, ReviewSelection, ReviewTab, Revisions, WorktreePatch,
 } from "./revisions.js";
+import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import arrowDown from "@iconify-icons/lucide/arrow-down";
+import check from "@iconify-icons/lucide/check";
 import CommitHistory from "./commit-history.svelte";
 import { selectionIndex } from "./selection-index.js";
 import Button from "./ui/button.svelte";
@@ -124,21 +127,24 @@ function branchLabel(value: string): string {
       <label for="target" class="justify-self-center text-muted">Target</label>
       <Picker id="target" label="Target" value={target} groups={branches} disabled={busy || !branches.length}
         placeholder={branchLabel(target)} onselect={value => changeBranch(value, "target")} />
-      <svg class="ui-icon pointer-events-none absolute inset-x-0 top-1/2 col-start-1 col-end-2 mx-auto size-3 -translate-y-1/2 text-muted"
-        aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3v10m-2-2 2 2 2-2" /></svg>
+      <Icon icon={arrowDown} class="ui-icon pointer-events-none absolute inset-x-0 top-1/2 col-start-1 col-end-2 mx-auto size-3 -translate-y-1/2 text-muted"
+        aria-hidden="true" />
       <label for="base" class="justify-self-center text-muted">Source</label>
       <Picker id="base" label="Source" value={base} groups={branches} disabled={busy || !branches.length}
         placeholder={branchLabel(base)} onselect={value => changeBranch(value, "base")} />
     </div>
     <label class="mt-[0.45rem] flex items-center gap-[0.35rem] text-[0.9rem]">
-      <input class="ui-checkbox" type="checkbox" checked={mode === "divergence"} disabled={busy || !branches.length}
-        onclick={event => {
-          event.preventDefault();
-          oncompare({
-            ...range,
-            mode: mode === "divergence" ? "between" : "divergence",
-          });
-        }} />
+      <span class="ui-checkbox-control">
+        <input class="ui-checkbox" type="checkbox" checked={mode === "divergence"} disabled={busy || !branches.length}
+          onclick={event => {
+            event.preventDefault();
+            oncompare({
+              ...range,
+              mode: mode === "divergence" ? "between" : "divergence",
+            });
+          }} />
+        <Icon icon={check} class="ui-checkbox-check" aria-hidden="true" />
+      </span>
       Compare since divergence
     </label>
     <p class="m-0 ms-[1.3rem] text-[0.8rem] text-muted">
