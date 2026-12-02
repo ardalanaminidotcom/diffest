@@ -90,7 +90,7 @@ function lineCounts(indices: number[]): Pick<PatchSummary, "added" | "removed"> 
   {/if}
 {/snippet}
 
-<nav aria-label="Changed files" class="grid gap-2.5 px-2 pt-2.5 pb-3">
+<nav aria-label="Changed files" class="isolate grid gap-2.5 px-2 pt-2.5 pb-3">
   {#each groups as [category, subgroups] (category)}
     {@const indices = [...subgroups.values()].flat()}
     {@const { added, removed } = lineCounts(indices)}
