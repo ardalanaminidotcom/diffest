@@ -150,13 +150,15 @@ function branchLabel(value: string): string {
   </div>
 
   <div id="review-panel-range" role="tabpanel" aria-labelledby="review-tab-range" hidden={tab !== "range"}>
-    <div class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-[0.45rem] gap-y-[0.32rem] text-[0.9rem]">
-      <label for="base" class="text-muted">Base</label>
-      <Picker id="base" label="Base" value={base} groups={branches} disabled={busy || !revisions.commits.length}
-        placeholder={branchLabel(base)} onselect={value => changeBranch(value, "base")} />
-      <label for="target" class="text-muted">Target</label>
+    <div class="relative grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-[0.45rem] gap-y-[0.32rem] text-[0.9rem]">
+      <label for="target" class="justify-self-center text-muted">Target</label>
       <Picker id="target" label="Target" value={target} groups={branches} disabled={busy || !revisions.commits.length}
         placeholder={branchLabel(target)} onselect={value => changeBranch(value, "target")} />
+      <svg class="ui-icon pointer-events-none absolute inset-x-0 top-1/2 col-start-1 col-end-2 mx-auto size-3 -translate-y-1/2 text-muted"
+        aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3v10m-2-2 2 2 2-2" /></svg>
+      <label for="base" class="justify-self-center text-muted">Source</label>
+      <Picker id="base" label="Source" value={base} groups={branches} disabled={busy || !revisions.commits.length}
+        placeholder={branchLabel(base)} onselect={value => changeBranch(value, "base")} />
     </div>
     <label class="mt-[0.45rem] flex items-center gap-[0.35rem] text-[0.9rem]">
       <input class="ui-checkbox" type="checkbox" checked={mode === "divergence"} disabled={busy || !revisions.commits.length}
