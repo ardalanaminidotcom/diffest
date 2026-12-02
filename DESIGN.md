@@ -11,7 +11,7 @@ Keep the review workspace organized around Projects on the left, the review tool
 
 The semantic `--ui-*` properties in [app.css](apps/desktop/src/app.css) are the source for both themes. Light mode uses white and slate-tinted gray. Dark mode uses graphite panels with lighter slate group headers. System appearance chooses the default colors. A future theme can override the same properties at the app root.
 
-Use the accent for focus, active tabs, and review progress. Use the selection fill and border for the active project or file. A checkmark identifies a reviewed file independently of selection. Added and removed counts pair their colors with explicit signs.
+Use the accent for focus, active tabs, and review progress. Use the selection fill and border for the active project or file. Viewed checkboxes indicate file or group progress independently of selection. A dash marks a partially viewed group. Added and removed counts pair their colors with explicit signs.
 
 ## Typography
 
@@ -19,7 +19,7 @@ Use the system sans-serif for interface labels and filenames. Reserve monospace 
 
 ## Layout
 
-Use a readable category band, an indented subcategory with a nesting guide, and distinct file rows. Reserve a consistent trailing area for change counts and review status. Show a nested file's directory without the trailing slash. A root file has one line, with staging status on that line when applicable. The row tooltip exposes the full path and any previous name.
+Use a readable category band, an indented subcategory with a nesting guide, and distinct file rows. Reserve a consistent trailing area for change counts and review status. Use an indented folder hierarchy by default. In the flat layout, show nested file directories without the trailing slash. A root file has one line, with staging status on that line when applicable. Folder, subcategory, and category checkboxes apply to every file in the group, including files in collapsed folders. The row tooltip exposes the full path and any previous name.
 
 ## Shapes
 
