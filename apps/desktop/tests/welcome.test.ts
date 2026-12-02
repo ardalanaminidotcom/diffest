@@ -1540,6 +1540,7 @@ it("scopes the dedicated settings screen and returns to the same review position
   gear.click();
   const screen = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
   expect(screen.querySelector("h1")?.textContent).toBe("General");
+  expect(element(screen, "[aria-label='Settings sidebar'] footer").textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
   expect(element(target, "main:has(#projects)").inert).toBe(true);
 
   expect(element(screen, "#settings-scope").textContent.trim()).toBe("Global");
