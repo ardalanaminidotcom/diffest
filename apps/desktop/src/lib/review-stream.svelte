@@ -1,6 +1,5 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { ReviewPatch } from "./patch.js";
 import type { ChangedFile, Comparison, DiffLayout, WorktreePatch } from "./revisions.js";
 import {
   type CodeViewItem,
@@ -8,9 +7,12 @@ import {
   CodeView,
   DEFAULT_CODE_VIEW_FILE_METRICS,
 } from "@pierre/diffs";
+import { invoke } from "@tauri-apps/api/core";
 import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
+import { type FileDetails, fileDetailsSource } from "./file-details.js";
+import { type ReviewPatch, hydrateReviewDiff } from "./patch.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
 
 interface Properties {
@@ -33,6 +35,8 @@ interface Properties {
 interface VersionedItem {
   item: CodeViewItem<undefined>;
   data: ReviewPatch;
+  contextKey: string;
+  requestedContext: boolean;
 }
 
 interface MountedFile {
@@ -122,13 +126,16 @@ function restoreFocus(): void {
   retainedFocus = null;
 }
 
+const contextKey = $derived(JSON.stringify([checkout, comparison?.start, comparison?.end]));
+
 function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
   const { id, index, collapsed } = entry;
   const data = patches[index];
   const previous = itemsById.get(id);
-  if (previous?.data === data && previous.item.collapsed === collapsed) return previous.item;
+  const sameFile = previous?.data === data && previous.contextKey === contextKey;
+  if (sameFile && previous.item.collapsed === collapsed) return previous.item;
 
-  const content = data.item;
+  const content = sameFile ? previous.item : data.item;
   const identity = {
     id,
     collapsed,
@@ -153,8 +160,47 @@ function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
   itemsById.set(id, {
     item,
     data,
+    contextKey,
+    requestedContext: sameFile && previous.requestedContext,
   });
   return item;
+}
+
+async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
+  if (item.type !== "diff" || item.collapsed || !item.fileDiff.isPartial) return;
+  const { fileDiff, id } = item;
+  if (fileDiff.type !== "change" && fileDiff.type !== "rename-changed") return;
+  const entry = entries.get(id);
+  const current = itemsById.get(id);
+  if (!entry || entry.file.status === "U" || !current || current.item !== item || current.requestedContext) return;
+  const source = fileDetailsSource(entry.file, comparison, entry.patch?.fingerprint ?? null);
+  if (!source) return;
+  current.requestedContext = true;
+  try {
+    const details = await invoke<FileDetails>("read_diff_context", {
+      checkout,
+      source,
+    });
+    const latest = itemsById.get(id);
+    const active = entries.get(id);
+    if (!viewer || !latest || !active || latest.contextKey !== contextKey
+      || current.contextKey !== contextKey || patches[active.index] !== current.data
+      || latest.item.type !== "diff" || latest.item.fileDiff !== fileDiff) return;
+    const hydrated = hydrateReviewDiff(fileDiff, details);
+    if (!hydrated) return;
+    const next = {
+      ...latest.item,
+      fileDiff: hydrated,
+      version : (latest.item.version ?? 0) + 1,
+    };
+    latest.item = next;
+    viewer.updateItem(next);
+  } catch {
+    // Keep the patch visible and allow retry on a later render.
+    const latest = itemsById.get(id);
+    if (latest?.contextKey === current.contextKey && latest.item.type === "diff"
+      && latest.item.fileDiff === fileDiff) latest.requestedContext = false;
+  }
 }
 
 function mountControls(host: HTMLElement, initial: ReviewEntry): void {
@@ -295,6 +341,7 @@ onMount(() => {
           mountControls(host, initial);
         }
       }
+      void loadDiffContext(item);
       if (pendingFocus === id || retainedFocus) void tick().then(restoreFocus);
       if (hasScrolled && !activeFileSyncQueued) {
         activeFileSyncQueued = true;

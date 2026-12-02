@@ -321,6 +321,16 @@ fn restart_after_update(app: AppHandle) {
     app.request_restart();
 }
 
+#[tauri::command]
+async fn read_diff_context(
+    app: State<'_, Application>,
+    checkout: PathBuf,
+    source: FileDetailsSource,
+) -> Result<FileDetails, String> {
+    let checkout = app.require_registered_checkout(&checkout, false)?;
+    app.file_details_with_text(&checkout, source)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let updater = tauri_plugin_updater::Builder::new();
@@ -372,6 +382,7 @@ pub fn run() {
             read_review_layout,
             set_review_layout,
             read_file_details,
+            read_diff_context,
             category_settings::read_category_settings,
             category_settings::save_category_settings,
             category_settings::save_default_diff_layout,

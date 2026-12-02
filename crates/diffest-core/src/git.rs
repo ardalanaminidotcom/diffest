@@ -732,6 +732,21 @@ fn copy_index(index: &Path, candidate: &Path) -> Result<bool, String> {
     }
 }
 
+pub(crate) fn store_worktree_blob(
+    checkout: &Path,
+    path: &OsStr,
+    objects: &ReviewObjects,
+) -> Result<String, String> {
+    check_repository_filters(checkout)?;
+    let output = git_with_objects(
+        checkout,
+        &["hash-object", "-w", "--"],
+        &[path],
+        Some(objects),
+    )?;
+    Ok(String::from_utf8_lossy(&output).trim_end().into())
+}
+
 pub(crate) fn snapshot_worktree(
     checkout: &Path,
     objects: &ReviewObjects,

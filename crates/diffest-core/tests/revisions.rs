@@ -43,12 +43,13 @@ fn file_details_use_the_index_between_the_committed_and_working_versions() {
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());
     let path = main.join("notes.txt");
+    fs::write(main.join(".gitattributes"), "notes.txt text eol=crlf\n").unwrap();
     fs::write(&path, "committed\n").unwrap();
-    git(&main, &["add", "notes.txt"]);
+    git(&main, &["add", ".gitattributes", "notes.txt"]);
     git(&main, &["commit", "-m", "Initial version"]);
     fs::write(&path, "index\n").unwrap();
     git(&main, &["add", "notes.txt"]);
-    fs::write(&path, "working tree\n").unwrap();
+    fs::write(&path, "working tree\r\n").unwrap();
 
     let app = Application::new(temp.path().join("reviews.sqlite3"));
     let patches = app.open_worktree_review(&main).unwrap();
@@ -63,7 +64,23 @@ fn file_details_use_the_index_between_the_committed_and_working_versions() {
         )
     };
     assert_eq!(sizes(PatchSide::Staged), (Some(10), Some(6)));
-    assert_eq!(sizes(PatchSide::Unstaged), (Some(6), Some(13)));
+    assert_eq!(sizes(PatchSide::Unstaged), (Some(6), Some(14)));
+
+    let text = |side| {
+        let patch = patches.iter().find(|patch| patch.side == side).unwrap();
+        let details = app
+            .file_details_with_text(&main, worktree_source(patch))
+            .unwrap();
+        (details.before.unwrap().text, details.after.unwrap().text)
+    };
+    assert_eq!(
+        text(PatchSide::Staged),
+        (Some("committed\n".into()), Some("index\n".into()))
+    );
+    assert_eq!(
+        text(PatchSide::Unstaged),
+        (Some("index\n".into()), Some("working tree\n".into()))
+    );
 
     let reviewed = patches
         .iter()

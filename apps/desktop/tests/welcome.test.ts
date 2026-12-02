@@ -46,6 +46,7 @@ let defaultDiffLayout = "unified";
 let fileSidebarLayout = "hierarchy";
 let pendingCategorization = Promise.resolve(null);
 const comparisonStatus = vi.fn();
+const diffContext = vi.fn();
 const worktreeStatus = vi.fn();
 let loadWorktreePatches = false;
 let updatesEnabled = false;
@@ -69,6 +70,7 @@ beforeEach(() => {
   fileSidebarLayout = "hierarchy";
   pendingCategorization = Promise.resolve(null);
   comparisonStatus.mockReset().mockResolvedValue("current");
+  diffContext.mockReset().mockResolvedValue(null);
   worktreeStatus.mockReset().mockResolvedValue(false);
   const retention = new Map<unknown, number>([[null, 7]]);
   loadWorktreePatches = false;
@@ -89,6 +91,7 @@ beforeEach(() => {
       if (parameters && "layout" in parameters) fileSidebarLayout = String(parameters.layout);
       return null;
     }
+    if (command === "read_diff_context") return diffContext(parameters);
     if (command === "read_file_details") {
       const source = parameters && "source" in parameters ? parameters.source : null;
       if (source && typeof source === "object" && "path" in source) {
@@ -331,6 +334,76 @@ it("recovers the window and offers a fresh check after an installer fails", asyn
   expect(invoke).not.toHaveBeenCalledWith("restart_after_update");
   retryButton.click();
   await vi.waitFor(() => element(target, 'button[aria-label="Download Diffest 0.2.0"]'));
+});
+
+it("highlights a Svelte script and expands unchanged lines using Pierre’s separator", async () => {
+  const path = "src/+page.svelte";
+  const between = Array.from({ length: 8 }, (_, index) => `const context${ index } = 0;\n`).join("");
+  const before = `<script lang="ts">\nlet first = false;\n${ between }let second = false;\n</script>\n`;
+  const after = before.replaceAll("false", "true");
+  const patch = [
+    "diff --git a/src/+page.svelte b/src/+page.svelte",
+    "--- a/src/+page.svelte",
+    "+++ b/src/+page.svelte",
+    "@@ -2 +2 @@",
+    "-let first = false;",
+    "+let first = true;",
+    "@@ -11 +11 @@",
+    "-let second = false;",
+    "+let second = true;",
+    "",
+  ].join("\n");
+  revisionCommands
+    .mockResolvedValueOnce([project])
+    .mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce({
+      start: "abc123",
+      end  : "def456",
+      files: [
+        {
+          path,
+          status      : "M",
+          previousPath: null,
+          patch,
+        },
+      ],
+    });
+  diffContext.mockResolvedValueOnce({
+    before: {
+      path,
+      text: before,
+    },
+    after: {
+      path,
+      text: after,
+    },
+  });
+
+  const target = render();
+  await vi.waitFor(() => expect(element(target, projectRow).textContent).toContain(main.path));
+  element(target, projectRow).click();
+  await chooseBase(target, "refs/heads/main");
+  const expand = await vi.waitFor(() => {
+    const pane = diffPanes(target).at(0);
+    expect(pane?.textContent).toContain("8 unmodified lines");
+    expect(pane?.querySelectorAll("[data-line='2'][data-line-type='change-addition'] span").length)
+      .toBeGreaterThan(1);
+    const button = pane?.querySelector<HTMLElement>("[data-expand-index='1'] [data-expand-button]");
+    if (!button) throw new Error("Missing Pierre expansion button");
+    return button;
+  });
+  expect(diffContext).toHaveBeenCalledExactlyOnceWith({
+    checkout: main.path,
+    source  : expect.objectContaining({
+      kind : "comparison",
+      start: "abc123",
+      end  : "def456",
+      path,
+    }),
+  });
+  expect(displayedPatch(target)).not.toContain("const context0");
+  expand.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("const context0 = 0;"));
 });
 
 it("shortens home checkout labels and opens the worktree using its full path", async () => {
