@@ -1893,14 +1893,12 @@ it("scopes the dedicated settings screen and returns to the same review position
   element(screen, "nav button:first-child").click();
   await vi.waitFor(() => expect(screen.textContent).toContain("Default diff layout"));
   selectPickerOption(screen, "#settings-scope", String(otherProject.id));
-  expect(screen.querySelector("h1")?.textContent).toBe("File categories");
-  expect(screen.textContent).toContain("File categories");
+  expect(screen.querySelector("h1")?.textContent).toBe("General");
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("read_category_settings", {
     mainCheckout: otherProject.mainCheckout,
     paths       : [],
   }));
 
-  element(screen, "nav button:first-child").click();
   const days = "#review-retention-days";
   await vi.waitFor(() => expect(screen.querySelector<HTMLInputElement>(days)?.value).toBe("7"));
   expect(screen.textContent).not.toContain("Default diff layout");

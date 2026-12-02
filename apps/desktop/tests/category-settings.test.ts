@@ -161,6 +161,54 @@ it("keeps Global available while searching project names and checkout paths", as
   expect(document.activeElement).toBe(trigger);
 });
 
+it.each(["General", "File categories"])("keeps %s selected when changing scope", async (section) => {
+  const global = {
+    path   : globalPath,
+    version: "global",
+    custom : false,
+    error  : null,
+    rules,
+  };
+  vi.mocked(invoke).mockImplementation(async (command, parameters) => {
+    if (command === "read_review_retention") {
+      return {
+        days        : 7,
+        overrideDays: null,
+      };
+    }
+    return {
+      global,
+      project: parameters && "mainCheckout" in parameters && parameters.mainCheckout
+        ? {
+            ...global,
+            path: projectPath,
+          }
+        : null,
+      categories: [],
+    };
+  });
+  const target = render();
+  button(target, section).click();
+  flushSync();
+  const scope = button(target, "Settings scope");
+  for (const [label, checkout] of [
+    ["demo /repos/main", "/repos/main"],
+    ["demo /repos/other", "/repos/other"],
+    ["Global", null],
+  ] as const) {
+    scope.click();
+    flushSync();
+    button(target, label).click();
+    flushSync();
+    expect(target.querySelector("h1")?.textContent).toBe(section);
+    expect(button(target, section).getAttribute("aria-current")).toBe("page");
+    expect(invoke).toHaveBeenCalledWith("read_category_settings", {
+      mainCheckout: checkout,
+      paths       : [],
+    });
+  }
+});
+
 it("copies inherited rules, reorders them, and keeps the draft when a save conflicts", async () => {
   const read = {
     global: {
@@ -205,6 +253,8 @@ it("copies inherited rules, reorders them, and keeps the draft when a save confl
   button(target, "Settings scope").click();
   flushSync();
   button(target, "demo /repos/main").click();
+  flushSync();
+  button(target, "File categories").click();
   const form = await vi.waitFor(() => {
     const projectForm = target.querySelector<HTMLFormElement>("form[aria-label='Project category rules']");
     expect(projectForm).toBeTruthy();

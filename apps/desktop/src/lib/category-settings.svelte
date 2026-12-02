@@ -229,12 +229,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
       <strong class="text-[0.95rem]">Settings</strong>
       <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350}
         class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
-        onselect={value => {
-          if (value === scope) return;
-
-          scope = value;
-          section = "categories";
-        }}>
+        onselect={value => scope = value}>
         {#snippet icon()}
           {@render scopeIcon(checkout !== null)}
         {/snippet}
