@@ -17,8 +17,6 @@ import type {
   WorktreePatch,
 } from "../lib/revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
-import check from "@iconify-icons/lucide/check";
-import circleSmall from "@iconify-icons/lucide/circle-small";
 import gitBranch from "@iconify-icons/lucide/git-branch";
 import gitCommitHorizontal from "@iconify-icons/lucide/git-commit-horizontal";
 import panelLeft from "@iconify-icons/lucide/panel-left";
@@ -35,10 +33,13 @@ import {
   type Categorization,
   type CategoryRuleDraft,
   type FileCategory,
+  type FileSidebarLayout,
   groupFiles,
 } from "../lib/category-settings.js";
 import CategorySettings from "../lib/category-settings.svelte";
 import { type FileDetails, fileDetailsSource, fileName, fileSizeChange } from "../lib/file-details.js";
+import { directoryTree, hierarchyOrder } from "../lib/file-hierarchy.js";
+import { fileIcon } from "../lib/file-icons.js";
 import FileSizeChange from "../lib/file-size-change.svelte";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { parseReviewPatch } from "../lib/patch.js";
@@ -48,8 +49,16 @@ import SidebarResizer from "../lib/sidebar-resizer.svelte";
 import Button from "../lib/ui/button.svelte";
 import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
 import Picker from "../lib/ui/picker.svelte";
+import ViewedCheckbox from "../lib/ui/viewed-checkbox.svelte";
 import WorkspaceBrand from "../lib/workspace-brand.svelte";
 import WorktreePicker from "../lib/worktree-picker.svelte";
+
+const statusColors: Record<string, string> = {
+  A: "text-added-ink",
+  D: "text-removed-ink",
+  M: "text-modified-ink",
+  U: "text-removed-ink",
+};
 
 const statusLabels: Record<string, string> = {
   A: "Added",
@@ -140,6 +149,18 @@ let comparison = $derived(openReviewState?.kind === "comparison" ? openReviewSta
 let review = $derived(openReviewState?.kind === "comparison" ? openReviewState.progress : null);
 let worktreeReview = $derived(openReviewState?.kind === "worktree" ? openReviewState.patches : null);
 let reviewedFiles = $derived(new Set(review?.reviewedFiles));
+const viewedIndices = $derived.by(() => {
+  if (!worktreeReview) return reviewedFiles;
+
+  const indices = new Set<number>();
+  for (const [index, patch] of worktreeReview.entries()) {
+    if (!patch.reviewed) continue;
+
+    indices.add(index);
+  }
+  return indices;
+});
+let fileSidebarLayout = $state<FileSidebarLayout>("hierarchy");
 let defaultLayout = $state<DiffLayout>("unified");
 let layoutOverride = $state<DiffLayout | null>(null);
 let layout = $derived(layoutOverride ?? defaultLayout);
@@ -153,7 +174,12 @@ const categories = $derived(categorizedFiles?.checkout === mainCheckout && sameP
   ? categorizedFiles.categories
   : null);
 const groups = $derived(groupFiles(paths, categories ?? []));
-const orderedIndices = $derived([...groups.values()].flatMap(subgroups => [...subgroups.values()].flat()));
+const orderedIndices = $derived.by(() => {
+  const subgroups = [...groups.values()].flatMap(group => [...group.values()]);
+  if (fileSidebarLayout === "flat") return subgroups.flat();
+
+  return subgroups.flatMap(indices => hierarchyOrder(directoryTree(paths, indices)));
+});
 const selectedIndex = $derived(activeFileIndex ?? orderedIndices[0] ?? 0);
 const selectedWorktreePatch = $derived(worktreeReview?.[selectedIndex]);
 let error = $state("");
@@ -281,6 +307,7 @@ async function loadReviewSettings(checkout: string | null, filePaths: string[]):
       categories: settings.categories,
     };
     defaultLayout = settings.defaultDiffLayout ?? "unified";
+    fileSidebarLayout = settings.fileSidebarLayout ?? "hierarchy";
     settingsAnnouncement = [settings.global.error, settings.project?.error].filter(Boolean).join(" ");
   } catch (error_) {
     if (request === pendingSettingsRead) {
@@ -586,24 +613,25 @@ function reviewStatus(fileCount: number, reviewedCount: number): string {
   return fileCount === reviewedCount ? "Reviewed" : `${ reviewedCount } of ${ fileCount } reviewed`;
 }
 
-function markFile(displayed: Comparison, fileIndex: number): void {
+function markFiles(displayed: Comparison, indices: number[], reviewed: boolean): void {
   void run(async () => {
     const current = openReviewState;
     if (current?.kind !== "comparison" || comparisonUpdate === "branch_deleted") return;
 
+    const filesToMark = indices.length === 1 ? { fileIndex: indices[0] } : { fileIndices: indices };
     const progress = current.progress
       ? await invoke<CommitReviewProgress | null>("set_commit_file_reviewed", {
           checkout: activeCheckout,
           id      : current.progress.summary.id,
-          fileIndex,
-          reviewed: !reviewedFiles.has(fileIndex),
+          ...filesToMark,
+          reviewed,
         })
       : await invoke<CommitReviewProgress>("start_commit_review", {
           checkout  : activeCheckout,
           comparison: displayed,
           selection : current.selection,
           layout    : layoutOverride,
-          fileIndex,
+          ...filesToMark,
         });
     openReviewState = {
       ...current,
@@ -695,21 +723,28 @@ function switchLayout(next: DiffLayout): void {
   });
 }
 
-function markWorktreePatch(patch: WorktreePatch): void {
-  void run(async () => {
-    const patches = await invoke<WorktreePatch[]>("set_worktree_patch_reviewed", {
-      checkout   : activeCheckout,
-      fingerprint: patch.fingerprint,
-      reviewed   : !patch.reviewed,
+function setFilesViewed(indices: number[], reviewed: boolean): void {
+  const changed = indices.filter(index => viewedIndices.has(index) !== reviewed);
+  if (changed.length === 0) return;
+
+  const patches = worktreeReview;
+  if (patches) {
+    const fingerprints = changed.map(index => patches[index].fingerprint);
+    void run(async () => {
+      const next = await invoke<WorktreePatch[]>("set_worktree_patch_reviewed", {
+        checkout: activeCheckout,
+        ...fingerprints.length === 1 ? { fingerprint: fingerprints[0] } : { fingerprints },
+        reviewed,
+      });
+      showWorktreeReview(next);
     });
-    showWorktreeReview(patches);
-  });
+  } else if (comparison) {
+    markFiles(comparison, changed, reviewed);
+  }
 }
 
 function toggleFileReviewed(index: number): void {
-  const patch = worktreeReview?.[index];
-  if (patch) markWorktreePatch(patch);
-  else if (comparison) markFile(comparison, index);
+  setFilesViewed([index], !viewedIndices.has(index));
 }
 
 function stageWorktreePatch(patch: WorktreePatch): void {
@@ -921,51 +956,57 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                   aria-label="Review progress" value={reviewedFileCount} max={files.length}></progress>
               {/if}
             </header>
-            <CategorizedFileTree {groups} {patchSummaries}>
+            <CategorizedFileTree {groups} {paths} layout={fileSidebarLayout} {patchSummaries} viewed={viewedIndices}
+              disabled={busy || comparisonUpdate === "branch_deleted"} onreview={setFilesViewed}>
               {#snippet entry(index)}
                 {@const file = files[index]}
                 {@const worktreePatch = worktreeReview?.[index]}
                 {@const checked = worktreePatch?.reviewed ?? reviewedFiles.has(index)}
                 {@const counts = patchSummaries[index]}
                 {@const delta = counts.binary ? sizeChange(index) : null}
-                {@const directory = file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")))}
+                {@const directory = fileSidebarLayout === "flat" ? file.path.slice(0, Math.max(0, file.path.lastIndexOf("/"))) : ""}
+                {@const name = fileName(file.path)}
+                {@const icon = fileIcon(name)}
                 {@const staging = worktreePatch && (worktreePatch.side === "staged" ? "Staged" : "Unstaged")}
-                <Button variant="row" class="relative flex w-full items-center gap-1 px-1 py-0.5"
-                  aria-pressed={selectedIndex === index}
-                  title={file.previousPath ? `${ file.previousPath } → ${ file.path }` : file.path}
-                  aria-controls={`file-review-${ index }`} onclick={() => jumpToFile(index)}>
-                  <span class={["w-[1em] flex-none font-mono text-[0.76rem]/[normal]", file.status === "U" ? "text-removed-ink" : "text-muted"]}
-                    aria-hidden="true">{file.status}</span>
-                  <span class="sr-only">{statusLabels[file.status] ?? file.status}</span>
-                  {#if file.previousPath}<span class="sr-only">From {file.previousPath}</span>{/if}
-                  <span class="min-w-0 flex-1">
-                    <span class="flex min-w-0 items-baseline gap-1">
-                      <strong class="truncate text-[0.92rem] font-[650]">{fileName(file.path)}</strong>
-                      {#if staging && !directory}
-                        <span class="shrink-0 text-[0.75rem] text-muted">{staging}</span>
+                <div class={["flex min-w-0 items-center gap-1 rounded-(--ui-control-radius) border pe-1",
+                  selectedIndex === index ? "border-selection-border bg-selection" : "border-transparent"]}>
+                  <Button variant="row" class="relative flex min-w-0 flex-1 items-center gap-1 border-transparent px-1 py-0.5
+                      aria-pressed:border-transparent aria-pressed:bg-transparent aria-pressed:text-foreground"
+                    aria-pressed={selectedIndex === index}
+                    title={file.previousPath ? `${ file.previousPath } → ${ file.path }` : file.path}
+                    aria-controls={`file-review-${ index }`} onclick={() => jumpToFile(index)}>
+                    <span class={["w-[1em] flex-none font-mono text-[0.76rem]/[normal]", statusColors[file.status] ?? "text-muted"]}
+                      aria-hidden="true">{file.status}</span>
+                    <span class="sr-only">{statusLabels[file.status] ?? file.status}</span>
+                    {#if file.previousPath}<span class="sr-only">From {file.previousPath}</span>{/if}
+                    <Icon {icon} class="ui-icon text-foreground" aria-hidden="true" />
+                    <span class="min-w-0 flex-1">
+                      <span class="flex min-w-0 items-baseline gap-1">
+                        <strong class="truncate text-[0.92rem] font-[650]">{name}</strong>
+                        {#if staging && !directory}
+                          <span class="shrink-0 text-[0.75rem] text-muted">{staging}</span>
+                        {/if}
+                      </span>
+                      {#if directory}
+                        <small class="block truncate text-[0.78rem] text-muted">
+                          {#if staging}{staging}<span aria-hidden="true">{" · "}</span>{/if}{directory}
+                        </small>
                       {/if}
                     </span>
-                    {#if directory}
-                      <small class="block truncate text-[0.78rem] text-muted">
-                        {#if staging}{staging}<span aria-hidden="true">{" · "}</span>{/if}{directory}
-                      </small>
-                    {/if}
-                  </span>
-                  <span class="ms-auto flex min-w-8 shrink-0 justify-end gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums compact:gap-[0.16rem]">
-                    {#if delta !== null}
-                      <FileSizeChange {delta} />
-                    {:else}
-                      {#if counts.removed}<span class="text-removed-ink">-{counts.removed.toLocaleString("en")}</span>{/if}
-                      {#if counts.added}<span class="text-added-ink">+{counts.added.toLocaleString("en")}</span>{/if}
-                    {/if}
-                  </span>
-                  {#if worktreePatch || comparison}
-                    <span class={["flex-none", checked ? "text-accent" : "text-muted"]}>
-                      <span class="sr-only">{checked ? "Reviewed" : "Unreviewed"}</span>
-                      <Icon icon={checked ? check : circleSmall} class="ui-icon" aria-hidden="true" />
+                    <span class="ms-auto flex min-w-8 shrink-0 justify-end gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums compact:gap-[0.16rem]">
+                      {#if delta !== null}
+                        <FileSizeChange {delta} />
+                      {:else}
+                        {#if counts.removed}<span class="text-removed-ink">-{counts.removed.toLocaleString("en")}</span>{/if}
+                        {#if counts.added}<span class="text-added-ink">+{counts.added.toLocaleString("en")}</span>{/if}
+                      {/if}
                     </span>
+                  </Button>
+                  {#if worktreePatch || comparison}
+                    <ViewedCheckbox label={`${ file.path }${ staging ? ` (${ staging })` : "" }`} {checked}
+                      disabled={busy || comparisonUpdate === "branch_deleted"} onchange={viewed => setFilesViewed([index], viewed)} />
                   {/if}
-                </Button>
+                </div>
               {/snippet}
             </CategorizedFileTree>
           </aside>

@@ -315,6 +315,8 @@ fn saving_settings_that_exceed_the_read_limit_preserves_the_original_file() {
 
 #[test]
 fn empty_category_groups_persist_and_inherit_until_reset() {
+    use diffest_core::category_settings::FileSidebarLayout;
+
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());
     let settings = CategorySettings::new(temp.path());
@@ -330,6 +332,10 @@ fn empty_category_groups_persist_and_inherit_until_reset() {
             }],
         )
         .unwrap();
+    let version = settings.read(None, &[]).global.version.unwrap();
+    settings
+        .save_file_sidebar_layout(&version, FileSidebarLayout::Flat)
+        .unwrap();
 
     let settings = CategorySettings::new(temp.path());
     let saved = settings.read(Some(&main), &["README.md".into()]);
@@ -338,16 +344,27 @@ fn empty_category_groups_persist_and_inherit_until_reset() {
     assert_eq!(project.groups[0].category, "Config");
     assert_eq!(project.groups[0].subcategory.as_deref(), Some("CI"));
     assert_eq!(saved.categories[0].category, "Docs");
+    assert_eq!(saved.file_sidebar_layout, FileSidebarLayout::Flat);
 
     settings
         .save(None, saved.global.version.as_deref().unwrap(), None)
         .unwrap();
-    assert!(
-        settings
-            .read(Some(&main), &[])
-            .project
-            .unwrap()
-            .groups
-            .is_empty()
-    );
+    let reset = settings.read(Some(&main), &[]);
+    assert!(reset.project.unwrap().groups.is_empty());
+    assert_eq!(reset.file_sidebar_layout, FileSidebarLayout::Flat);
+}
+
+#[test]
+fn file_sidebar_layout_defaults_to_hierarchy_and_round_trips() {
+    use diffest_core::category_settings::FileSidebarLayout;
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = CategorySettings::new(temp.path());
+    let initial = settings.read(None, &[]);
+    assert_eq!(initial.file_sidebar_layout, FileSidebarLayout::Hierarchy);
+    settings
+        .save_file_sidebar_layout(initial.global.version.as_deref().unwrap(), FileSidebarLayout::Flat)
+        .unwrap();
+    let reopened = CategorySettings::new(temp.path()).read(None, &[]);
+    assert_eq!(reopened.file_sidebar_layout, FileSidebarLayout::Flat);
 }

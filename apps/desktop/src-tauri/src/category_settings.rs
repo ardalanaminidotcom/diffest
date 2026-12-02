@@ -1,5 +1,7 @@
 use diffest_core::{Application, DiffLayout};
-use diffest_core::category_settings::{Categorization, CategoryRule, CategorySettings, FileCategory};
+use diffest_core::category_settings::{
+    Categorization, CategoryRule, CategorySettings, FileCategory, FileSidebarLayout,
+};
 use std::path::PathBuf;
 use tauri::State;
 
@@ -40,4 +42,14 @@ pub async fn save_default_diff_layout(
     layout: DiffLayout,
 ) -> Result<(), String> {
     settings.save_default_diff_layout(&version, layout)
+}
+
+
+#[tauri::command]
+pub async fn save_file_sidebar_layout(
+    settings: State<'_, CategorySettings>,
+    version: String,
+    layout: FileSidebarLayout,
+) -> Result<(), String> {
+    settings.save_file_sidebar_layout(&version, layout)
 }

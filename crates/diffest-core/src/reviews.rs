@@ -1,7 +1,7 @@
 use crate::{Application, ChangedFile, Comparison, ComparisonMode, DiffLayout, git, path_text};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::Serialize;
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 pub(crate) const SCHEMA: &str = "
     PRAGMA foreign_keys = ON;
@@ -258,6 +258,7 @@ pub(crate) fn store_review(
            (review_id, file_index, status, path, previous_path, patch, reviewed)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
+    let marks: HashSet<_> = marks.iter().copied().collect();
     for (index, file) in comparison.files.iter().enumerate() {
         insert.execute(params![
             id,

@@ -1,6 +1,8 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { Categorization, CategoryRule, CategoryRuleDraft, FileCategory } from "./category-settings.js";
+import type {
+  Categorization, CategoryRule, CategoryRuleDraft, FileCategory, FileSidebarLayout,
+} from "./category-settings.js";
 import type { DiffLayout, Project, ReviewRetention } from "./revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowLeft from "@iconify-icons/lucide/arrow-left";
@@ -135,6 +137,20 @@ async function changeLayout(layout: DiffLayout): Promise<void> {
   }
 }
 
+async function changeFileSidebarLayout(layout: FileSidebarLayout): Promise<void> {
+  const version = tier?.version;
+  if (saving || !version || layout === (currentSettings?.fileSidebarLayout ?? "hierarchy")) return;
+
+  try {
+    await persist(invoke("save_file_sidebar_layout", {
+      version,
+      layout,
+    }));
+  } catch (error_) {
+    error = String(error_);
+  }
+}
+
 const navButton = "flex items-center gap-1.5 py-1.5 font-[600]";
 const scopeGroups = $derived.by(() => {
   const groups: ChoiceGroup[] = [
@@ -239,6 +255,15 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
               </div>
               <DiffLayoutControl value={currentSettings.defaultDiffLayout ?? "unified"} label="Default diff layout"
                 disabled={saving || !tier?.version} onselect={changeLayout} />
+            </div>
+            <div class={setting}>
+              <h2 class="m-0 text-[0.95rem]">Files sidebar layout</h2>
+              <div class="ui-segmented" role="group" aria-label="Files sidebar layout">
+                <Button variant="segment" aria-pressed={(currentSettings.fileSidebarLayout ?? "hierarchy") === "hierarchy"}
+                  disabled={saving || !tier?.version} onclick={() => changeFileSidebarLayout("hierarchy")}>Hierarchy</Button>
+                <Button variant="segment" aria-pressed={currentSettings.fileSidebarLayout === "flat"}
+                  disabled={saving || !tier?.version} onclick={() => changeFileSidebarLayout("flat")}>Flat list</Button>
+              </div>
             </div>
           {/if}
           {#if currentSettings && retention}

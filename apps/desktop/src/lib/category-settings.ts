@@ -26,8 +26,11 @@ interface RuleSettings {
   groups: FileCategory[];
 }
 
+type FileSidebarLayout = "hierarchy" | "flat";
+
 interface Categorization {
   defaultDiffLayout: DiffLayout;
+  fileSidebarLayout?: FileSidebarLayout;
   global: RuleSettings;
   project: RuleSettings | null;
   categories: FileCategory[];
@@ -53,4 +56,6 @@ function groupFiles(paths: string[], categories: FileCategory[]): FileGroups {
 }
 
 export { builtInCategories, generatedCategory, groupFiles };
-export type { Categorization, CategoryRule, CategoryRuleDraft, FileCategory, FileGroups, RuleSettings };
+export type {
+  Categorization, CategoryRule, CategoryRuleDraft, FileCategory, FileGroups, FileSidebarLayout, RuleSettings,
+};
