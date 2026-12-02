@@ -12,7 +12,6 @@ test("the release manifest routes each supported install to its own signed packa
   const script = fileURLToPath(new URL("./desktop-update-manifest.mjs", import.meta.url));
   const filenames = [
     "macos-arm64.app.tar.gz",
-    "macos-x64.app.tar.gz",
     "macos-universal.app.tar.gz",
     "windows-arm64.exe",
     "windows-arm64.msi",
@@ -35,7 +34,6 @@ test("the release manifest routes each supported install to its own signed packa
     assert.deepEqual(Object.keys(manifest.platforms).toSorted(), [
       "darwin-aarch64",
       "darwin-universal",
-      "darwin-x86_64",
       "linux-aarch64-appimage",
       "linux-x86_64-appimage",
       "windows-aarch64-msi",
@@ -48,7 +46,6 @@ test("the release manifest routes each supported install to its own signed packa
       signature: "signature for Diffest-Desktop-0.2.0-macos-universal.app.tar.gz",
     });
     assert.equal(manifest.platforms["darwin-aarch64"].url, `${ downloadBase }/Diffest-Desktop-0.2.0-macos-arm64.app.tar.gz`);
-    assert.equal(manifest.platforms["darwin-x86_64"].url, `${ downloadBase }/Diffest-Desktop-0.2.0-macos-x64.app.tar.gz`);
     assert.equal(manifest.platforms["windows-x86_64-msi"].url, `${ downloadBase }/Diffest-Desktop-0.2.0-windows-x64.msi`);
     writeFileSync(join(directory, "Diffest-Desktop-0.2.0-macos-arm64.app.tar.gz.sig"), "");
     const missing = spawnSync(process.execPath, scriptArguments, { encoding: "utf8" });

@@ -9,7 +9,6 @@ const downloadBase = `${ repository }/releases/download/${ encodeURIComponent(ta
 const packages = {
   "darwin-aarch64"        : "macos-arm64.app.tar.gz",
   "darwin-universal"      : "macos-universal.app.tar.gz",
-  "darwin-x86_64"         : "macos-x64.app.tar.gz",
   "linux-aarch64-appimage": "linux-arm64.AppImage",
   "linux-x86_64-appimage" : "linux-x64.AppImage",
   "windows-aarch64-msi"   : "windows-arm64.msi",

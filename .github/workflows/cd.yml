@@ -73,10 +73,6 @@ jobs:
             runner: macos-15
             target: aarch64-apple-darwin
             bundles: app,dmg
-          - platform: macos-x64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
-            bundles: app,dmg
           - platform: macos-universal
             runner: macos-15
             target: universal-apple-darwin
@@ -217,7 +213,7 @@ jobs:
         run: |
           prefix="Diffest-Desktop-$VERSION"
           expected=(
-            "$prefix"-macos-{arm64,x64,universal}.{dmg,app.tar.gz,app.tar.gz.sig}
+            "$prefix"-macos-{arm64,universal}.{dmg,app.tar.gz,app.tar.gz.sig}
             "$prefix"-windows-{arm64,x64}.{exe,exe.sig,msi,msi.sig}
             "$prefix"-linux-{arm64,x64}.{AppImage,AppImage.sig,deb,rpm}
             latest.json

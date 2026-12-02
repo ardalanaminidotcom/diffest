@@ -102,9 +102,9 @@ jobs:
           - name: macOS (arm64)
             runner: macos-15
             target: aarch64-apple-darwin
-          - name: macOS (x64)
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
+          - name: macOS (Universal)
+            runner: macos-15
+            target: universal-apple-darwin
           - name: Windows (arm64)
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
