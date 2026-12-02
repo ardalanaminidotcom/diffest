@@ -1,8 +1,23 @@
+import bash from "@iconify-icons/devicon-plain/bash";
+import c from "@iconify-icons/devicon-plain/c";
+import cplusplus from "@iconify-icons/devicon-plain/cplusplus";
+import css3 from "@iconify-icons/devicon-plain/css3";
+import go from "@iconify-icons/devicon-plain/go";
+import html5 from "@iconify-icons/devicon-plain/html5";
+import java from "@iconify-icons/devicon-plain/java";
+import javascript from "@iconify-icons/devicon-plain/javascript";
+import json from "@iconify-icons/devicon-plain/json";
+import python from "@iconify-icons/devicon-plain/python";
+import ruby from "@iconify-icons/devicon-plain/ruby";
+import rust from "@iconify-icons/devicon-plain/rust";
+import svelte from "@iconify-icons/devicon-plain/svelte";
+import swift from "@iconify-icons/devicon-plain/swift";
+import toml from "@iconify-icons/devicon-plain/toml";
+import vuejs from "@iconify-icons/devicon-plain/vuejs";
+import yaml from "@iconify-icons/devicon-plain/yaml";
 import file from "@iconify-icons/lucide/file";
 import fileArchive from "@iconify-icons/lucide/file-archive";
-import fileCode from "@iconify-icons/lucide/file-code";
 import fileImage from "@iconify-icons/lucide/file-image";
-import fileJson from "@iconify-icons/lucide/file-json";
 import fileText from "@iconify-icons/lucide/file-text";
 
 const typescript = {
@@ -24,8 +39,23 @@ const markdown = {
 const iconGroups = [
   [typescript, "ts tsx mts cts"],
   [markdown, "md markdown mdx"],
-  [fileCode, "js jsx mjs cjs svelte vue html css scss rs py rb go java c cpp h swift sh"],
-  [fileJson, "json jsonc yaml yml toml"],
+  [javascript, "js jsx mjs cjs"],
+  [rust, "rs"],
+  [python, "py pyi"],
+  [ruby, "rb"],
+  [go, "go"],
+  [java, "java"],
+  [swift, "swift"],
+  [c, "c h"],
+  [cplusplus, "cpp cc cxx hpp hxx"],
+  [bash, "sh bash"],
+  [svelte, "svelte"],
+  [vuejs, "vue"],
+  [html5, "html htm"],
+  [css3, "css scss"],
+  [json, "json jsonc"],
+  [yaml, "yaml yml"],
+  [toml, "toml"],
   [fileText, "txt log"],
   [fileImage, "svg png jpg jpeg gif webp ico avif"],
   [fileArchive, "zip gz tar xz"],
