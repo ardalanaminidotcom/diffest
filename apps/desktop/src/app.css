@@ -234,7 +234,7 @@
     @apply bg-hover;
   }
 
-  .ui-picker-option[aria-selected="true"] {
+  .ui-picker-option:is([aria-selected="true"], [aria-pressed="true"]) {
     @apply border-selection-border bg-selection;
   }
 
