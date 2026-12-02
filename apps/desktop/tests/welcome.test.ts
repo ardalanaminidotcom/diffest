@@ -4,6 +4,7 @@ import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { parseReviewPatch } from "../src/lib/patch.js";
 import { ssr } from "../src/routes/+layout.js";
 import Page from "../src/routes/+page.svelte";
+import tauriConfig from "../src-tauri/tauri.conf.json" with { type: "json" };
 
 it("renders on the client for Tauri's static frontend", () => {
   expect(ssr).toBe(false);
@@ -684,7 +685,7 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
 
   const target = render();
   const addCheckout = "#projects button[aria-label='Add checkout']";
-  expect(target.querySelector("#projects footer h1")?.textContent).toBe("Diffest");
+  expect(element(target, "#projects footer h1").textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
   await vi.waitFor(() => {
     expect(target.querySelector<HTMLButtonElement>(addCheckout)?.disabled).toBe(false);
   });
@@ -1596,6 +1597,7 @@ it("scopes the dedicated settings screen and returns to the same review position
   gear.click();
   const screen = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
   expect(screen.querySelector("h1")?.textContent).toBe("General");
+  expect(element(screen, "[aria-label='Settings sidebar'] footer").textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
   expect(element(target, "main:has(#projects)").inert).toBe(true);
 
   expect(element(screen, "#settings-scope").textContent.trim()).toBe("Global");
