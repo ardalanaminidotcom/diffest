@@ -1417,3 +1417,76 @@ fn shallow_commit_reviews_report_the_missing_parent() {
     let error = app.open_commit(&shallow, "HEAD").err().unwrap();
     assert!(error.contains("first parent is unavailable"));
 }
+
+#[test]
+fn checkout_switches_only_to_local_branches_and_reports_detached_head() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    git(&checkout, &["commit", "--allow-empty", "-m", "Initial"]);
+    git(&checkout, &["branch", "topic"]);
+    git(&checkout, &["switch", "--detach", "HEAD"]);
+
+    let app = Application::new(temp.path().join("reviews.sqlite3"));
+    app.register_project(&checkout).unwrap();
+    let revisions = app.open_worktree(&checkout).unwrap();
+    assert_eq!(revisions.current_branch, None);
+    assert_eq!(revisions.head_commit.unwrap(), git(&checkout, &["rev-parse", "HEAD"]));
+    assert!(app.pull_revisions(&checkout, false).is_err());
+    assert!(app.switch_branch(&checkout, "HEAD").is_err());
+    let revisions = app.switch_branch(&checkout, "topic").unwrap();
+    assert_eq!(revisions.current_branch.as_deref(), Some("refs/heads/topic"));
+}
+
+#[test]
+fn pull_updates_the_current_branch_and_can_rebase_local_commits() {
+    let temp = tempfile::tempdir().unwrap();
+    let upstream = init_project(temp.path());
+    git(&upstream, &["commit", "--allow-empty", "-m", "Initial"]);
+    git(temp.path(), &["clone", "project", "checkout"]);
+    let checkout = temp.path().join("checkout");
+    configure_user(&checkout);
+    let app = Application::new(temp.path().join("reviews.sqlite3"));
+    app.register_project(&checkout).unwrap();
+
+    git(&upstream, &["commit", "--allow-empty", "-m", "Upstream"]);
+    let tip = git(&upstream, &["rev-parse", "HEAD"]);
+    let pulled = app.pull_revisions(&checkout, false).unwrap();
+    assert_eq!(pulled.head_commit.as_deref(), Some(tip.as_str()));
+
+    fs::write(checkout.join("local.txt"), "local\n").unwrap();
+    git(&checkout, &["add", "local.txt"]);
+    git(&checkout, &["commit", "-m", "Local change"]);
+    git(&upstream, &["commit", "--allow-empty", "-m", "New upstream"]);
+    let tip = git(&upstream, &["rev-parse", "HEAD"]);
+    let rebased = app.pull_revisions(&checkout, true).unwrap();
+    assert_eq!(rebased.current_branch.as_deref(), Some("refs/heads/main"));
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD^"]), tip);
+    assert_eq!(git(&checkout, &["log", "-1", "--format=%s"]), "Local change");
+}
+
+#[test]
+fn pull_preserves_ignored_files_and_local_tags() {
+    let temp = tempfile::tempdir().unwrap();
+    let upstream = init_project(temp.path());
+    fs::write(upstream.join(".gitignore"), "local.txt\n").unwrap();
+    git(&upstream, &["add", ".gitignore"]);
+    git(&upstream, &["commit", "-m", "Ignore local file"]);
+
+    git(temp.path(), &["clone", "project", "checkout"]);
+    let checkout = temp.path().join("checkout");
+    git(&checkout, &["tag", "local-only"]);
+    git(&checkout, &["config", "fetch.prune", "true"]);
+    git(&checkout, &["config", "fetch.pruneTags", "true"]);
+    fs::write(checkout.join("local.txt"), "keep me\n").unwrap();
+    fs::write(upstream.join("local.txt"), "now tracked\n").unwrap();
+    git(&upstream, &["add", "-f", "local.txt"]);
+    git(&upstream, &["commit", "-m", "Track local file"]);
+
+    let app = Application::new(temp.path().join("reviews.sqlite3"));
+    app.register_project(&checkout).unwrap();
+    for rebase in [false, true] {
+        assert!(app.pull_revisions(&checkout, rebase).is_err());
+        assert_eq!(fs::read_to_string(checkout.join("local.txt")).unwrap(), "keep me\n");
+        assert_eq!(git(&checkout, &["tag", "--list"]), "local-only");
+    }
+}

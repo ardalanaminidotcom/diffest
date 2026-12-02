@@ -19,16 +19,14 @@ interface Properties {
   onhistorypages(pages: CommitHistoryPage[]): void;
   patches: WorktreePatch[] | null;
   busy: boolean;
-  fetchStatus: string;
   onselect(tab: ReviewTab): void;
   oncompare(next: ReviewSelection): void;
   oncommit(commit: string): void;
-  onfetch(): void;
 }
 
 const {
   tab, revisions, range, checkout, commit, commitHistory, historyVersion, onhistorypages, patches,
-  busy, fetchStatus, onselect, oncompare, oncommit, onfetch,
+  busy, onselect, oncompare, oncommit,
 }: Properties = $props();
 
 const { base, target, mode } = $derived(range);
@@ -146,10 +144,6 @@ function branchLabel(value: string): string {
     <p class="m-0 ms-[1.3rem] text-[0.8rem] text-muted">
       {mode === "divergence" ? "Compare from the common ancestor." : "Compare the selected branch tips."}
     </p>
-    <div class="mt-[0.45rem] flex flex-wrap items-center gap-[0.35rem]">
-      <Button disabled={busy} onclick={onfetch}>Fetch branches</Button>
-      <span class="text-[0.8rem] wrap-anywhere text-muted" role="status">{fetchStatus}</span>
-    </div>
   </div>
 
   <div id="review-panel-commit" role="tabpanel" aria-labelledby="review-tab-commit" hidden={tab !== "commit"}>

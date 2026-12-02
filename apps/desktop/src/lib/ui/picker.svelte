@@ -6,6 +6,7 @@ export interface Choice {
   detail?: string;
   hint?: string;
   title?: string;
+  disabled?: boolean;
 }
 
 export interface ChoiceGroup {
@@ -31,6 +32,8 @@ interface Properties {
   class?: string;
   minMenuWidth?: number;
   iconOnly?: boolean;
+  actionMenu?: boolean;
+  displayValue?: string;
   icon?: Snippet;
   trigger?: HTMLButtonElement;
   onselect(value: string): void;
@@ -39,7 +42,7 @@ interface Properties {
 
 let {
   id, label, value, groups, placeholder = "", disabled = false, title, class: classes,
-  minMenuWidth = 0, iconOnly = false,
+  minMenuWidth = 0, iconOnly = false, actionMenu = false, displayValue,
   icon, trigger = $bindable(), onselect,
 }: Properties = $props();
 const selected = $derived(groups.flatMap(group => group.choices).find(choice => choice.value === value));
@@ -84,7 +87,7 @@ function dismissOutside(event: PointerEvent): void {
 }
 
 function options(): HTMLButtonElement[] {
-  return [...menu.querySelectorAll<HTMLButtonElement>("[role=option]")];
+  return [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
 }
 
 async function show(): Promise<void> {
@@ -151,7 +154,7 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     const match = ordered.find(item => item.dataset.label?.startsWith(query));
     next = match ? items.indexOf(match) : -1;
   }
-  if (typeof next !== "number") return;
+  if (typeof next !== "number" || !items.length) return;
 
   event.preventDefault();
   items[next]?.focus({ preventScroll: true });
@@ -174,21 +177,21 @@ $effect(() => {
     if (event.relatedTarget instanceof globalThis.Node && !root.contains(event.relatedTarget)) close();
   }}>
   <Button {id} variant={iconOnly ? "icon" : "default"} class={iconOnly ? "" : "ui-picker-trigger"} aria-label={label}
-    aria-haspopup="listbox" aria-expanded={open} aria-controls={`${ id }-options`}
+    aria-haspopup={actionMenu ? "menu" : "listbox"} aria-expanded={open} aria-controls={`${ id }-options`}
     tabindex={disabled ? -1 : 0} aria-describedby={iconOnly ? undefined : `${ id }-value`} aria-disabled={disabled} {title} bind:element={trigger}
     onkeydown={navigate} onclick={() => { if (open) close(true); else void show(); }}>
     {@render icon?.()}
-    {#if !iconOnly}<span id={`${ id }-value`} class="ui-picker-value">{selected?.label ?? placeholder}</span>{/if}
+    {#if !iconOnly}<span id={`${ id }-value`} class="ui-picker-value">{displayValue ?? selected?.label ?? placeholder}</span>{/if}
     <svg class={["ui-icon ui-picker-chevron", open && "rotate-180"]} aria-hidden="true" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4" /></svg>
   </Button>
-  <div id={`${ id }-options`} class="ui-picker-menu" role="listbox" aria-label={label} hidden={!open} bind:this={menu}
+  <div id={`${ id }-options`} class="ui-picker-menu" role={actionMenu ? "menu" : "listbox"} aria-label={label} hidden={!open} bind:this={menu}
     style:left={`${ left }px`} style:top={`${ top }px`} style:width={`${ width }px`} style:max-height={`${ maxHeight }px`}>
     {#each groups as group (group.label)}
       <div role="group" aria-label={group.label ?? label}>
         {#if group.label}<div class="ui-picker-group" aria-hidden="true">{group.label}</div>{/if}
         {#each group.choices as choice (choice.value)}
-          <button class="ui-picker-option" type="button" role="option" tabindex="-1" value={choice.value}
-            data-label={choice.label.toLocaleLowerCase()} title={choice.title ?? choice.label} aria-selected={choice.value === value}
+          <button class="ui-picker-option" type="button" role={actionMenu ? "menuitem" : "option"} tabindex="-1" value={choice.value} disabled={choice.disabled}
+            data-label={choice.label.toLocaleLowerCase()} title={choice.title ?? choice.label} aria-selected={actionMenu ? undefined : choice.value === value}
             onkeydown={navigate} onclick={() => choose(choice.value)}>
             <span class="ui-picker-option-text">
               <span class="ui-picker-option-label">
@@ -197,7 +200,7 @@ $effect(() => {
               </span>
               {#if choice.detail}<small class="ui-picker-detail">{choice.detail}</small>{/if}
             </span>
-            {#if choice.value === value}
+            {#if !actionMenu && choice.value === value}
               <svg class="ui-icon ui-picker-check" aria-hidden="true" viewBox="0 0 16 16"><path d="m3 8 3 3 7-7" /></svg>
             {/if}
           </button>
