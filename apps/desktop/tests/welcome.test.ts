@@ -1,11 +1,36 @@
 import { invoke } from "@tauri-apps/api/core";
 import { flushSync, mount, unmount } from "svelte";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { parseReviewPatch } from "../src/lib/patch.js";
 import { ssr } from "../src/routes/+layout.js";
 import Page from "../src/routes/+page.svelte";
 
 it("renders on the client for Tauri's static frontend", () => {
   expect(ssr).toBe(false);
+});
+
+it("keeps the target diff for a symlink with an image extension", () => {
+  const result = parseReviewPatch({
+    status      : "M",
+    path        : "current.png",
+    previousPath: null,
+    patch       : [
+      "diff --git a/current.png b/current.png",
+      "index 1234567..89abcde 120000",
+      "--- a/current.png",
+      "+++ b/current.png",
+      "@@ -1 +1 @@",
+      "-old.png",
+      "+new.png",
+      "",
+    ].join("\n"),
+  });
+  expect(result).toMatchObject({
+    binary : false,
+    removed: 1,
+    added  : 1,
+    item   : { type: "diff" },
+  });
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -1318,19 +1343,19 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   const typeChange = {
     ...file,
     status     : "T",
-    path       : "link",
+    path       : "link.png",
     fingerprint: "type-change",
     patch      : [
-      "diff --git a/link b/link",
+      "diff --git a/link.png b/link.png",
       "deleted file mode 100644",
-      "--- a/link",
+      "--- a/link.png",
       "+++ /dev/null",
       "@@ -1 +0,0 @@",
       "-ordinary file",
-      "diff --git a/link b/link",
+      "diff --git a/link.png b/link.png",
       "new file mode 120000",
       "--- /dev/null",
-      "+++ b/link",
+      "+++ b/link.png",
       "@@ -0,0 +1 @@",
       "+symlink target",
       "",
@@ -1428,7 +1453,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   });
   await vi.waitFor(() => expect(split()).toBeTruthy());
 
-  const typeEntry = element(target, "#changed-files button[title=link]");
+  const typeEntry = element(target, "#changed-files button[title='link.png']");
   expect(typeEntry.textContent).toContain("+1");
   expect(typeEntry.textContent).toContain("-1");
   typeEntry.click();

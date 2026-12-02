@@ -24,8 +24,9 @@ function parseReviewPatch(file: ChangedFile): ReviewPatch {
   const name = fileName(path);
   const modes = patch.match(/^(?:old|new) mode [0-7]{6}$/gmu)?.join("\n") ?? "";
   const previewFile = /\.(?:gif|jpe?g|pdf|png|webp)$/iu;
-  const binary = /^(?:Binary files .* differ|GIT binary patch)$/mu.test(patch)
-    || previewFile.test(path) || previewFile.test(previousPath ?? "");
+  const symlink = /^(?:(?:(?:old|new) mode|(?:new|deleted) file mode)|index [\da-f]+\.\.[\da-f]+) 120000$/mu.test(patch);
+  const previewByExtension = !symlink && (previewFile.test(path) || previewFile.test(previousPath ?? ""));
+  const binary = /^(?:Binary files .* differ|GIT binary patch)$/mu.test(patch) || previewByExtension;
   if (binary) {
     return {
       binary,
