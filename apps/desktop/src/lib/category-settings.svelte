@@ -40,13 +40,13 @@ const validDays = $derived(typeof retentionDays === "number" && Number.isInteger
   && retentionDays >= 1 && retentionDays <= maxRetentionDays);
 let pendingRead = 0;
 let saving = $state(false);
-let backButton: HTMLButtonElement | undefined = $state();
+let generalButton: HTMLButtonElement | undefined = $state();
 let scopePicker: HTMLButtonElement | undefined = $state();
 const currentSettings = $derived(loadedCheckout === checkout ? settings : null);
 const tier = $derived(checkout === null ? currentSettings?.global : currentSettings?.project);
 const showGeneral = $derived(section === "general");
 
-onMount(() => backButton?.focus({ preventScroll: true }));
+onMount(() => generalButton?.focus({ preventScroll: true }));
 
 async function load(mainCheckout: string | null): Promise<void> {
   const request = ++pendingRead;
@@ -166,15 +166,9 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
 
 <main class="fixed inset-0 z-5 grid grid-cols-[min(var(--projects-width),40vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas"
   style:--projects-width={`${ sidebarWidth }px`} aria-label="Settings">
-  <aside class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface" aria-label="Settings sidebar">
-    <header class="workspace-sidebar-header">
-      <Button variant="row" class={navButton} bind:element={backButton} aria-label="Back to review" disabled={saving} onclick={onback}>
-        <Icon icon={arrowLeft} class="ui-icon" aria-hidden="true" />
-        Back to review
-      </Button>
-    </header>
+  <aside class="grid min-w-0 grid-rows-[minmax(0,1fr)_auto] border-e border-divider bg-surface" aria-label="Settings sidebar">
     <nav class="grid content-start gap-[0.2rem] overflow-auto px-[0.65rem] py-[0.35rem] compact:px-1" aria-label="Settings sections">
-      <Button variant="row" class={navButton} aria-current={showGeneral ? "page" : undefined}
+      <Button variant="row" class={navButton} bind:element={generalButton} aria-current={showGeneral ? "page" : undefined}
         disabled={saving} onclick={() => section = "general"}>
         <Icon icon={slidersHorizontal} class="ui-icon" aria-hidden="true" />
         General
@@ -187,6 +181,10 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
     </nav>
     <footer class="workspace-sidebar-footer">
       <WorkspaceBrand />
+      <Button variant="quiet" aria-label="Back to Review" title="Back to Review"
+        disabled={saving} onclick={onback}>
+        <Icon icon={arrowLeft} class="ui-icon" aria-hidden="true" />
+      </Button>
     </footer>
   </aside>
 
