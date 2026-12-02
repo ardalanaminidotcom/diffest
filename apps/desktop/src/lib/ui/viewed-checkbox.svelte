@@ -2,7 +2,6 @@
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import check from "@iconify-icons/lucide/check";
 import minus from "@iconify-icons/lucide/minus";
-import { on } from "svelte/events";
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 interface Properties {
@@ -23,17 +22,13 @@ $effect(() => {
 
 function toggle(event: MouseEvent): void {
   event.preventDefault();
-  event.stopPropagation();
   if (!disabled) onchange(!checked);
 }
-$effect(() => {
-  if (input) return on(input, "click", toggle);
-});
 </script>
 
 <span class="ui-checkbox-control">
   <input class="ui-checkbox focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
     type="checkbox" {checked} aria-disabled={disabled} bind:this={input}
-    aria-label={`Viewed: ${ label }`} title={checked ? "Clear viewed mark" : "Mark as viewed"} />
+    aria-label={`Viewed: ${ label }`} title={checked ? "Clear viewed mark" : "Mark as viewed"} onclick={toggle} />
   <Icon icon={mixed ? minus : check} class="ui-checkbox-check" aria-hidden="true" />
 </span>

@@ -600,7 +600,7 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     expect(element(target, `${ files }[title='after.txt']`).querySelector("small")).toBeNull();
     expect(element(target, "#file-review-0 [slot='header-filename-suffix']").textContent).toBe("a/nested");
     expect(element(target, "#file-review-1").querySelector("[slot='header-filename-suffix']")).toBeNull();
-    const source = element(target, "nav[aria-label='Changed files'] > details > summary");
+    const source = element(target, "nav[aria-label='Changed files'] > div > details > summary");
     expect(source.getAttribute("aria-label")).toBe("Source, lines removed 2, lines added 2");
     expect([...source.querySelectorAll(".font-mono span")].map(count => count.textContent)).toEqual(["-2", "+2"]);
     const row = element(target, `${ files }[title='a/nested/one.txt']`);
@@ -617,7 +617,7 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   const viewed = element(file, "input[type=checkbox]");
   viewed.click();
   await vi.waitFor(() => expect(disclosure.getAttribute("aria-expanded")).toBe("false"));
-  const testCategory = element(target, "nav[aria-label='Changed files'] > details:nth-child(2) > summary");
+  const testCategory = element(target, "nav[aria-label='Changed files'] > div:nth-child(2) > details > summary");
   testCategory.click();
   expect(testCategory.parentElement?.hasAttribute("open")).toBe(false);
   expect(testCategory.textContent).toContain("+1");
@@ -645,12 +645,12 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   const folder = element(target, "summary[title='a']");
   folder.click();
   expect(folder.parentElement?.hasAttribute("open")).toBe(false);
-  const bulk = "input[aria-label='Viewed: a']";
+  const bulk = "input[aria-label='Viewed: folder a in Source']";
   revisionCommands.mockResolvedValueOnce(patches.map(patch => ({
     ...patch,
     reviewed: patch.path.startsWith("a/"),
   })));
-  element(folder, bulk).click();
+  element(target, bulk).click();
   await vi.waitFor(() => expect(target.querySelector<HTMLInputElement>(bulk)?.checked).toBe(true));
   expect(folder.parentElement?.hasAttribute("open")).toBe(false);
   expect(revisionCommands).toHaveBeenLastCalledWith("set_worktree_patch_reviewed", {

@@ -36,46 +36,52 @@ function lineCounts(indices: number[]): Pick<PatchSummary, "added" | "removed"> 
 }
 </script>
 
-{#snippet controls(indices: number[], label: string, showTotals: boolean)}
-  {@const { added, removed } = lineCounts(indices)}
+{#snippet totals(added: number, removed: number)}
+  {#if added || removed}
+    <span class="ms-auto flex flex-none gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums">
+      {#if removed}<span class="text-removed-ink">-{removed.toLocaleString("en")}</span>{/if}
+      {#if added}<span class="text-added-ink">+{added.toLocaleString("en")}</span>{/if}
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet groupCheckbox(indices: number[], label: string)}
   {@const viewedCount = indices.filter(index => viewed.has(index)).length}
-  <span class="ms-auto flex flex-none items-center gap-1">
-    {#if showTotals && (added || removed)}
-      <span class="flex gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums">
-        {#if removed}<span class="text-removed-ink">-{removed.toLocaleString("en")}</span>{/if}
-        {#if added}<span class="text-added-ink">+{added.toLocaleString("en")}</span>{/if}
-      </span>
-    {/if}
+  <span class="absolute end-1.5 top-2">
     <ViewedCheckbox {label} checked={viewedCount === indices.length}
       mixed={viewedCount > 0 && viewedCount < indices.length} {disabled}
       onchange={checked => onreview(indices, checked)} />
   </span>
 {/snippet}
 
-{#snippet hierarchy(directory: Directory, parent: string)}
+{#snippet hierarchy(directory: Directory, groupLabel: string, parent: string)}
   {#each directory.folders as [name, child] (name)}
     {@const path = parent ? `${ parent }/${ name }` : name}
-    <details class="min-w-0 [&[open]>summary>.closed-folder-icon]:hidden [&:not([open])>summary>.open-folder-icon]:hidden" open>
-      <summary class="flex cursor-pointer items-center gap-1 rounded-sm px-1 py-1 text-[0.88rem] font-[650]
-        hover:bg-hover [&::-webkit-details-marker]:hidden" title={path}>
-        <Icon icon={folder} class="ui-icon closed-folder-icon text-muted" aria-hidden="true" />
-        <Icon icon={folderOpen} class="ui-icon open-folder-icon text-muted" aria-hidden="true" />
-        <span class="min-w-0 truncate">{name}</span>
-        {@render controls(child.descendants, path, true)}
-      </summary>
-      <div class="ms-2 grid gap-0.5 border-s border-divider ps-1">
-        {@render hierarchy(child, path)}
-      </div>
-    </details>
+    {@const { added, removed } = lineCounts(child.descendants)}
+    <div class="relative min-w-0">
+      {@render groupCheckbox(child.descendants, `folder ${ path } in ${ groupLabel }`)}
+      <details class="min-w-0 [&[open]>summary>.closed-folder-icon]:hidden [&:not([open])>summary>.open-folder-icon]:hidden" open>
+        <summary class="flex min-h-(--ui-control-height) cursor-pointer items-center gap-1
+          rounded-(--ui-control-radius) ps-1 pe-7 text-[0.88rem] font-[650] hover:bg-hover [&::-webkit-details-marker]:hidden" title={path}>
+          <Icon icon={folder} class="ui-icon closed-folder-icon text-muted" aria-hidden="true" />
+          <Icon icon={folderOpen} class="ui-icon open-folder-icon text-muted" aria-hidden="true" />
+          <span class="min-w-0 truncate">{name}</span>
+          {@render totals(added, removed)}
+        </summary>
+        <div class="ms-2 grid gap-0.5 border-s border-divider ps-1">
+          {@render hierarchy(child, groupLabel, path)}
+        </div>
+      </details>
+    </div>
   {/each}
   {#each directory.files as index (index)}
     {@render entry(index)}
   {/each}
 {/snippet}
 
-{#snippet entries(files: number[])}
+{#snippet entries(files: number[], groupLabel: string)}
   {#if layout === "hierarchy"}
-    {@render hierarchy(directoryTree(paths, files), "")}
+    {@render hierarchy(directoryTree(paths, files), groupLabel, "")}
   {:else}
     {#each files as index (index)}
       {@render entry(index)}
@@ -87,35 +93,43 @@ function lineCounts(indices: number[]): Pick<PatchSummary, "added" | "removed"> 
   {#each groups as [category, subgroups] (category)}
     {@const indices = [...subgroups.values()].flat()}
     {@const { added, removed } = lineCounts(indices)}
-    <details class="group" open>
-      <summary class="flex cursor-pointer items-center gap-1.5 rounded-[5px] bg-group px-1.5 py-1.5
-        text-[0.92rem] font-[700] wrap-anywhere text-foreground hover:bg-hover [&::-webkit-details-marker]:hidden"
-        aria-label={`${ category }, lines removed ${ removed }, lines added ${ added }`}>
-        <Icon icon={chevronRight} class="ui-icon size-[14px] group-open:rotate-90" aria-hidden="true" />
-        <span class="min-w-0">{category}</span>
-        {@render controls(indices, category, true)}
-      </summary>
-      <div class="grid gap-[0.12rem]">
-        {#each subgroups as [subcategory, files] (subcategory)}
-          {#if subcategory}
-            <details class="group/subcategory ms-2 mt-0.5" open>
-              <summary class="flex cursor-pointer items-center gap-1 rounded-sm px-0.5 py-1 text-[0.88rem] font-[650]
-                wrap-anywhere text-muted hover:bg-hover [&::-webkit-details-marker]:hidden">
-                <Icon icon={chevronRight} class="ui-icon size-[14px] group-open/subcategory:rotate-90" aria-hidden="true" />
-                <span class="min-w-0">{subcategory}</span>
-                {@render controls(files, `${ category } / ${ subcategory }`, layout === "hierarchy")}
-              </summary>
-              <div class="ms-2 grid gap-0.5 border-s border-divider ps-1">
-                {@render entries(files)}
+    <div class="relative min-w-0">
+      {@render groupCheckbox(indices, category)}
+      <details class="group" open>
+        <summary class="flex min-h-(--ui-control-height) cursor-pointer items-center gap-1.5 rounded-(--ui-control-radius)
+          bg-group py-1 ps-1.5 pe-7 text-[0.92rem] font-[700] wrap-anywhere text-foreground hover:bg-hover [&::-webkit-details-marker]:hidden"
+          aria-label={`${ category }, lines removed ${ removed }, lines added ${ added }`}>
+          <Icon icon={chevronRight} class="ui-icon size-[14px] group-open:rotate-90" aria-hidden="true" />
+          <span class="min-w-0">{category}</span>
+          {@render totals(added, removed)}
+        </summary>
+        <div class="grid gap-[0.12rem]">
+          {#each subgroups as [subcategory, files] (subcategory)}
+            {#if subcategory}
+              {@const name = `${ category } / ${ subcategory }`}
+              {@const { added: subgroupAdded, removed: subgroupRemoved } = lineCounts(files)}
+              <div class="relative ms-2 mt-0.5 min-w-0">
+                {@render groupCheckbox(files, name)}
+                <details class="group/subcategory" open>
+                  <summary class="flex min-h-(--ui-control-height) cursor-pointer items-center gap-1 rounded-(--ui-control-radius)
+                    py-1 ps-0.5 pe-7 text-[0.88rem] font-[650] wrap-anywhere text-muted hover:bg-hover [&::-webkit-details-marker]:hidden">
+                    <Icon icon={chevronRight} class="ui-icon size-[14px] group-open/subcategory:rotate-90" aria-hidden="true" />
+                    <span class="min-w-0">{subcategory}</span>
+                    {#if layout === "hierarchy"}{@render totals(subgroupAdded, subgroupRemoved)}{/if}
+                  </summary>
+                  <div class="ms-2 grid gap-0.5 border-s border-divider ps-1">
+                    {@render entries(files, name)}
+                  </div>
+                </details>
               </div>
-            </details>
-          {:else}
-            <div class="ms-2 mt-0.5 grid gap-0.5">
-              {@render entries(files)}
-            </div>
-          {/if}
-        {/each}
-      </div>
-    </details>
+            {:else}
+              <div class="ms-2 mt-0.5 grid gap-0.5">
+                {@render entries(files, category)}
+              </div>
+            {/if}
+          {/each}
+        </div>
+      </details>
+    </div>
   {/each}
 </nav>
