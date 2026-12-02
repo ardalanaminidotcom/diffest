@@ -210,7 +210,7 @@ function selectPickerOption(target: HTMLElement, selector: string, branch: strin
   const options = picker.getAttribute("aria-controls");
   if (picker.getAttribute("aria-expanded") !== "true") picker.click();
   flushSync();
-  const option = [...target.querySelectorAll<HTMLButtonElement>(`#${ options } [role=option]`)]
+  const option = [...target.querySelectorAll<HTMLButtonElement>(`#${ options } button[value]`)]
     .find(item => item.value === branch);
   if (!option) throw new Error(`Missing option ${ branch } in ${ selector }`);
 

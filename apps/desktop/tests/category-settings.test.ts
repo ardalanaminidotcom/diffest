@@ -34,6 +34,13 @@ function render(): HTMLDivElement {
           worktrees    : [],
           worktreeError: null,
         },
+        {
+          id           : 2,
+          name         : "demo",
+          mainCheckout : "/repos/other",
+          worktrees    : [],
+          worktreeError: null,
+        },
       ],
       drafts      : {},
       sidebarWidth: 256,
@@ -49,13 +56,101 @@ function render(): HTMLDivElement {
   return target;
 }
 
+function labelText(element: Element): string {
+  return element.textContent.trim().replaceAll(/\s+/gu, " ");
+}
+
 function button(target: HTMLElement, label: string): HTMLButtonElement {
   const result = [...target.querySelectorAll("button")]
-    .find(item => item.textContent.trim() === label || item.getAttribute("aria-label") === label);
+    .find(item => labelText(item) === label || item.getAttribute("aria-label") === label);
   if (!result) throw new Error(`Missing button ${ label }`);
 
   return result;
 }
+
+it("keeps Global available while searching project names and checkout paths", async () => {
+  const retention = {
+    days        : 7,
+    overrideDays: null,
+  };
+  const categorization = {
+    global: {
+      path   : globalPath,
+      version: "global",
+      error  : null,
+      custom : false,
+      rules,
+    },
+    project   : null,
+    categories: [],
+  };
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "read_review_retention") return retention;
+
+    return categorization;
+  });
+  const target = render();
+  const trigger = button(target, "Settings scope");
+  trigger.click();
+  const search = await vi.waitFor(() => {
+    const input = target.querySelector<HTMLInputElement>("input[aria-label='Find a project']");
+    expect(input).toBe(document.activeElement);
+    return input!;
+  });
+  const options = (): string[] => [...target.querySelectorAll("button[value]")].map(labelText);
+  const filter = (query: string): void => {
+    search.value = query;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+  };
+  filter("DEMO");
+  expect(options()).toEqual(["Global", "demo /repos/main", "demo /repos/other"]);
+  filter("(");
+  expect(options()).toEqual(["Global"]);
+  expect(target.textContent).toContain("No matching projects.");
+  filter("/repos/other");
+  expect(options()).toEqual(["Global", "demo /repos/other"]);
+  search.dispatchEvent(new KeyboardEvent("keydown", {
+    key       : "ArrowDown",
+    bubbles   : true,
+    cancelable: true,
+  }));
+  const result = button(target, "demo /repos/other");
+  expect(document.activeElement).toBe(result);
+  result.click();
+  flushSync();
+  expect(document.activeElement).toBe(trigger);
+  expect(trigger.textContent.trim()).toBe("demo");
+  const descriptionIds = trigger.getAttribute("aria-describedby")?.split(" ");
+  const description = descriptionIds?.map(id => document.querySelector(`#${ id }`)?.textContent);
+  expect(description).toContain("/repos/other");
+  expect(invoke).toHaveBeenCalledWith("read_category_settings", {
+    mainCheckout: "/repos/other",
+    paths       : [],
+  });
+  trigger.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(search));
+  expect(search.value).toBe("");
+  search.dispatchEvent(new KeyboardEvent("keydown", {
+    key       : "Tab",
+    shiftKey  : true,
+    bubbles   : true,
+    cancelable: true,
+  }));
+  flushSync();
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
+  trigger.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(search));
+  search.dispatchEvent(new KeyboardEvent("keydown", {
+    key       : "Escape",
+    bubbles   : true,
+    cancelable: true,
+  }));
+  flushSync();
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
+});
 
 it("copies inherited rules, reorders them, and keeps the draft when a save conflicts", async () => {
   const read = {
@@ -100,7 +195,7 @@ it("copies inherited rules, reorders them, and keeps the draft when a save confl
   const target = render();
   button(target, "Settings scope").click();
   flushSync();
-  button(target, "Project · demo").click();
+  button(target, "demo /repos/main").click();
   const form = await vi.waitFor(() => {
     const projectForm = target.querySelector<HTMLFormElement>("form[aria-label='Project category rules']");
     expect(projectForm).toBeTruthy();
