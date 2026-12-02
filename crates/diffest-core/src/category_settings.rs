@@ -17,6 +17,15 @@ const SETTINGS_SIZE_ERROR: &str = "Settings exceed 256 KiB";
 const SETTINGS_PATH: &str = ".diffest/settings.json";
 const RULES_KEY: &str = "categoryRules";
 const LAYOUT_KEY: &str = "defaultDiffLayout";
+const FILE_SIDEBAR_KEY: &str = "fileSidebarLayout";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileSidebarLayout {
+    #[default]
+    Hierarchy,
+    Flat,
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +54,8 @@ pub struct RuleSettings {
 pub struct Categorization {
     #[serde(rename = "defaultDiffLayout")]
     pub default_diff_layout: DiffLayout,
+    #[serde(rename = "fileSidebarLayout")]
+    pub file_sidebar_layout: FileSidebarLayout,
     pub global: RuleSettings,
     pub project: Option<RuleSettings>,
     pub categories: Vec<FileCategory>,
@@ -60,7 +71,13 @@ pub struct CategorySettings {
 #[derive(Default)]
 struct SettingsCache {
     rules: HashMap<PathBuf, CompiledRules>,
+    preferences: Preferences,
+}
+
+#[derive(Default)]
+struct Preferences {
     default_layout: DiffLayout,
+    file_sidebar_layout: FileSidebarLayout,
 }
 
 impl CategorySettings {
@@ -75,9 +92,9 @@ impl CategorySettings {
         let mut cache = self.last_valid.lock().unwrap();
         let SettingsCache {
             rules,
-            default_layout,
+            preferences,
         } = &mut *cache;
-        let global = read_tier(rules, self.global_path.clone(), Some(default_layout));
+        let global = read_tier(rules, self.global_path.clone(), Some(preferences));
         let project =
             main_checkout.map(|checkout| read_tier(rules, checkout.join(SETTINGS_PATH), None));
         let global_rules = rules.get(&global.path).unwrap_or(&BUILT_INS);
@@ -109,7 +126,8 @@ impl CategorySettings {
             ..tier
         });
         Categorization {
-            default_diff_layout: *default_layout,
+            default_diff_layout: preferences.default_layout,
+            file_sidebar_layout: preferences.file_sidebar_layout,
             global,
             project,
             categories,
@@ -154,7 +172,21 @@ impl CategorySettings {
             json.insert(LAYOUT_KEY.into(), serde_json::to_value(layout)?);
             Ok(())
         })?;
-        cache.default_layout = layout;
+        cache.preferences.default_layout = layout;
+        Ok(())
+    }
+
+    pub fn save_file_sidebar_layout(
+        &self,
+        expected_version: &str,
+        layout: FileSidebarLayout,
+    ) -> Result<(), String> {
+        let mut cache = self.last_valid.lock().unwrap();
+        edit_settings(&self.global_path, expected_version, |json| {
+            json.insert(FILE_SIDEBAR_KEY.into(), serde_json::to_value(layout)?);
+            Ok(())
+        })?;
+        cache.preferences.file_sidebar_layout = layout;
         Ok(())
     }
 }
@@ -194,25 +226,17 @@ fn edit_settings(
 fn read_tier(
     cache: &mut HashMap<PathBuf, CompiledRules>,
     path: PathBuf,
-    default_layout: Option<&mut DiffLayout>,
+    preferences: Option<&mut Preferences>,
 ) -> RuleSettings {
     let contents = read_file(&path).map_err(|error| error.to_string());
     let version_on_disk = contents.as_ref().ok().map(version);
     let mut layout_error = None;
     let rules = contents.and_then(|contents| {
         let mut json = read_object(contents.as_deref()).map_err(|error| error.to_string())?;
-        if let Some(default_layout) = default_layout {
-            match json
-                .remove(LAYOUT_KEY)
-                .map(serde_json::from_value)
-                .transpose()
-            {
-                Ok(layout) => *default_layout = layout.unwrap_or_default(),
-                Err(error) => {
-                    layout_error =
-                        Some(format!("{}: Invalid {LAYOUT_KEY}: {error}", path.display()))
-                }
-            }
+        if let Some(preferences) = preferences {
+            let diff_error = read_preference(&mut json, LAYOUT_KEY, &mut preferences.default_layout);
+            let sidebar_error = read_preference(&mut json, FILE_SIDEBAR_KEY, &mut preferences.file_sidebar_layout);
+            layout_error = diff_error.or(sidebar_error).map(|error| format!("{}: {error}", path.display()));
         }
         json.remove(RULES_KEY)
             .map(|value| {
@@ -235,6 +259,20 @@ fn read_tier(
         version: version_on_disk,
         error: error.or(layout_error),
         rules: Vec::new(),
+    }
+}
+
+fn read_preference<T: serde::de::DeserializeOwned + Default>(
+    json: &mut Map<String, Value>,
+    key: &str,
+    current: &mut T,
+) -> Option<String> {
+    match json.remove(key).map(serde_json::from_value).transpose() {
+        Ok(value) => {
+            *current = value.unwrap_or_default();
+            None
+        }
+        Err(error) => Some(format!("Invalid {key}: {error}")),
     }
 }
 

@@ -27,6 +27,7 @@
   --color-removed: var(--ui-removed);
   --color-added-ink: var(--ui-added-ink);
   --color-removed-ink: var(--ui-removed-ink);
+  --color-modified-ink: var(--ui-modified-ink);
 }
 
 @custom-variant compact (@media (max-width: 520px));
@@ -50,6 +51,7 @@
     --ui-removed: light-dark(#f9e7ea, #402b32);
     --ui-added-ink: light-dark(#186443, #8fdbad);
     --ui-removed-ink: light-dark(#a1334c, #f4a6b3);
+    --ui-modified-ink: light-dark(#914600, #ffba79);
     --ui-control-height: 32px;
     --ui-control-radius: 5px;
     --ui-icon-size: 16px;
@@ -195,7 +197,7 @@
     @apply m-0 size-4 cursor-pointer appearance-none rounded-sm border border-divider bg-field;
   }
 
-  .ui-checkbox:checked {
+  .ui-checkbox:is(:checked, :indeterminate) {
     @apply border-selection-border bg-selection text-accent;
   }
 
@@ -203,7 +205,7 @@
     @apply pointer-events-none invisible absolute size-3 text-accent;
   }
 
-  .ui-checkbox:checked + .ui-checkbox-check {
+  .ui-checkbox:is(:checked, :indeterminate) + .ui-checkbox-check {
     @apply visible;
   }
 

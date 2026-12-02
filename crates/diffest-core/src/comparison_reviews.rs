@@ -325,7 +325,21 @@ impl Application {
         layout: Option<DiffLayout>,
         file_index: usize,
     ) -> Result<CommitReviewProgress, String> {
-        if file_index >= comparison.files.len() || selection.mode != comparison.mode {
+        self.start_comparison_review_with_files(checkout, selection, comparison, layout, &[file_index])
+    }
+
+    pub fn start_comparison_review_with_files(
+        &self,
+        checkout: &Path,
+        selection: &ReviewSelection,
+        comparison: &Comparison,
+        layout: Option<DiffLayout>,
+        file_indices: &[usize],
+    ) -> Result<CommitReviewProgress, String> {
+        if file_indices.is_empty()
+            || file_indices.iter().any(|&index| index >= comparison.files.len())
+            || selection.mode != comparison.mode
+        {
             return Err("Cannot mark a file outside the active comparison.".into());
         }
         let mut active = self
@@ -352,10 +366,12 @@ impl Application {
             if !same_snapshot(&saved.comparison, comparison) {
                 return Err("The comparison has changed. Reopen it before marking files.".into());
             }
-            mark_file(&db, id, file_index, true).map_err(storage_error)?;
+            for &index in file_indices {
+                mark_file(&db, id, index, true).map_err(storage_error)?;
+            }
             id
         } else {
-            let id = store_review(&db, project, comparison, layout, &[file_index])
+            let id = store_review(&db, project, comparison, layout, file_indices)
                 .map_err(storage_error)?;
             selection
                 .save(&db, id, project, &worktree)
@@ -377,6 +393,16 @@ impl Application {
         checkout: &Path,
         id: i64,
         file_index: usize,
+        reviewed: bool,
+    ) -> Result<Option<CommitReviewProgress>, String> {
+        self.mark_comparison_files(checkout, id, &[file_index], reviewed)
+    }
+
+    pub fn mark_comparison_files(
+        &self,
+        checkout: &Path,
+        id: i64,
+        file_indices: &[usize],
         reviewed: bool,
     ) -> Result<Option<CommitReviewProgress>, String> {
         let mut active = self
@@ -402,7 +428,9 @@ impl Application {
             db.commit().map_err(storage_error)?;
             return Err("This review is no longer available.".into());
         }
-        mark_file(&db, id, file_index, reviewed).map_err(storage_error)?;
+        for &index in file_indices {
+            mark_file(&db, id, index, reviewed).map_err(storage_error)?;
+        }
         let progress = review_progress(&db, project, id).map_err(storage_error)?;
         let next = (!progress.reviewed_files.is_empty()).then_some(progress);
         if next.is_none() {
