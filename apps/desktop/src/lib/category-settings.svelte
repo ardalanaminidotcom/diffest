@@ -12,7 +12,7 @@ import { onMount } from "svelte";
 import CategoryRuleForm from "./category-rule-form.svelte";
 import Button from "./ui/button.svelte";
 import DiffLayoutControl from "./ui/diff-layout-control.svelte";
-import Picker from "./ui/picker.svelte";
+import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
 import WorkspaceBrand from "./workspace-brand.svelte";
 
 interface Properties {
@@ -135,27 +135,47 @@ async function changeLayout(layout: DiffLayout): Promise<void> {
 }
 
 const navButton = "flex items-center gap-1.5 py-1.5 font-[600]";
-const scopeGroups = $derived([
-  {
-    choices: [
-      {
-        value: "",
-        label: "Global",
-      },
-      ...configurableProjects.map(project => ({
-        value: String(project.id),
-        label: configurableProjects.some(other => other.id !== project.id && other.name === project.name)
-          ? `Project · ${ project.name } (${ project.mainCheckout })`
-          : `Project · ${ project.name }`,
-      })),
-    ],
-  },
-]);
+const scopeGroups = $derived.by(() => {
+  const groups: ChoiceGroup[] = [
+    {
+      choices: [
+        {
+          value: "",
+          label: "Global",
+        },
+      ],
+    },
+  ];
+  if (configurableProjects.length === 0) return groups;
+
+  groups.push({
+    label : "Projects",
+    search: {
+      label       : "Find a project",
+      emptyMessage: "No matching projects.",
+    },
+    choices: configurableProjects.map((project) => {
+      const duplicate = configurableProjects.some(other => other.id !== project.id && other.name === project.name);
+      return {
+        value     : String(project.id),
+        label     : project.name,
+        title     : `${ project.name } (${ project.mainCheckout })`,
+        searchText: project.mainCheckout ?? "",
+        ...duplicate && project.mainCheckout && { detail: project.mainCheckout },
+      };
+    }),
+  });
+  return groups;
+});
 const setting = `mbs-[1.3rem] flex flex-wrap items-center justify-between gap-[0.65rem]
   border-bs border-be border-divider py-3`;
 const description = "m-0 mbs-1 text-muted";
 const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
 </script>
+
+{#snippet scopeIcon(project: boolean)}
+  <Icon icon={project ? folder : globe} class="ui-icon text-muted" aria-hidden="true" />
+{/snippet}
 
 <svelte:window onfocus={refresh} onkeydown={(event) => {
   if (saving || event.defaultPrevented || event.key !== "Escape") return;
@@ -191,7 +211,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
   <div class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)]">
     <header class="box-border flex min-h-(--ui-toolbar-height) items-center justify-between gap-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
       <strong class="text-[0.95rem]">Settings</strong>
-      <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups}
+      <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350}
         class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
         onselect={value => {
           if (value === scope) return;
@@ -200,11 +220,10 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
           section = "categories";
         }}>
         {#snippet icon()}
-          {#if checkout === null}
-            <Icon icon={globe} class="ui-icon text-muted" aria-hidden="true" />
-          {:else}
-            <Icon icon={folder} class="ui-icon text-muted" aria-hidden="true" />
-          {/if}
+          {@render scopeIcon(checkout !== null)}
+        {/snippet}
+        {#snippet optionIcon(choice)}
+          {@render scopeIcon(choice.value !== "")}
         {/snippet}
       </Picker>
     </header>
