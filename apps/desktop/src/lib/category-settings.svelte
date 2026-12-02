@@ -1,6 +1,6 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { Categorization, CategoryRule, CategoryRuleDraft } from "./category-settings.js";
+import type { Categorization, CategoryRule, CategoryRuleDraft, FileCategory } from "./category-settings.js";
 import type { DiffLayout, Project, ReviewRetention } from "./revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowLeft from "@iconify-icons/lucide/arrow-left";
@@ -92,11 +92,12 @@ async function persist(action: Promise<unknown>): Promise<void> {
   }
 }
 
-function saveRules(version: string, rules: CategoryRule[] | null): Promise<void> {
+function saveRules(version: string, rules: CategoryRule[] | null, groups: FileCategory[] | null): Promise<void> {
   return persist(invoke("save_category_settings", {
     mainCheckout: checkout,
     version,
     rules,
+    groups,
   }));
 }
 
@@ -167,8 +168,7 @@ const scopeGroups = $derived.by(() => {
   });
   return groups;
 });
-const setting = `mbs-[1.3rem] flex flex-wrap items-center justify-between gap-[0.65rem]
-  border-bs border-be border-divider py-3`;
+const setting = "mbs-6 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-5 gap-y-2 compact:grid-cols-1";
 const description = "m-0 mbs-1 text-muted";
 const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
 </script>
@@ -209,7 +209,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
   </aside>
 
   <div class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)]">
-    <header class="box-border flex min-h-(--ui-toolbar-height) items-center justify-between gap-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
+    <header class="box-border flex min-h-(--ui-toolbar-height) items-center justify-between gap-[0.45rem] bg-toolbar px-[0.9rem] py-[0.35rem]">
       <strong class="text-[0.95rem]">Settings</strong>
       <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350}
         class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
@@ -230,7 +230,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
     <div class="min-w-0 overflow-auto [scrollbar-gutter:stable]">
       <section class="mx-auto box-border max-w-[54rem] px-6 py-[1.7rem] compact:px-[0.7rem]" aria-labelledby="settings-section-title">
         {#if showGeneral}
-          <h1 id="settings-section-title" class="m-0 text-[1.45rem] tracking-tight">General</h1>
+          <h1 id="settings-section-title" class="m-0 mbe-[1.3rem] text-[1.6rem] tracking-tight">General</h1>
           {#if checkout === null && currentSettings}
             <div class={setting}>
               <div>
@@ -256,7 +256,8 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
               </div>
               <div class="flex flex-wrap items-center gap-[0.35rem]">
                 <input id="review-retention-days" class="ui-input inline-20" type="number" min="1" max={maxRetentionDays} step="1"
-                  bind:value={retentionDays} required disabled={saving} />
+                  bind:value={retentionDays} aria-label="Review inactivity limit in days" required disabled={saving} />
+                <span class="text-muted">days</span>
                 <Button variant="primary" type="submit" disabled={saving || !validDays
                   || (retentionDays === retention.days && (checkout === null || retention.overrideDays !== null))}>Save</Button>
                 {#if checkout !== null && retention.overrideDays !== null}
@@ -266,8 +267,8 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
             </form>
           {/if}
         {:else}
-          <h1 id="settings-section-title" class="m-0 text-[1.45rem] tracking-tight">File categories</h1>
-          <p class={description}>The first matching glob wins. Unmatched files go to Source.</p>
+          <h1 id="settings-section-title" class="m-0 text-[1.6rem] tracking-tight">File categories</h1>
+          <p class={description}>Assign changed files to categories using glob patterns.</p>
           {#if tier}
             {#key checkout}
               {@const draftKey = scope}

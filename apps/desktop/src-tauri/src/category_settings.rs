@@ -1,5 +1,5 @@
 use diffest_core::{Application, DiffLayout};
-use diffest_core::category_settings::{Categorization, CategoryRule, CategorySettings};
+use diffest_core::category_settings::{Categorization, CategoryRule, CategorySettings, FileCategory};
 use std::path::PathBuf;
 use tauri::State;
 
@@ -24,12 +24,13 @@ pub async fn save_category_settings(
     main_checkout: Option<PathBuf>,
     version: String,
     rules: Option<Vec<CategoryRule>>,
+    groups: Option<Vec<FileCategory>>,
 ) -> Result<(), String> {
     let main_checkout = main_checkout
         .as_deref()
         .map(|path| app.require_registered_checkout(path, true))
         .transpose()?;
-    settings.save(main_checkout.as_deref(), &version, rules)
+    settings.save_with_groups(main_checkout.as_deref(), &version, rules, groups.unwrap_or_default())
 }
 
 #[tauri::command]

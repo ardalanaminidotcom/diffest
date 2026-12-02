@@ -312,3 +312,42 @@ fn saving_settings_that_exceed_the_read_limit_preserves_the_original_file() {
         DiffLayout::Unified
     );
 }
+
+#[test]
+fn empty_category_groups_persist_and_inherit_until_reset() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    let settings = CategorySettings::new(temp.path());
+    let initial = settings.read(None, &[]).global;
+    settings
+        .save_with_groups(
+            None,
+            initial.version.as_deref().unwrap(),
+            Some(initial.rules),
+            vec![diffest_core::category_settings::FileCategory {
+                category: "Config".into(),
+                subcategory: Some("CI".into()),
+            }],
+        )
+        .unwrap();
+
+    let settings = CategorySettings::new(temp.path());
+    let saved = settings.read(Some(&main), &["README.md".into()]);
+    let project = saved.project.unwrap();
+    assert!(!project.custom);
+    assert_eq!(project.groups[0].category, "Config");
+    assert_eq!(project.groups[0].subcategory.as_deref(), Some("CI"));
+    assert_eq!(saved.categories[0].category, "Docs");
+
+    settings
+        .save(None, saved.global.version.as_deref().unwrap(), None)
+        .unwrap();
+    assert!(
+        settings
+            .read(Some(&main), &[])
+            .project
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+}
