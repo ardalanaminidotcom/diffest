@@ -263,6 +263,11 @@ const revisions = {
   branches      : ["main", "topic"],
   hasHead       : true,
 };
+const mainRevisions = {
+  ...revisions,
+  defaultBranch: "refs/heads/main",
+  currentBranch: "refs/heads/main",
+};
 
 it("shortens home checkout labels and opens the worktree using its full path", async () => {
   checkoutHomePrefix = "/home/demo/";
@@ -801,6 +806,60 @@ it("reopens a registered project and reports a comparison error", async () => {
   });
 });
 
+it("opens a clean default branch as the source of a divergence comparison", async () => {
+  const selection = {
+    base  : "HEAD",
+    target: "refs/heads/topic",
+    mode  : "divergence",
+  };
+  revisionCommands
+    .mockResolvedValueOnce([project])
+    .mockResolvedValueOnce(mainRevisions)
+    .mockResolvedValueOnce(mainRevisions)
+    .mockResolvedValueOnce({
+      selection,
+      baseLabel  : selection.base,
+      targetLabel: selection.target,
+      mode       : selection.mode,
+      base       : "main-tip",
+      start      : "ancestor",
+      end        : "topic-tip",
+      progress   : null,
+      layout     : null,
+      update     : "current",
+      files      : [],
+    });
+  const target = render();
+  const checkout = await vi.waitFor(() => element(target, projectRow));
+  checkout.click();
+
+  await vi.waitFor(() => {
+    expect(element(target, "#review-tab-range").getAttribute("aria-selected")).toBe("true");
+    expect(element(target, "#target").getAttribute("aria-disabled")).toBe("false");
+    expect(element(target, "#base").textContent).toContain("HEAD");
+    expect(element(target, "#target").textContent).toContain("Choose a branch");
+    expect(target.querySelector<HTMLInputElement>("#review-panel-range input[type=checkbox]")?.checked).toBe(true);
+    expect(target.textContent).toContain("Choose a target branch to compare.");
+  });
+  element(target, "#worktree-review").click();
+  flushSync();
+  await vi.waitFor(() => {
+    expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path });
+    expect(element(target, "#target").getAttribute("aria-disabled")).toBe("false");
+  });
+  expect(revisionCommands).not.toHaveBeenCalledWith("compare_revisions", expect.anything());
+
+  selectPickerOption(target, "#target", "refs/heads/topic");
+  await vi.waitFor(() => {
+    expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
+      checkout: main.path,
+      ...selection,
+    });
+    expect(element(target, "#target").textContent).toContain("topic");
+    expect(target.textContent).toContain("No differences.");
+  });
+});
+
 it("opens the default branch comparison and saves its first review mark", async () => {
   const comparison = {
     baseLabel  : "refs/heads/main",
@@ -1315,7 +1374,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
   const commands = revisionCommands;
   commands
     .mockResolvedValueOnce([project])
-    .mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce(mainRevisions)
     .mockResolvedValueOnce([staged, unstaged])
     .mockRejectedValueOnce("Unable to save the review mark.")
     .mockResolvedValueOnce([
@@ -1333,7 +1392,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
     .mockResolvedValueOnce([staged, refreshedConflict])
     .mockResolvedValueOnce(revisions)
     .mockResolvedValueOnce([])
-    .mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce(mainRevisions)
     .mockResolvedValueOnce([staged]);
 
   const target = render();

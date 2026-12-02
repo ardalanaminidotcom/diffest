@@ -394,7 +394,7 @@ function showComparison(session: ComparisonSession, preserveLayout = false): voi
 }
 
 async function displayRange(next: ReviewSelection, refresh = false): Promise<void> {
-  if (next.base) {
+  if (next.base && next.target) {
     const selection = refresh && openReviewState?.kind === "comparison" ? openReviewState.selection : null;
     const session = await invoke<ComparisonSession>("compare_revisions", {
       checkout: activeCheckout,
@@ -493,7 +493,18 @@ async function showCheckout(checkout: string, projectId: number, nextRevisions: 
   commitHistory = null;
   reviewTab = base ? "range" : "worktree";
 
-  await (reviewTab === "range" ? displayRange(range) : displayWorktree());
+  if (base) return displayRange(range);
+
+  await displayWorktree();
+  if (nextRevisions.hasHead && defaultBranch && defaultBranch === currentBranch && worktreeReview?.length === 0) {
+    openReviewState = null;
+    range = {
+      base  : "HEAD",
+      target: "",
+      mode  : "divergence",
+    };
+    reviewTab = "range";
+  }
 }
 
 async function openWorktree(checkout: string, projectId: number): Promise<void> {
@@ -586,7 +597,7 @@ function refreshComparison(): void {
   void run(async () => {
     if (reviewTab === "worktree") await displayWorktree();
     else if (reviewTab === "commit") await loadCommitReview();
-    else if (range.base) await displayRange(range, !!comparison);
+    else if (range.base && range.target) await displayRange(range, !!comparison);
     else await updateRevisions();
   });
 }
@@ -763,7 +774,12 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             {:else if openReviewState}
               <h2 class="m-0 text-[1.1rem]">{worktreeReview ? "No uncommitted changes." : "No differences."}</h2>
             {:else if !error}
-              <h2 class="m-0 text-[1.1rem]">{reviewTab === "range" ? "Choose branches to compare." : "No commits yet."}</h2>
+              <h2 class="m-0 text-[1.1rem]">
+                {#if reviewTab !== "range"}No commits yet.
+                {:else if range.base && !range.target}Choose a target branch to compare.
+                {:else}Choose branches to compare.
+                {/if}
+              </h2>
             {/if}
           </div>
         {/if}
