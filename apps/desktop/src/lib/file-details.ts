@@ -27,6 +27,7 @@ interface FileVersion {
   byteSize: number | null;
   format: string | null;
   preview: string | null;
+  text?: string;
 }
 
 interface FileDetails {

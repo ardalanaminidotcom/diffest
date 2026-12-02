@@ -293,6 +293,16 @@ async fn read_file_details(
     app.file_details_with_preview(&checkout, source, include_preview.unwrap_or(true))
 }
 
+#[tauri::command]
+async fn read_diff_context(
+    app: State<'_, Application>,
+    checkout: PathBuf,
+    source: FileDetailsSource,
+) -> Result<FileDetails, String> {
+    let checkout = app.require_registered_checkout(&checkout, false)?;
+    app.file_details_with_text(&checkout, source)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -333,6 +343,7 @@ pub fn run() {
             read_review_layout,
             set_review_layout,
             read_file_details,
+            read_diff_context,
             category_settings::read_category_settings,
             category_settings::save_category_settings,
             category_settings::save_default_diff_layout,
