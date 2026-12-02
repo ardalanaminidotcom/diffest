@@ -646,6 +646,7 @@ name = "diffest-desktop"
 version = "0.0.0"
 dependencies = [
  "diffest-core",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
