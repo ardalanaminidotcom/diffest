@@ -15,7 +15,8 @@ import type {
   WorktreePatch,
 } from "../lib/revisions.js";
 import { invoke } from "@tauri-apps/api/core";
-import { onMount, tick } from "svelte";
+import { onMount, tick, untrack } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import CategorizedFileTree from "../lib/categorized-file-tree.svelte";
 import {
   type Categorization,
@@ -24,7 +25,8 @@ import {
   groupFiles,
 } from "../lib/category-settings.js";
 import CategorySettings from "../lib/category-settings.svelte";
-import { fileName } from "../lib/file-details.js";
+import { type FileDetails, fileDetailsSource, fileName, fileSizeChange } from "../lib/file-details.js";
+import FileSizeChange from "../lib/file-size-change.svelte";
 import { parseReviewPatch } from "../lib/patch.js";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
@@ -167,6 +169,49 @@ const lineTotals = $derived(patchSummaries.reduce((totals, patch) => ({
   added  : 0,
   removed: 0,
 }));
+let sizeChanges = $state.raw(new SvelteMap<number | string, number | null>());
+
+function sizeChange(index: number): number | null {
+  return sizeChanges.get(worktreeReview?.[index]?.fingerprint ?? index) ?? null;
+}
+
+$effect(() => {
+  const checkout = activeCheckout;
+  const changes = sizeChanges;
+  const requests = files.flatMap((file, index) => {
+    if (!patchSummaries[index].binary) return [];
+    const fingerprint = worktreeReview?.[index]?.fingerprint;
+    const source = fileDetailsSource(file, comparison, fingerprint ?? null);
+    return source
+      ? [
+          {
+            key: fingerprint ?? index,
+            source,
+          },
+        ]
+      : [];
+  });
+  let current = true;
+
+  // Leave preview payloads to the expanded files in the virtualized diff.
+  void untrack(async () => {
+    for (const { key, source } of requests) {
+      if (!current) return;
+      if (changes.has(key)) continue;
+      // eslint-disable-next-line no-await-in-loop -- Keep background Git requests sequential.
+      const details = await invoke<FileDetails>("read_file_details", {
+        checkout,
+        source,
+        includePreview: false,
+      }).catch(() => null);
+      if (current && details) changes.set(key, fileSizeChange(details));
+    }
+  });
+  return () => {
+    current = false;
+  };
+});
+
 const reviewedWorktreeCount = $derived(worktreeReview?.filter(patch => patch.reviewed).length);
 const reviewedFileCount = $derived(reviewedWorktreeCount ?? review?.summary.reviewedCount ?? 0);
 
@@ -233,6 +278,7 @@ async function closeSettings(): Promise<void> {
 
 function startFileStream(): void {
   activeFileIndex = null;
+  sizeChanges = new SvelteMap();
   reviewSession++;
 }
 
@@ -683,7 +729,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         {#if files.length}
           {#key reviewSession}
             <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout}
-              {layout} patches={patchSummaries} busy={busy || comparisonUpdate === "branch_deleted"}
+              {layout} patches={patchSummaries} {sizeChange} busy={busy || comparisonUpdate === "branch_deleted"}
               onactivefile={index => { activeFileIndex = index; }}
               onreview={toggleFileReviewed} onstage={stageWorktreePatch} bind:this={reviewStream} />
           {/key}
@@ -707,9 +753,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                 <strong>Files <span class="font-normal text-muted">{files.length}</span></strong>
                 {#if lineTotals.added || lineTotals.removed}
                   <span class="ms-auto flex min-w-8 shrink-0 justify-end gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums compact:gap-[0.16rem]" role="group"
-                    aria-label={`Total lines added ${ lineTotals.added }, lines removed ${ lineTotals.removed }`}>
-                    {#if lineTotals.added}<span class="text-added-ink" aria-hidden="true">+{lineTotals.added}</span>{/if}
-                    {#if lineTotals.removed}<span class="text-removed-ink" aria-hidden="true">−{lineTotals.removed}</span>{/if}
+                    aria-label={`Total lines removed ${ lineTotals.removed }, lines added ${ lineTotals.added }`}>
+                    {#if lineTotals.removed}<span class="text-removed-ink" aria-hidden="true">-{lineTotals.removed.toLocaleString("en")}</span>{/if}
+                    {#if lineTotals.added}<span class="text-added-ink" aria-hidden="true">+{lineTotals.added.toLocaleString("en")}</span>{/if}
                   </span>
                 {/if}
               </div>
@@ -728,6 +774,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                 {@const worktreePatch = worktreeReview?.[index]}
                 {@const checked = worktreePatch?.reviewed ?? reviewedFiles.has(index)}
                 {@const counts = patchSummaries[index]}
+                {@const delta = counts.binary ? sizeChange(index) : null}
                 {@const directory = file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")))}
                 {@const staging = worktreePatch && (worktreePatch.side === "staged" ? "Staged" : "Unstaged")}
                 <Button variant="row" class="relative flex w-full items-center gap-1 px-1 py-0.5"
@@ -752,8 +799,12 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                     {/if}
                   </span>
                   <span class="ms-auto flex min-w-8 shrink-0 justify-end gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums compact:gap-[0.16rem]">
-                    {#if counts.added}<span class="text-added-ink">+{counts.added}</span>{/if}
-                    {#if counts.removed}<span class="text-removed-ink">−{counts.removed}</span>{/if}
+                    {#if delta !== null}
+                      <FileSizeChange {delta} />
+                    {:else}
+                      {#if counts.removed}<span class="text-removed-ink">-{counts.removed.toLocaleString("en")}</span>{/if}
+                      {#if counts.added}<span class="text-added-ink">+{counts.added.toLocaleString("en")}</span>{/if}
+                    {/if}
                   </span>
                   {#if worktreePatch || comparison}
                     <span class={["flex-none", checked ? "text-accent" : "text-muted"]}>

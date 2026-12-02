@@ -1,11 +1,36 @@
 import { invoke } from "@tauri-apps/api/core";
 import { flushSync, mount, unmount } from "svelte";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { parseReviewPatch } from "../src/lib/patch.js";
 import { ssr } from "../src/routes/+layout.js";
 import Page from "../src/routes/+page.svelte";
 
 it("renders on the client for Tauri's static frontend", () => {
   expect(ssr).toBe(false);
+});
+
+it("keeps the target diff for a symlink with an image extension", () => {
+  const result = parseReviewPatch({
+    status      : "M",
+    path        : "current.png",
+    previousPath: null,
+    patch       : [
+      "diff --git a/current.png b/current.png",
+      "index 1234567..89abcde 120000",
+      "--- a/current.png",
+      "+++ b/current.png",
+      "@@ -1 +1 @@",
+      "-old.png",
+      "+new.png",
+      "",
+    ].join("\n"),
+  });
+  expect(result).toMatchObject({
+    binary : false,
+    removed: 1,
+    added  : 1,
+    item   : { type: "diff" },
+  });
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -50,7 +75,7 @@ beforeEach(() => {
     if (command === "read_file_details") {
       const source = parameters && "source" in parameters ? parameters.source : null;
       if (source && typeof source === "object" && "path" in source) {
-        if (source.path === "mode.png" || source.path === "text.png") {
+        if (source.path === "mode.png" || source.path === "photo.png") {
           const image = {
             path    : source.path,
             format  : "PNG",
@@ -59,16 +84,21 @@ beforeEach(() => {
           };
           return {
             before: image,
-            after : image,
+            after : source.path === "photo.png"
+              ? {
+                  ...image,
+                  byteSize: 120,
+                }
+              : image,
           };
         }
-        if (source.path === "new.txt") {
+        if (source.path === "report.pdf") {
           return {
             before: null,
             after : { byteSize: 1432 },
           };
         }
-        if (source.path === "after.txt") {
+        if (source.path === "archive.dat") {
           return {
             before: { byteSize: 440 },
             after : { byteSize: 120 },
@@ -561,14 +591,14 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     expect(element(target, "#file-review-0 [slot='header-filename-suffix']").textContent).toBe("a/nested");
     expect(element(target, "#file-review-2").querySelector("[slot='header-filename-suffix']")).toBeNull();
     const source = element(target, "nav[aria-label='Changed files'] > details > summary");
-    expect(source.getAttribute("aria-label")).toBe("Source, lines added 2, lines removed 2");
-    expect(source.textContent).toContain("+2");
-    expect(source.textContent).toContain("−2");
+    expect(source.getAttribute("aria-label")).toBe("Source, lines removed 2, lines added 2");
+    expect([...source.querySelectorAll(".font-mono span")].map(count => count.textContent)).toEqual(["-2", "+2"]);
+    const row = element(target, `${ files }[title='a/nested/one.txt']`);
+    expect([...row.querySelectorAll(".font-mono span")].map(count => count.textContent)).toEqual(["-1", "+1"]);
   });
-  const totalsSelector = "#changed-files header [aria-label='Total lines added 3, lines removed 3']";
+  const totalsSelector = "#changed-files header [aria-label='Total lines removed 3, lines added 3']";
   const totals = element(target, totalsSelector);
-  expect(totals.textContent).toContain("+3");
-  expect(totals.textContent).toContain("−3");
+  expect([...totals.children].map(count => count.textContent)).toEqual(["-3", "+3"]);
   expect(diffPanes(target, "[data-diff-type=single]")).toHaveLength(3);
   expect(target.textContent).not.toContain("@@");
 
@@ -581,7 +611,7 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   testCategory.click();
   expect(testCategory.parentElement?.hasAttribute("open")).toBe(false);
   expect(testCategory.textContent).toContain("+1");
-  expect(testCategory.textContent).toContain("−1");
+  expect(testCategory.textContent).toContain("-1");
   expect(element(target, totalsSelector)).toBe(totals);
   testCategory.click();
   expect(diffPanes(file)).toHaveLength(0);
@@ -603,7 +633,7 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   await vi.waitFor(() => expect(diffPanes(target, "[data-diff-type=single]")).toHaveLength(3));
 });
 
-it("opens the added checkout, switches worktrees, and shows unified patches with size changes", async () => {
+it("opens the added checkout, switches worktrees, and shows size changes only for binary patches", async () => {
   const previousPathBytes = Array.from("beforeÿ.txt", character => character.codePointAt(0));
   const commands = revisionCommands;
   commands
@@ -631,6 +661,13 @@ it("opens the added checkout, switches worktrees, and shows unified patches with
           previousPath: String.raw`before\xff.txt`,
           previousPathBytes,
           patch       : "-old\n+new\n",
+        },
+        {
+          status      : "R",
+          path        : "archive.dat",
+          previousPath: String.raw`before\xff.dat`,
+          previousPathBytes,
+          patch       : "Binary files a/before.dat and b/archive.dat differ\n",
         },
       ],
     })
@@ -678,8 +715,10 @@ it("opens the added checkout, switches worktrees, and shows unified patches with
   await chooseBase(target, "refs/heads/main");
   await vi.waitFor(() => {
     expect(displayedPatch(target)).toBe("+new content");
-    expect(target.querySelector(".size-change")?.textContent.trim()).toBe("+1.4 KB");
-    expect(target.querySelector("#changed-files .size-change")).toBeNull();
+    expect(target.querySelector("#file-review-0 .size-change")).toBeNull();
+    const archive = element(target, "#changed-files button[title$=' → archive.dat'] .size-change");
+    expect(archive.textContent).toBe("−320 B");
+    expect(archive.classList.contains("text-added-ink")).toBe(true);
   });
   expect(commands).toHaveBeenCalledWith("compare_revisions", {
     checkout: main.path,
@@ -698,17 +737,15 @@ it("opens the added checkout, switches worktrees, and shows unified patches with
   flushSync();
   const renamedFile = element(target, "#file-review-1");
   expect(displayedPatch(renamedFile)).toBe("-old\n+new");
-  await vi.waitFor(() => {
-    expect(renamedFile.querySelector(".size-change")?.textContent.trim()).toBe("−320 B");
-  });
-  await vi.waitFor(() => {
-    expect(invoke).toHaveBeenCalledWith("read_file_details", {
-      checkout: main.path,
-      source  : expect.objectContaining({
-        kind: "comparison",
-        previousPathBytes,
-      }),
-    });
+  expect(renamedFile.querySelector(".size-change")).toBeNull();
+  expect(invoke).toHaveBeenCalledWith("read_file_details", {
+    checkout      : main.path,
+    includePreview: false,
+    source        : expect.objectContaining({
+      kind: "comparison",
+      path: "archive.dat",
+      previousPathBytes,
+    }),
   });
 
   await chooseBase(target, "refs/heads/topic");
@@ -1213,17 +1250,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
   unstagedEntry.click();
   flushSync();
   expect(displayedPatch(target, unstagedFile)).toBe(unstaged.patch.trimEnd());
-  expect(invoke).toHaveBeenCalledWith("read_file_details", {
-    checkout: main.path,
-    source  : {
-      kind             : "worktree",
-      fingerprint      : "unstaged",
-      path             : "shared.txt",
-      previousPath     : null,
-      pathBytes        : null,
-      previousPathBytes: null,
-    },
-  });
+  expect(invoke).not.toHaveBeenCalledWith("read_file_details", expect.anything());
   expect(element(target, stage).hasAttribute("disabled")).toBe(true);
   expect(target.querySelector<HTMLInputElement>(mark)?.checked).toBe(false);
   element(target, mark).click();
@@ -1317,19 +1344,19 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   const typeChange = {
     ...file,
     status     : "T",
-    path       : "link",
+    path       : "link.png",
     fingerprint: "type-change",
     patch      : [
-      "diff --git a/link b/link",
+      "diff --git a/link.png b/link.png",
       "deleted file mode 100644",
-      "--- a/link",
+      "--- a/link.png",
       "+++ /dev/null",
       "@@ -1 +0,0 @@",
       "-ordinary file",
-      "diff --git a/link b/link",
+      "diff --git a/link.png b/link.png",
       "new file mode 120000",
       "--- /dev/null",
-      "+++ b/link",
+      "+++ b/link.png",
       "@@ -0,0 +1 @@",
       "+symlink target",
       "",
@@ -1371,7 +1398,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
     expect(unified.textContent).toContain('const value = "<img>";');
     expect(unified.querySelector("[data-line='3']")?.textContent).toBe("same");
     expect(element(target, "[aria-label='Changed files'] button").textContent).toContain("+2");
-    expect(element(target, "[aria-label='Changed files'] button").textContent).toContain("−2");
+    expect(element(target, "[aria-label='Changed files'] button").textContent).toContain("-2");
   });
   expect(target.querySelector(".app-bar [aria-label='Diff layout']")).toBeTruthy();
   expect(target.querySelector(`${ sharedFile } input[type=checkbox]`)).toBeTruthy();
@@ -1427,9 +1454,9 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   });
   await vi.waitFor(() => expect(split()).toBeTruthy());
 
-  const typeEntry = element(target, "#changed-files button[title=link]");
+  const typeEntry = element(target, "#changed-files button[title='link.png']");
   expect(typeEntry.textContent).toContain("+1");
-  expect(typeEntry.textContent).toContain("−1");
+  expect(typeEntry.textContent).toContain("-1");
   typeEntry.click();
   element(target, "#file-review-1 h2 button").click();
   flushSync();
@@ -1452,7 +1479,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   });
 });
 
-it("keeps a mode-only image patch visible alongside its previews", async () => {
+it("shows binary sizes for expanded and collapsed files and keeps image previews lazy", async () => {
   const file = {
     status      : "M",
     path        : "mode.png",
@@ -1462,41 +1489,71 @@ it("keeps a mode-only image patch visible alongside its previews", async () => {
     fingerprint : "changed-mode",
     reviewed    : false,
   };
-  const textImage = {
+  const photo = {
     ...file,
-    path       : "text.png",
-    patch      : "@@ -1 +1 @@\n-old\n+new\n",
-    fingerprint: "text-image",
+    path       : "photo.png",
+    patch      : "Binary files a/photo.png and b/photo.png differ\n",
+    fingerprint: "new-photo",
+  };
+  const report = {
+    ...file,
+    status     : "A",
+    path       : "report.pdf",
+    patch      : "@@ -0,0 +1 @@\n+%PDF-1.5\n",
+    fingerprint: "new-report",
+    reviewed   : true,
   };
   loadWorktreePatches = true;
   revisionCommands
     .mockResolvedValueOnce([project])
     .mockResolvedValueOnce(revisions)
-    .mockResolvedValueOnce([file, textImage]);
+    .mockResolvedValueOnce([file, photo, report]);
   const target = render();
   await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
   element(target, projectRow).click();
   await vi.waitFor(() => {
-    expect(target.querySelector(".size-change")?.textContent.trim()).toBe("0 B");
-    expect(target.querySelector("#file-review-0 [aria-label='Image comparison'] img")).toBeTruthy();
-    expect(target.querySelector("#file-review-1 [aria-label='Image comparison'] img")).toBeTruthy();
+    expect(element(target, "#file-review-0 .size-change").textContent).toBe("0 B");
+    const preview = element(target, "#file-review-1 [aria-label='Image comparison']");
+    expect(preview.querySelectorAll("img")).toHaveLength(2);
+    expect(preview.textContent).toContain("48 B");
+    expect(preview.textContent).toContain("120 B");
+    for (const selector of ["#file-review-1", "#changed-files button[title='photo.png']"]) {
+      const delta = element(target, `${ selector } .size-change`);
+      expect(delta.textContent).toBe("+72 B");
+      expect(delta.classList.contains("text-removed-ink")).toBe(true);
+    }
+    expect(element(target, "#changed-files button[title='report.pdf'] .size-change").textContent).toBe("+1.4 KB");
   });
-  expect(displayedPatch(target)).toContain("old mode 100644\nnew mode 100755");
+  const modeChange = element(target, "#file-review-0 [aria-label='File mode change']");
+  expect(modeChange.textContent).toBe("old mode 100644\nnew mode 100755");
+  expect(target.querySelector("#file-review-2 [aria-label='File comparison']")).toBeNull();
 
   const imageFile = element(target, "#file-review-0");
   const imageToggle = element(imageFile, "h2 button");
   const calls = vi.mocked(invoke).mock.calls;
-  const detailReads = (): number => calls.filter(([command]) => command === "read_file_details").length;
-  expect(detailReads()).toBe(2);
+  const modePreviewReads = (): number => calls.filter(([command, arguments_]) => {
+    if (command !== "read_file_details" || !arguments_ || !("source" in arguments_)) return false;
+    const { source } = arguments_;
+    return !("includePreview" in arguments_) && source !== null && typeof source === "object"
+      && "path" in source && source.path === "mode.png";
+  }).length;
+  expect(modePreviewReads()).toBe(1);
   imageToggle.click();
   await vi.waitFor(() => expect(imageFile.querySelector("[aria-label='Image comparison']")).toBeNull());
   expect(imageFile.querySelector(".size-change")?.textContent.trim()).toBe("0 B");
-  expect(detailReads()).toBe(2);
+  expect(modePreviewReads()).toBe(1);
 
   imageToggle.click();
   await vi.waitFor(() => {
     expect(imageFile.querySelector("[aria-label='Image comparison'] img")).toBeTruthy();
-    expect(detailReads()).toBe(3);
+    expect(modePreviewReads()).toBe(2);
+  });
+
+  element(target, "#file-review-2 h2 button").click();
+  await vi.waitFor(() => {
+    const comparison = element(target, "#file-review-2 [aria-label='File comparison']");
+    expect(comparison.textContent).toContain("File absent");
+    expect(comparison.textContent).toContain("1.4 KB");
   });
 });
 

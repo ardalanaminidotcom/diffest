@@ -212,9 +212,10 @@ async fn read_file_details(
     app: State<'_, Application>,
     checkout: PathBuf,
     source: FileDetailsSource,
+    include_preview: Option<bool>,
 ) -> Result<FileDetails, String> {
     let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.file_details(&checkout, source)
+    app.file_details_with_preview(&checkout, source, include_preview.unwrap_or(true))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
