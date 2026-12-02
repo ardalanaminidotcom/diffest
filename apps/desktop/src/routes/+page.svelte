@@ -645,7 +645,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         {/each}
       </div>
       <footer class="workspace-sidebar-footer relative z-2">
-        <h1 class="m-0 text-[1rem]"><WorkspaceBrand /></h1>
+        <h1 class="m-0 text-[1rem]"><WorkspaceBrand showVersion /></h1>
         <Button variant="quiet" class={[
           "relative",
           settingsAnnouncement && "after:absolute after:top-[0.12rem] after:right-[0.12rem] after:size-[0.35rem] after:rounded-full after:bg-removed-ink after:content-['']",

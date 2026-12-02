@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ssr } from "../src/routes/+layout.js";
 import Page from "../src/routes/+page.svelte";
+import tauriConfig from "../src-tauri/tauri.conf.json" with { type: "json" };
 
 it("renders on the client for Tauri's static frontend", () => {
   expect(ssr).toBe(false);
@@ -647,7 +648,7 @@ it("opens the added checkout, switches worktrees, and shows unified patches with
 
   const target = render();
   const addCheckout = "#projects button[aria-label='Add checkout']";
-  expect(target.querySelector("#projects footer h1")?.textContent).toBe("Diffest");
+  expect(element(target, "#projects footer h1").textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
   await vi.waitFor(() => {
     expect(target.querySelector<HTMLButtonElement>(addCheckout)?.disabled).toBe(false);
   });
