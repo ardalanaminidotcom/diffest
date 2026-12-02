@@ -146,10 +146,12 @@ async fn start_commit_review(
     selection: ReviewSelection,
     comparison: Comparison,
     layout: Option<DiffLayout>,
-    file_index: usize,
+    file_index: Option<usize>,
+    file_indices: Option<Vec<usize>>,
 ) -> Result<CommitReviewProgress, String> {
     let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.start_comparison_review(&checkout, &selection, &comparison, layout, file_index)
+    let indices = review_items(file_index, file_indices)?;
+    app.start_comparison_review_with_files(&checkout, &selection, &comparison, layout, &indices)
 }
 
 #[tauri::command]
@@ -174,11 +176,12 @@ async fn set_commit_file_reviewed(
     app: State<'_, Application>,
     checkout: PathBuf,
     id: i64,
-    file_index: usize,
+    file_index: Option<usize>,
+    file_indices: Option<Vec<usize>>,
     reviewed: bool,
 ) -> Result<Option<CommitReviewProgress>, String> {
     let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.mark_comparison_file(&checkout, id, file_index, reviewed)
+    app.mark_comparison_files(&checkout, id, &review_items(file_index, file_indices)?, reviewed)
 }
 
 #[tauri::command]
@@ -219,11 +222,21 @@ async fn open_worktree_review(
 async fn set_worktree_patch_reviewed(
     app: State<'_, Application>,
     checkout: PathBuf,
-    fingerprint: String,
+    fingerprint: Option<String>,
+    fingerprints: Option<Vec<String>>,
     reviewed: bool,
 ) -> Result<Vec<WorktreePatch>, String> {
     let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.set_worktree_patch_reviewed(&checkout, &fingerprint, reviewed)
+    let fingerprints = review_items(fingerprint, fingerprints)?;
+    app.set_worktree_patches_reviewed(&checkout, fingerprints.iter().map(String::as_str), reviewed)
+}
+
+fn review_items<T>(single: Option<T>, multiple: Option<Vec<T>>) -> Result<Vec<T>, String> {
+    match (single, multiple) {
+        (Some(item), None) => Ok(vec![item]),
+        (None, Some(items)) if !items.is_empty() => Ok(items),
+        _ => Err("Choose at least one file to update.".into()),
+    }
 }
 
 #[tauri::command]
@@ -346,6 +359,7 @@ pub fn run() {
             category_settings::read_category_settings,
             category_settings::save_category_settings,
             category_settings::save_default_diff_layout,
+            category_settings::save_file_sidebar_layout,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -1367,6 +1367,23 @@ fn pinned_commit_progress_expires_with_project_limits_and_clears_on_completion()
             .is_none()
     );
     assert!(open().progress.is_none());
+
+    let fresh = open();
+    let batch = app
+        .start_comparison_review_with_files(
+            &checkout,
+            &fresh.selection,
+            &fresh.comparison,
+            None,
+            &[0, 1],
+        )
+        .unwrap();
+    assert_eq!(batch.reviewed_files, [0, 1]);
+    let id = batch.summary.id;
+    assert!(app.mark_comparison_files(&checkout, id, &[0, 9], false).is_err());
+    assert_eq!(open().progress.unwrap().reviewed_files, [0, 1]);
+    assert!(app.mark_comparison_files(&checkout, id, &[0, 1], false).unwrap().is_none());
+    assert!(open().progress.is_none());
 }
 
 #[test]
