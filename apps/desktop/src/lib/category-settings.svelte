@@ -35,13 +35,13 @@ const validDays = $derived(typeof retentionDays === "number" && Number.isInteger
   && retentionDays >= 1 && retentionDays <= maxRetentionDays);
 let pendingRead = 0;
 let saving = $state(false);
-let backButton: HTMLButtonElement | undefined = $state();
+let generalButton: HTMLButtonElement | undefined = $state();
 let scopePicker: HTMLButtonElement | undefined = $state();
 const currentSettings = $derived(loadedCheckout === checkout ? settings : null);
 const tier = $derived(checkout === null ? currentSettings?.global : currentSettings?.project);
 const showGeneral = $derived(section === "general");
 
-onMount(() => backButton?.focus({ preventScroll: true }));
+onMount(() => generalButton?.focus({ preventScroll: true }));
 
 async function load(mainCheckout: string | null): Promise<void> {
   const request = ++pendingRead;
@@ -161,15 +161,9 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
 
 <main class="fixed inset-0 z-5 grid grid-cols-[min(var(--projects-width),40vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas"
   style:--projects-width={`${ sidebarWidth }px`} aria-label="Settings">
-  <aside class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface" aria-label="Settings sidebar">
-    <header class="workspace-sidebar-header">
-      <Button variant="row" class={navButton} bind:element={backButton} aria-label="Back to review" disabled={saving} onclick={onback}>
-        <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M13.5 8h-11m4-4-4 4 4 4" /></svg>
-        Back to review
-      </Button>
-    </header>
+  <aside class="grid min-w-0 grid-rows-[minmax(0,1fr)_auto] border-e border-divider bg-surface" aria-label="Settings sidebar">
     <nav class="grid content-start gap-[0.2rem] overflow-auto px-[0.65rem] py-[0.35rem] compact:px-1" aria-label="Settings sections">
-      <Button variant="row" class={navButton} aria-current={showGeneral ? "page" : undefined}
+      <Button variant="row" class={navButton} bind:element={generalButton} aria-current={showGeneral ? "page" : undefined}
         disabled={saving} onclick={() => section = "general"}>
         <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M2.5 4h11m-11 4h11m-11 4h11M6 2.6v2.8m4 1.2v2.8M6 10.6v2.8" /></svg>
         General
@@ -182,6 +176,10 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
     </nav>
     <footer class="workspace-sidebar-footer">
       <WorkspaceBrand />
+      <Button variant="quiet" aria-label="Back to Review" title="Back to Review"
+        disabled={saving} onclick={onback}>
+        <svg class="ui-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M13.5 8h-11m4-4-4 4 4 4" /></svg>
+      </Button>
     </footer>
   </aside>
 

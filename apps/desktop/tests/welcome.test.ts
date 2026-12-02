@@ -1707,7 +1707,11 @@ it("scopes the dedicated settings screen and returns to the same review position
   gear.click();
   const screen = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
   expect(screen.querySelector("h1")?.textContent).toBe("General");
-  expect(element(screen, "[aria-label='Settings sidebar'] footer").textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
+  const footer = element(screen, "[aria-label='Settings sidebar'] footer");
+  expect(footer.textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
+  const back = element(footer, "button[aria-label='Back to Review']");
+  expect(back.getAttribute("title")).toBe("Back to Review");
+  expect(document.activeElement).toBe(element(screen, "button[aria-current=page]"));
   expect(element(target, "main:has(#projects)").inert).toBe(true);
 
   expect(element(screen, "#settings-scope").textContent.trim()).toBe("Global");
@@ -1739,7 +1743,7 @@ it("scopes the dedicated settings screen and returns to the same review position
   element(screen, "form button[type=button]").click();
   await vi.waitFor(() => expect(limit.value).toBe("7"));
 
-  element(screen, "button[aria-label='Back to review']").click();
+  back.click();
   await vi.waitFor(() => expect(target.contains(screen)).toBe(false));
   expect(element(target, "[aria-label='File diffs']")).toBe(stream);
   expect(stream.scrollTop).toBe(scrollPosition);
@@ -1877,7 +1881,7 @@ it("applies global layout changes to an inherited review and reopens an explicit
   element(screen, splitDefault).click();
   await vi.waitFor(() => expect(split()?.textContent).toContain("new"));
   expect(element(screen, splitDefault).getAttribute("aria-pressed")).toBe("true");
-  element(screen, "button[aria-label='Back to review']").click();
+  element(screen, "button[aria-label='Back to Review']").click();
   flushSync();
 
   const unifiedButton = "[aria-label='Diff layout'] button:first-child";
