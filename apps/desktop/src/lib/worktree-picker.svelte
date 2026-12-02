@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { Project } from "./revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
-import panelsTopLeft from "@iconify-icons/lucide/panels-top-left";
+import folderGit from "@iconify-icons/lucide/folder-git-2";
 import Picker from "./ui/picker.svelte";
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
@@ -16,7 +16,7 @@ interface Properties {
 
 const { project, checkout, checkoutLabel, busy, onselect }: Properties = $props();
 const displayValue = $derived(checkout === project.mainCheckout
-  ? "Main checkout"
+  ? "main"
   : checkout.split(/[\\/]/u).at(-1) || checkout);
 const groups = $derived([
   {
@@ -25,7 +25,7 @@ const groups = $derived([
       value : worktree.path,
       label : worktree.branch ?? "Detached HEAD",
       detail: checkoutLabel(worktree.path),
-      hint  : worktree.path === project.mainCheckout ? "Main checkout" : "",
+      hint  : worktree.path === project.mainCheckout ? "Main work tree" : "",
       title : worktree.path,
     })),
   },
@@ -35,6 +35,6 @@ const groups = $derived([
 <Picker id="worktree-picker" label="Worktree" value={checkout} {groups} disabled={busy} title={checkout}
   {displayValue} class="max-w-[min(20rem,28vw)]" minMenuWidth={286} {onselect}>
   {#snippet icon()}
-    <Icon icon={panelsTopLeft} class="ui-icon" aria-hidden="true" />
+    <Icon icon={folderGit} class="ui-icon" aria-hidden="true" />
   {/snippet}
 </Picker>

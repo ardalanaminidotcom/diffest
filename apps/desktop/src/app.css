@@ -31,7 +31,6 @@
 }
 
 @custom-variant compact (@media (max-width: 520px));
-@custom-variant wrap-toolbar (@media (max-width: 680px));
 
 @layer base {
   :root {
@@ -184,12 +183,22 @@
   }
 
   .ui-segmented {
-    @apply box-border inline-flex shrink-0 gap-0.5 rounded-[6px] border border-divider bg-field p-0.5;
+    @apply box-border inline-grid shrink-0 grid-cols-2 rounded-[6px] border border-divider bg-field;
     min-height: var(--ui-control-height);
   }
 
   .ui-button-segment {
-    @apply min-h-[1.65rem] border-transparent bg-transparent px-2 py-0.5 text-[0.88rem];
+    @apply min-h-0 rounded-none border-0 bg-transparent px-2 py-0.5 text-[0.88rem] outline-offset-[-3px];
+  }
+
+  .ui-button-segment:first-child {
+    border-start-start-radius: var(--ui-control-radius);
+    border-end-start-radius: var(--ui-control-radius);
+  }
+
+  .ui-button-segment:last-child {
+    border-start-end-radius: var(--ui-control-radius);
+    border-end-end-radius: var(--ui-control-radius);
   }
 
   .ui-icon {
@@ -254,6 +263,15 @@
 
   .ui-picker-trigger {
     @apply flex w-full items-center gap-1.5 text-start;
+  }
+
+  .app-bar :is(.ui-button-quiet, .ui-picker-trigger) {
+    @apply border-transparent bg-transparent text-foreground;
+  }
+
+  .app-bar :is(.ui-button-quiet, .ui-picker-trigger):where(:not(:disabled, [aria-disabled="true"])):hover,
+  .app-bar .ui-picker-trigger[aria-expanded="true"] {
+    @apply bg-group;
   }
 
   .ui-picker-value {

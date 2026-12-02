@@ -404,13 +404,13 @@ it("lists projects by main checkout and switches their worktrees from the header
   expect(element(target, "#worktree-picker").getAttribute("aria-expanded")).toBe("false");
 
   projectButton(otherCheckout).click();
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("Main checkout"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker-value").textContent).toBe("main"));
   const picker = await openWorktreePicker(target);
   const choices = element(target, "#worktree-picker-options");
   expect([...choices.querySelectorAll("button")].map(button => button.title)).toEqual([otherCheckout]);
   expect(choices.querySelector("[aria-selected=true]")?.textContent).toContain("stable");
 
-  expect(choices.textContent).toContain("Main checkout");
+  expect(choices.textContent).toContain("Main work tree");
   picker.dispatchEvent(new KeyboardEvent("keydown", {
     key    : "ArrowDown",
     bubbles: true,
@@ -428,7 +428,7 @@ it("lists projects by main checkout and switches their worktrees from the header
   await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("demo-worktree"));
 
   projectButton(otherCheckout).click();
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("Main checkout"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker-value").textContent).toBe("main"));
   revisionCommands.mockRejectedValueOnce("Remembered checkout is missing")
     .mockRejectedValueOnce("Main checkout is missing");
   first.click();
@@ -737,22 +737,22 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
     });
 
   const target = render();
-  const addCheckout = "#projects button[aria-label='Add checkout']";
+  const addProjectButton = "#projects button[aria-label='Add Project']";
   expect(element(target, "#projects footer h1").textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
   await vi.waitFor(() => {
-    expect(target.querySelector<HTMLButtonElement>(addCheckout)?.disabled).toBe(false);
+    expect(target.querySelector<HTMLButtonElement>(addProjectButton)?.disabled).toBe(false);
   });
 
-  element(target, addCheckout).click();
+  element(target, addProjectButton).click();
   flushSync();
   await vi.waitFor(() => {
     expect(commands).toHaveBeenCalledTimes(2);
-    expect(target.querySelector<HTMLButtonElement>(addCheckout)?.disabled).toBe(false);
+    expect(target.querySelector<HTMLButtonElement>(addProjectButton)?.disabled).toBe(false);
   });
   expect(invoke).toHaveBeenLastCalledWith("register_project");
   expect(target.querySelector(projectRow)).toBeNull();
   expect(target.querySelector("[role='alert']")).toBeNull();
-  element(target, addCheckout).click();
+  element(target, addProjectButton).click();
   await vi.waitFor(() => {
     expect(element(target, "#worktree-picker").textContent).toContain("demo-worktree");
   });
@@ -763,7 +763,7 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
   });
 
   await chooseWorktree(target, main.path);
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("Main checkout"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker-value").textContent).toBe("main"));
   expect(commands).toHaveBeenCalledWith("open_worktree", { checkout: main.path });
 
   await chooseBase(target, "refs/heads/main");
@@ -848,7 +848,7 @@ it("reopens a registered project and reports a comparison error", async () => {
     expect(target.querySelector("#base")).toBeTruthy();
   });
   expect(target.textContent).toContain("Checkout is missing");
-  element(target, "#projects button[aria-label='Add checkout']").click();
+  element(target, "#projects button[aria-label='Add Project']").click();
   await vi.waitFor(() => {
     expect(element(target, "#branch-picker").textContent).toContain("Detached HEAD");
   });

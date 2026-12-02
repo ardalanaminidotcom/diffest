@@ -841,31 +841,34 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 ]} style:--projects-width={`${ projectsWidth }px`} inert={settingsOpen}>
   <header class="app-bar relative z-4 col-start-2 row-start-1 box-border grid min-h-(--ui-toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
     content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
-    <div class="flex min-w-0 items-center gap-[0.45rem] wrap-toolbar:flex-wrap">
-      <Button variant="icon" aria-controls="projects"
+    <div class="flex min-w-0 flex-wrap items-center gap-[0.45rem]">
+      <Button variant="quiet" aria-controls="projects"
         aria-expanded={!projectsCollapsed} aria-label={projectsAction} title={projectsAction} onclick={toggleProjects}>
         <Icon icon={panelLeft} class="ui-icon" aria-hidden="true" />
       </Button>
       {#if activeProject}
         {@const project = activeProject}
         <span class="max-w-[min(14rem,17vw)] truncate font-[650] text-foreground" title={project.name}>{project.name}</span>
-        <WorktreePicker {project} checkout={activeCheckout} {checkoutLabel} {busy}
-          onselect={path => { void run(() => openWorktree(path, project.id)); }} />
-        {#if revisions}
-          <Picker id="branch-picker" label="Branch" value={revisions.currentBranch ?? ""} groups={checkoutBranches}
-            placeholder={branchLabel} disabled={busy || checkoutBranches.length === 0} minMenuWidth={224}
-            title={revisions.currentBranch ? branchLabel : `Detached HEAD · ${ revisions.headCommit ?? branchLabel }`}
-            class={revisions.currentBranch ? "max-w-[min(16rem,24vw)]" : "max-w-[min(16rem,24vw)] [&_.ui-picker-value]:font-mono"}
-            onselect={switchBranch}>
-            {#snippet icon()}
-              <Icon icon={revisions?.currentBranch ? gitBranch : gitCommitHorizontal} class="ui-icon" aria-hidden="true" />
-            {/snippet}
-          </Picker>
-        {/if}
+        <div class="flex min-w-0 max-w-full items-center gap-1 [&>.ui-picker]:min-w-[4.25rem]">
+          <WorktreePicker {project} checkout={activeCheckout} {checkoutLabel} {busy}
+            onselect={path => { void run(() => openWorktree(path, project.id)); }} />
+          {#if revisions}
+            <span class="shrink-0 text-muted" aria-hidden="true">/</span>
+            <Picker id="branch-picker" label="Branch" value={revisions.currentBranch ?? ""} groups={checkoutBranches}
+              placeholder={branchLabel} disabled={busy || checkoutBranches.length === 0} minMenuWidth={224}
+              title={revisions.currentBranch ? branchLabel : `Detached HEAD · ${ revisions.headCommit ?? branchLabel }`}
+              class={revisions.currentBranch ? "max-w-[min(16rem,24vw)]" : "max-w-[min(16rem,24vw)] [&_.ui-picker-value]:font-mono"}
+              onselect={switchBranch}>
+              {#snippet icon()}
+                <Icon icon={revisions?.currentBranch ? gitBranch : gitCommitHorizontal} class="ui-icon" aria-hidden="true" />
+              {/snippet}
+            </Picker>
+          {/if}
+        </div>
       {:else}
         <span class="truncate text-muted">Local Git review</span>
       {/if}
-      <div class="ms-auto flex min-w-0 shrink items-center gap-[0.45rem] wrap-toolbar:flex-wrap">
+      <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-[0.45rem]">
         <span class="sr-only" role="status">{canRefreshReview && comparisonUpdate !== "branch_deleted"
           ? "Review update available" : ""}</span>
         {#if comparisonUpdate === "branch_deleted"}
@@ -886,7 +889,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     {#if revisions}
       <div class="flex items-center gap-[0.45rem]">
         <GitActions {busy} {syncing} canPull={!!revisions.currentBranch && revisions.hasHead} onaction={synchronize} />
-        <Button variant="icon" bind:element={filesToggleButton} aria-controls="changed-files"
+        <Button variant="quiet" bind:element={filesToggleButton} aria-controls="changed-files"
           aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
           onclick={(event) => {
             event.currentTarget.focus();
@@ -919,7 +922,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       aria-label="Projects" inert={projectsCollapsed}>
       <header class="workspace-sidebar-header font-bold">
         <span>Projects</span>
-        <Button variant="quiet" aria-label="Add checkout" title="Add checkout"
+        <Button variant="quiet" aria-label="Add Project" title="Add Project"
           onclick={addProject} disabled={busy}>
           <Icon icon={plus} class="ui-icon" aria-hidden="true" />
         </Button>
