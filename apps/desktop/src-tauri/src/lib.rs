@@ -67,6 +67,24 @@ async fn fetch_revisions(handle: AppHandle, checkout: PathBuf) -> Result<Revisio
 }
 
 #[tauri::command]
+async fn switch_branch(handle: AppHandle, checkout: PathBuf, branch: String) -> Result<Revisions, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<Application>().switch_branch(&checkout, &branch)
+    })
+    .await
+    .map_err(|error| format!("Cannot switch branch: {error}"))?
+}
+
+#[tauri::command]
+async fn pull_revisions(handle: AppHandle, checkout: PathBuf, rebase: bool) -> Result<Revisions, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<Application>().pull_revisions(&checkout, rebase)
+    })
+    .await
+    .map_err(|error| format!("Cannot run pull: {error}"))?
+}
+
+#[tauri::command]
 async fn open_commit_history(
     handle: AppHandle,
     checkout: PathBuf,
@@ -268,6 +286,8 @@ pub fn run() {
             register_project,
             open_worktree,
             fetch_revisions,
+            switch_branch,
+            pull_revisions,
             open_commit_history,
             commit_history_page,
             compare_revisions,

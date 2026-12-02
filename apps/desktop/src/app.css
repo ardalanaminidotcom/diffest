@@ -212,6 +212,22 @@
     @apply cursor-default opacity-[0.58];
   }
 
+  .ui-split-button-main {
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
+  }
+
+  .ui-split-button .ui-button-icon {
+    margin-inline-start: -1px;
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+  }
+
+  .ui-split-button button:focus-visible {
+    position: relative;
+    z-index: 1;
+  }
+
   .ui-checkbox:disabled + .ui-checkbox-check,
   .ui-checkbox[aria-disabled="true"] + .ui-checkbox-check {
     @apply opacity-[0.58];
@@ -242,7 +258,12 @@
       text-start [color:inherit] [font:inherit] focus-visible:-outline-offset-2;
   }
 
-  .ui-picker-option:hover {
+  .ui-picker-option:disabled {
+    opacity: 0.58;
+    cursor: default;
+  }
+
+  .ui-picker-option:enabled:hover {
     @apply bg-hover;
   }
 
