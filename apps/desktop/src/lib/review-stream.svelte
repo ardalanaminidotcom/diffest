@@ -7,7 +7,6 @@ import {
   type CodeViewOptions,
   CodeView,
   DEFAULT_CODE_VIEW_FILE_METRICS,
-  DEFAULT_CODE_VIEW_LAYOUT,
 } from "@pierre/diffs";
 import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -56,6 +55,11 @@ let jumpedFile: string | null = null;
 let hasScrolled = false;
 let activeFileSyncQueued = false;
 const activeFileViewportFraction = 0.2;
+const streamLayout = {
+  gap          : 0,
+  paddingTop   : 0,
+  paddingBottom: 0,
+};
 
 function fileId(index: number): string {
   return worktree?.[index]?.fingerprint ?? String(index);
@@ -156,7 +160,7 @@ function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
 function mountControls(host: HTMLElement, initial: ReviewEntry): void {
   const { id } = initial;
   const slots = slotsFor(id);
-  host.classList.add("review-file", "block", "rounded-[7px]", "border", "border-divider");
+  host.classList.add("review-file", "block");
   mounted.set(id, {
     slots,
     controls: mount(ReviewFile, {
@@ -164,6 +168,11 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
       props : {
         get entry() {
           return entries.get(id) ?? initial;
+        },
+        get position() {
+          const { index } = entries.get(id) ?? initial;
+          if (index === order[0]) return "first";
+          return index === order.at(-1) ? "last" : "middle";
         },
         host,
         slots,
@@ -201,9 +210,8 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
 
   const height = view.getHeight();
 
-  // CodeView uses its default padding and no footer here. Use logical scroll coordinates
-  // so the end of a physical scroll page isn't mistaken for the end of a long review.
-  const contentHeight = view.getItemTopOffset() + view.getScrollHeight() + DEFAULT_CODE_VIEW_LAYOUT.paddingBottom;
+  // Use logical scroll coordinates so a physical scroll page isn't mistaken for the end of the review.
+  const contentHeight = view.getItemTopOffset() + view.getScrollHeight() + streamLayout.paddingBottom;
   const maximum = Math.max(0, contentHeight - height);
   const jumpTop = jumpedFile === null ? null : view.getTopForItem(jumpedFile);
 
@@ -232,8 +240,6 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
 }
 
 onMount(() => {
-  const header = root.ownerDocument.createElement("p");
-  header.className = "m-0 px-2 pb-2 text-[0.8rem] text-muted";
   const binaryStyles = new globalThis.CSSStyleSheet();
 
   // Pierre gives an empty file one row. Keep it measurable for virtualization.
@@ -243,11 +249,12 @@ onMount(() => {
     [data-line], [data-column-number] { height: 1px; visibility: hidden; }
   `);
   const options: CodeViewOptions<undefined, undefined> = {
-    // Include both 1px borders when CodeView estimates the file height.
-    itemMetrics         : { diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 2 },
+    // Include the 5px of padding and divider space on either side of the file.
+    itemMetrics         : { diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 10 },
+    layout              : streamLayout,
     overflow            : "wrap",
     stickyHeaders       : true,
-    renderCodeViewHeader: () => header,
+    hunkSeparators      : "line-info",
     renderHeaderPrefix  : (file, { item }) => headerSlot(item.id, "prefix"),
     renderHeaderFilenameSuffix(file, { item }) {
       const path = entries.get(item.id)?.file.path ?? "";
@@ -316,14 +323,6 @@ onMount(() => {
         ...options,
         diffStyle: layout,
       });
-    });
-    $effect(() => {
-      if (comparison) {
-        const caption = comparison.mode === "divergence" ? "Changes since divergence" : "Changes between revisions";
-        header.textContent = `${ caption } · ${ comparison.start.slice(0, 7) } ← ${ comparison.end.slice(0, 7) }`;
-      } else {
-        header.textContent = "Uncommitted changes · staged and unstaged";
-      }
     });
     $effect(() => {
       const next = entries;

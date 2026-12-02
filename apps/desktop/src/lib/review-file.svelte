@@ -32,6 +32,7 @@ import Button from "./ui/button.svelte";
 
 interface Properties {
   entry: ReviewEntry;
+  position: "first" | "middle" | "last";
   host: HTMLElement;
   slots: ReviewSlots;
   checkout: string;
@@ -46,7 +47,7 @@ interface Properties {
 }
 
 const {
-  entry, host, slots, checkout, comparison, binary, sizeChange, modes, busy, ontoggle, onreview, onstage,
+  entry, position, host, slots, checkout, comparison, binary, sizeChange, modes, busy, ontoggle, onreview, onstage,
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
 const name = $derived(fileName(file.path));
@@ -58,6 +59,7 @@ $effect(() => {
   host.id = `file-review-${ index }`;
   host.setAttribute("role", "group");
   host.setAttribute("aria-label", file.path);
+  host.dataset.reviewPosition = position;
 });
 
 $effect(() => {
