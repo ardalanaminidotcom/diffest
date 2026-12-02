@@ -357,6 +357,7 @@ it("saves new global category and subcategory labels and resets to the built-in 
   button(target, "Delete category…").click();
   flushSync();
   expect(target.textContent).toContain("This also deletes 1 pattern.");
+  expect(target.querySelectorAll("[aria-labelledby='delete-group-title']")).toHaveLength(1);
   button(target, "Delete category").click();
   button(target, "General").click();
   flushSync();

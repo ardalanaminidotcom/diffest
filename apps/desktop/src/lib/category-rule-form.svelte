@@ -460,7 +460,9 @@ function submit(event: SubmitEvent): void {
     {/if}
   </div>
   {#if naming?.kind === "rename" && group.subcategory !== null && same(naming.group, group)}{@render nameEditor()}{/if}
-  {#if same(deleting, group)}{@render deleteConfirmation(group, positions.length, 0)}{/if}
+  {#if group.subcategory !== null && same(deleting, group)}
+    {@render deleteConfirmation(group, positions.length, 0)}
+  {/if}
   {@render patterns(positions, false)}
 {/snippet}
 
