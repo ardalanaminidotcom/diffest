@@ -1,5 +1,10 @@
 <script module lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+interface ChoiceSearch {
+  label: string;
+  emptyMessage: string;
+}
+
 export interface Choice {
   value: string;
   label: string;
@@ -7,10 +12,12 @@ export interface Choice {
   hint?: string;
   title?: string;
   disabled?: boolean;
+  searchText?: string;
 }
 
 export interface ChoiceGroup {
   label?: string;
+  search?: ChoiceSearch;
   choices: Choice[];
 }
 /* eslint-enable @stylistic/key-spacing */
@@ -38,6 +45,7 @@ interface Properties {
   actionMenu?: boolean;
   displayValue?: string;
   icon?: Snippet;
+  optionIcon?: Snippet<[Choice]>;
   trigger?: HTMLButtonElement;
   onselect(value: string): void;
 }
@@ -46,17 +54,28 @@ interface Properties {
 let {
   id, label, value, groups, placeholder = "", disabled = false, title, class: classes,
   minMenuWidth = 0, iconOnly = false, actionMenu = false, displayValue,
-  icon, trigger = $bindable(), onselect,
+  icon, optionIcon, trigger = $bindable(), onselect,
 }: Properties = $props();
 const selected = $derived(groups.flatMap(group => group.choices).find(choice => choice.value === value));
+const searchGroup = $derived(groups.find(group => group.search));
+const popupRole = $derived.by(() => {
+  if (actionMenu) return "menu";
+  return searchGroup ? "dialog" : "listbox";
+});
+const descriptionIds = $derived(searchGroup && selected?.detail ? `${ id }-value ${ id }-detail` : `${ id }-value`);
 let root: HTMLDivElement;
 let menu: HTMLDivElement;
+let searchInput: HTMLInputElement | undefined = $state();
 let open = $state(false);
 let left = $state(0);
 let top = $state(0);
 let width = $state(0);
 let maxHeight = $state(0);
-let search = "";
+let query = $state("");
+const normalizedQuery = $derived(query.trim().toLocaleLowerCase());
+const matches = $derived(searchGroup?.choices.filter(choice => [choice.label, choice.searchText]
+  .some(text => text?.toLocaleLowerCase().includes(normalizedQuery))) ?? []);
+let typeaheadBuffer = "";
 let lastKey = 0;
 
 function position(): void {
@@ -70,7 +89,8 @@ function position(): void {
   const above = rect.top - gap - margin;
   const availableWidth = globalThis.innerWidth - margin - margin;
   width = Math.min(Math.max(rect.width, minMenuWidth), availableWidth);
-  left = Math.max(margin, Math.min(rect.left, globalThis.innerWidth - width - margin));
+  const anchor = searchGroup ? rect.right - width : rect.left;
+  left = Math.max(margin, Math.min(anchor, globalThis.innerWidth - width - margin));
   const available = Math.max(below, above);
   const limit = Math.min(maxMenuHeight, Math.max(0, available));
   maxHeight = limit;
@@ -81,7 +101,8 @@ function position(): void {
 
 function close(returnFocus = false): void {
   open = false;
-  search = "";
+  query = "";
+  typeaheadBuffer = "";
   if (returnFocus) trigger?.focus({ preventScroll: true });
 }
 
@@ -90,7 +111,7 @@ function dismissOutside(event: PointerEvent): void {
 }
 
 function options(): HTMLButtonElement[] {
-  return [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  return [...menu.querySelectorAll<HTMLButtonElement>("button.ui-picker-option:not(:disabled)")];
 }
 
 async function show(): Promise<void> {
@@ -101,6 +122,11 @@ async function show(): Promise<void> {
   if (!open) return;
 
   position();
+  if (searchInput) {
+    searchInput.focus();
+    return;
+  }
+
   const items = options();
   const current = items.find(item => item.value === value) ?? items[0];
   current?.focus({ preventScroll: true });
@@ -115,7 +141,7 @@ function choose(next: string): void {
 }
 
 async function navigate(event: KeyboardEvent): Promise<void> {
-  if (disabled) return;
+  if (disabled || event.isComposing) return;
 
   const { key } = event;
   const typeahead = key.length === 1 && key !== " " && !event.ctrlKey && !event.metaKey && !event.altKey;
@@ -126,6 +152,10 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     event.preventDefault();
     await show();
     if (!open || arrow) return;
+    if (searchInput && typeahead) {
+      query = key;
+      return;
+    }
   }
   if (event.key === "Escape") {
     event.preventDefault();
@@ -136,9 +166,23 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     close(true);
     return;
   }
+  const firstMatch = menu.querySelector<HTMLButtonElement>("[data-search-results] [role=option]");
+  if (event.target === searchInput) {
+    if (key !== "ArrowDown" && key !== "ArrowUp") return;
+
+    event.preventDefault();
+    (key === "ArrowDown" ? firstMatch ?? options()[0] : options()[0])?.focus();
+    return;
+  }
 
   const items = options();
   const current = items.findIndex(item => item.matches(":focus"));
+  const intoSearch = key === "ArrowDown" ? current === 0 : key === "ArrowUp" && event.target === firstMatch;
+  if (searchInput && intoSearch) {
+    event.preventDefault();
+    searchInput.focus();
+    return;
+  }
   let next = {
     ArrowDown: (current + 1) % items.length,
     ArrowUp  : (current + items.length - 1) % items.length,
@@ -149,12 +193,12 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     const typeaheadDelay = 500;
     const now = Date.now();
     const character = key.toLocaleLowerCase();
-    search = now - lastKey > typeaheadDelay ? character : search + character;
+    typeaheadBuffer = now - lastKey > typeaheadDelay ? character : typeaheadBuffer + character;
     lastKey = now;
-    const query = [...search].every(item => item === character) ? character : search;
-    const start = query.length === 1 ? current + 1 : Math.max(current, 0);
+    const prefix = [...typeaheadBuffer].every(item => item === character) ? character : typeaheadBuffer;
+    const start = prefix.length === 1 ? current + 1 : Math.max(current, 0);
     const ordered = [...items.slice(start), ...items.slice(0, start)];
-    const match = ordered.find(item => item.dataset.label?.startsWith(query));
+    const match = ordered.find(item => item.dataset.label?.startsWith(prefix));
     next = match ? items.indexOf(match) : -1;
   }
   if (typeof next !== "number" || items.length === 0) return;
@@ -169,6 +213,30 @@ $effect(() => {
 });
 </script>
 
+{#snippet choiceButtons(choices: Choice[], standalone = false)}
+  {#each choices as choice (choice.value)}
+    {@const attributes = standalone ? { "aria-pressed": choice.value === value } : { role: "option", "aria-selected": choice.value === value }}
+    <button class="ui-picker-option" type="button" tabindex="-1" value={choice.value} disabled={choice.disabled}
+      {...actionMenu ? { role: "menuitem" } : attributes}
+      data-label={choice.label.toLocaleLowerCase()} title={choice.title ?? choice.label}
+      onkeydown={navigate} onclick={() => choose(choice.value)}>
+      {@render optionIcon?.(choice)}
+      <span class="ui-picker-option-text">
+        <span class="ui-picker-option-label">
+          <span class={searchGroup ? "wrap-anywhere" : "truncate"}>{choice.label}</span>
+          {#if choice.hint}<span class="ui-picker-hint">{choice.hint}</span>{/if}
+        </span>
+        {#if choice.detail}
+          <small class={searchGroup ? "block font-mono text-[0.82rem] wrap-anywhere text-muted" : "ui-picker-detail"}>{choice.detail}</small>
+        {/if}
+      </span>
+      {#if !actionMenu && choice.value === value}
+        <Icon icon={check} class="ui-icon ui-picker-check" aria-hidden="true" />
+      {/if}
+    </button>
+  {/each}
+{/snippet}
+
 <svelte:window onpointerdown={dismissOutside} onresize={position} />
 <svelte:document onscrollcapture={(event) => {
   if (event.target !== menu) position();
@@ -180,35 +248,38 @@ $effect(() => {
     if (event.relatedTarget instanceof globalThis.Node && !root.contains(event.relatedTarget)) close();
   }}>
   <Button {id} variant={iconOnly ? "icon" : "default"} class={iconOnly ? "" : "ui-picker-trigger"} aria-label={label}
-    aria-haspopup={actionMenu ? "menu" : "listbox"} aria-expanded={open} aria-controls={`${ id }-options`}
-    tabindex={disabled ? -1 : 0} aria-describedby={iconOnly ? undefined : `${ id }-value`} aria-disabled={disabled} {title} bind:element={trigger}
+    aria-haspopup={popupRole} aria-expanded={open} aria-controls={`${ id }-options`}
+    tabindex={disabled ? -1 : 0} aria-describedby={iconOnly ? undefined : descriptionIds} aria-disabled={disabled}
+    title={title ?? (searchGroup ? selected?.title : undefined)} bind:element={trigger}
     onkeydown={navigate} onclick={() => { if (open) close(true); else void show(); }}>
     {@render icon?.()}
     {#if !iconOnly}<span id={`${ id }-value`} class="ui-picker-value">{displayValue ?? selected?.label ?? placeholder}</span>{/if}
     <Icon icon={chevronDown} class={["ui-icon ui-picker-chevron", open && "rotate-180"]} aria-hidden="true" />
   </Button>
-  <div id={`${ id }-options`} class="ui-picker-menu" role={actionMenu ? "menu" : "listbox"} aria-label={label} hidden={!open} bind:this={menu}
+  {#if searchGroup && selected?.detail}<span id={`${ id }-detail`} hidden>{selected.detail}</span>{/if}
+  <div id={`${ id }-options`} class={["ui-picker-menu", open && searchGroup && "flex flex-col"]}
+    role={popupRole} aria-label={label} hidden={!open} bind:this={menu}
     style:left={`${ left }px`} style:top={`${ top }px`} style:width={`${ width }px`} style:max-height={`${ maxHeight }px`}>
     {#each groups as group (group.label)}
-      <div role="group" aria-label={group.label ?? label}>
-        {#if group.label}<div class="ui-picker-group" aria-hidden="true">{group.label}</div>{/if}
-        {#each group.choices as choice (choice.value)}
-          <button class="ui-picker-option" type="button" role={actionMenu ? "menuitem" : "option"} tabindex="-1" value={choice.value} disabled={choice.disabled}
-            data-label={choice.label.toLocaleLowerCase()} title={choice.title ?? choice.label} aria-selected={actionMenu ? undefined : choice.value === value}
-            onkeydown={navigate} onclick={() => choose(choice.value)}>
-            <span class="ui-picker-option-text">
-              <span class="ui-picker-option-label">
-                <span class="truncate">{choice.label}</span>
-                {#if choice.hint}<span class="ui-picker-hint">{choice.hint}</span>{/if}
-              </span>
-              {#if choice.detail}<small class="ui-picker-detail">{choice.detail}</small>{/if}
-            </span>
-            {#if !actionMenu && choice.value === value}
-              <Icon icon={check} class="ui-icon ui-picker-check" aria-hidden="true" />
-            {/if}
-          </button>
-        {/each}
-      </div>
+      {#if group === searchGroup && group.search}
+        <div class="mt-1 flex min-h-0 flex-col border-bs border-divider">
+          <div class="ui-picker-group shrink-0" aria-hidden="true">{group.label}</div>
+          <input class="ui-input m-0.5 mb-1 shrink-0" type="search" tabindex="-1" placeholder={`${ group.search.label }…`}
+            aria-label={group.search.label} bind:this={searchInput} bind:value={query} onkeydown={navigate} />
+          {#if matches.length > 0}
+            <div class="min-h-7 overflow-auto overscroll-contain" role="listbox" aria-label={group.label} data-search-results>
+              {@render choiceButtons(matches)}
+            </div>
+          {:else}
+            <p class="m-0 px-1.5 py-1 text-muted" role="status">{group.search.emptyMessage}</p>
+          {/if}
+        </div>
+      {:else}
+        <div class="shrink-0" role="group" aria-label={group.label ?? label}>
+          {#if group.label}<div class="ui-picker-group" aria-hidden="true">{group.label}</div>{/if}
+          {@render choiceButtons(group.choices, Boolean(searchGroup))}
+        </div>
+      {/if}
     {/each}
   </div>
 </div>

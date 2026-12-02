@@ -203,7 +203,7 @@ function selectPickerOption(target: HTMLElement, selector: string, branch: strin
   const options = picker.getAttribute("aria-controls");
   if (picker.getAttribute("aria-expanded") !== "true") picker.click();
   flushSync();
-  const option = [...target.querySelectorAll<HTMLButtonElement>(`#${ options } [role=option]`)]
+  const option = [...target.querySelectorAll<HTMLButtonElement>(`#${ options } button[value]`)]
     .find(item => item.value === branch);
   if (!option) throw new Error(`Missing option ${ branch } in ${ selector }`);
 
@@ -262,6 +262,11 @@ const revisions = {
   remoteBranches: [],
   branches      : ["main", "topic"],
   hasHead       : true,
+};
+const mainRevisions = {
+  ...revisions,
+  defaultBranch: "refs/heads/main",
+  currentBranch: "refs/heads/main",
 };
 
 it("shortens home checkout labels and opens the worktree using its full path", async () => {
@@ -798,6 +803,60 @@ it("reopens a registered project and reports a comparison error", async () => {
   await chooseBase(target, "refs/heads/topic");
   await vi.waitFor(() => {
     expect(target.querySelector("[role=alert]")?.textContent).toBe("Unknown revision");
+  });
+});
+
+it("opens a clean default branch as the source of a divergence comparison", async () => {
+  const selection = {
+    base  : "HEAD",
+    target: "refs/heads/topic",
+    mode  : "divergence",
+  };
+  revisionCommands
+    .mockResolvedValueOnce([project])
+    .mockResolvedValueOnce(mainRevisions)
+    .mockResolvedValueOnce(mainRevisions)
+    .mockResolvedValueOnce({
+      selection,
+      baseLabel  : selection.base,
+      targetLabel: selection.target,
+      mode       : selection.mode,
+      base       : "main-tip",
+      start      : "ancestor",
+      end        : "topic-tip",
+      progress   : null,
+      layout     : null,
+      update     : "current",
+      files      : [],
+    });
+  const target = render();
+  const checkout = await vi.waitFor(() => element(target, projectRow));
+  checkout.click();
+
+  await vi.waitFor(() => {
+    expect(element(target, "#review-tab-range").getAttribute("aria-selected")).toBe("true");
+    expect(element(target, "#target").getAttribute("aria-disabled")).toBe("false");
+    expect(element(target, "#base").textContent).toContain("HEAD");
+    expect(element(target, "#target").textContent).toContain("Choose a branch");
+    expect(target.querySelector<HTMLInputElement>("#review-panel-range input[type=checkbox]")?.checked).toBe(true);
+    expect(target.textContent).toContain("Choose a target branch to compare.");
+  });
+  element(target, "#worktree-review").click();
+  flushSync();
+  await vi.waitFor(() => {
+    expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path });
+    expect(element(target, "#target").getAttribute("aria-disabled")).toBe("false");
+  });
+  expect(revisionCommands).not.toHaveBeenCalledWith("compare_revisions", expect.anything());
+
+  selectPickerOption(target, "#target", "refs/heads/topic");
+  await vi.waitFor(() => {
+    expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
+      checkout: main.path,
+      ...selection,
+    });
+    expect(element(target, "#target").textContent).toContain("topic");
+    expect(target.textContent).toContain("No differences.");
   });
 });
 
@@ -1375,7 +1434,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
   const commands = revisionCommands;
   commands
     .mockResolvedValueOnce([project])
-    .mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce(mainRevisions)
     .mockResolvedValueOnce([staged, unstaged])
     .mockRejectedValueOnce("Unable to save the review mark.")
     .mockResolvedValueOnce([
@@ -1393,7 +1452,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
     .mockResolvedValueOnce([staged, refreshedConflict])
     .mockResolvedValueOnce(revisions)
     .mockResolvedValueOnce([])
-    .mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce(mainRevisions)
     .mockResolvedValueOnce([staged]);
 
   const target = render();
@@ -1767,7 +1826,11 @@ it("scopes the dedicated settings screen and returns to the same review position
   gear.click();
   const screen = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
   expect(screen.querySelector("h1")?.textContent).toBe("General");
-  expect(element(screen, "[aria-label='Settings sidebar'] footer").textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
+  const footer = element(screen, "[aria-label='Settings sidebar'] footer");
+  expect(footer.textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
+  const back = element(footer, "button[aria-label='Back to Review']");
+  expect(back.getAttribute("title")).toBe("Back to Review");
+  expect(document.activeElement).toBe(element(screen, "button[aria-current=page]"));
   expect(element(target, "main:has(#projects)").inert).toBe(true);
 
   expect(element(screen, "#settings-scope").textContent.trim()).toBe("Global");
@@ -1799,7 +1862,7 @@ it("scopes the dedicated settings screen and returns to the same review position
   element(screen, "form button[type=button]").click();
   await vi.waitFor(() => expect(limit.value).toBe("7"));
 
-  element(screen, "button[aria-label='Back to review']").click();
+  back.click();
   await vi.waitFor(() => expect(target.contains(screen)).toBe(false));
   expect(element(target, "[aria-label='File diffs']")).toBe(stream);
   expect(stream.scrollTop).toBe(scrollPosition);
@@ -1937,7 +2000,7 @@ it("applies global layout changes to an inherited review and reopens an explicit
   element(screen, splitDefault).click();
   await vi.waitFor(() => expect(split()?.textContent).toContain("new"));
   expect(element(screen, splitDefault).getAttribute("aria-pressed")).toBe("true");
-  element(screen, "button[aria-label='Back to review']").click();
+  element(screen, "button[aria-label='Back to Review']").click();
   flushSync();
 
   const unifiedButton = "[aria-label='Diff layout'] button:first-child";
