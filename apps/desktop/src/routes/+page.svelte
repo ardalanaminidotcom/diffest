@@ -39,7 +39,7 @@ import {
 import CategorySettings from "../lib/category-settings.svelte";
 import { type FileDetails, fileDetailsSource, fileName, fileSizeChange } from "../lib/file-details.js";
 import { directoryTree, hierarchyOrder } from "../lib/file-hierarchy.js";
-import { fileIcon, typescript } from "../lib/file-icons.js";
+import { fileIcon } from "../lib/file-icons.js";
 import FileSizeChange from "../lib/file-size-change.svelte";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { parseReviewPatch } from "../lib/patch.js";
@@ -979,7 +979,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                       aria-hidden="true">{file.status}</span>
                     <span class="sr-only">{statusLabels[file.status] ?? file.status}</span>
                     {#if file.previousPath}<span class="sr-only">From {file.previousPath}</span>{/if}
-                    <Icon {icon} class={icon === typescript ? "ui-icon text-accent" : "ui-icon text-muted"} aria-hidden="true" />
+                    <Icon {icon} class="ui-icon text-foreground" aria-hidden="true" />
                     <span class="min-w-0 flex-1">
                       <span class="flex min-w-0 items-baseline gap-1">
                         <strong class="truncate text-[0.92rem] font-[650]">{name}</strong>
