@@ -21,8 +21,20 @@ interface Registration {
 interface Commit {
   id: string;
   subject: string;
+  author: string;
   timestamp: number | null;
 }
+
+interface CommitHistoryPage {
+  tip: string | null;
+  total: number;
+  offset: number;
+  pageSize: number;
+  selectedIndex: number | null;
+  commits: Commit[];
+}
+
+type CommitHistoryWindow = Omit<CommitHistoryPage, "offset" | "commits"> & { pages: CommitHistoryPage[]; };
 
 interface Revisions {
   branches: string[];
@@ -31,7 +43,7 @@ interface Revisions {
   tags?: string[];
   defaultBranch: string | null;
   currentBranch: string | null;
-  commits: Commit[];
+  hasHead: boolean;
 }
 
 interface ChangedFile {
@@ -107,6 +119,8 @@ type ComparisonMode = "between" | "divergence";
 
 export type {
   ChangedFile,
+  CommitHistoryPage,
+  CommitHistoryWindow,
   CommitReviewProgress,
   Comparison,
   ComparisonSession,

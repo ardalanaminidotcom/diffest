@@ -1,3 +1,4 @@
+import type { CommitHistoryPage } from "../src/lib/revisions.js";
 import { invoke } from "@tauri-apps/api/core";
 import { flushSync, mount, unmount } from "svelte";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -260,13 +261,7 @@ const revisions = {
   currentBranch : null,
   remoteBranches: [],
   branches      : ["main", "topic"],
-  commits       : [
-    {
-      id       : "abc123",
-      subject  : "Initial commit",
-      timestamp: 1_765_000_000,
-    },
-  ],
+  hasHead       : true,
 };
 
 it("shortens home checkout labels and opens the worktree using its full path", async () => {
@@ -875,18 +870,31 @@ it("opens the default branch comparison and saves its first review mark", async 
   });
 });
 
-it("switches from a clean worktree to a range and reviews a single recent commit", async () => {
+it("switches from a clean worktree to a range and reviews a single commit", async () => {
   const references = {
     ...revisions,
-    commits: [
+    remoteBranches: ["origin/main"],
+  };
+  const history = {
+    tip          : "def456",
+    total        : 2,
+    offset       : 0,
+    pageSize     : 100,
+    selectedIndex: null,
+    commits      : [
       {
         id       : "def456",
         subject  : "Follow-up",
+        author   : "Sam Chen",
         timestamp: Number.MAX_SAFE_INTEGER,
       },
-      ...revisions.commits,
+      {
+        id       : "abc123",
+        subject  : "Initial commit",
+        author   : "Alex Rivera",
+        timestamp: 1_765_000_000,
+      },
     ],
-    remoteBranches: ["origin/main"],
   };
   const comparison = {
     baseLabel  : "refs/remotes/origin/main",
@@ -901,11 +909,12 @@ it("switches from a clean worktree to a range and reviews a single recent commit
   revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce({
     ...revisions,
     branches: [],
-    commits : [],
+    hasHead : false,
   })
     .mockResolvedValueOnce(references)
     .mockResolvedValueOnce(comparison)
     .mockResolvedValueOnce(references)
+    .mockResolvedValueOnce(history)
     .mockResolvedValueOnce(comparison)
     .mockResolvedValueOnce({
       ...comparison,
@@ -945,7 +954,12 @@ it("switches from a clean worktree to a range and reviews a single recent commit
   const latest = await vi.waitFor(() => {
     const button = element(target, "#review-panel-commit button[title='Follow-up']");
     expect(button.getAttribute("aria-checked")).toBe("true");
-    expect(button.querySelector("code")?.parentElement?.textContent.trim()).toBe("def456");
+    const hash = button.querySelector("code");
+    expect(hash?.textContent).toBe("def456");
+    const separator = hash?.nextElementSibling;
+    expect(separator?.textContent).toBe("·");
+    expect(separator?.nextElementSibling?.textContent).toBe("Sam Chen");
+    expect(separator?.nextElementSibling?.nextElementSibling).toBeNull();
     return button;
   });
   latest.focus();
@@ -954,7 +968,13 @@ it("switches from a clean worktree to a range and reviews a single recent commit
     bubbles: true,
   }));
   await vi.waitFor(() => expect(displayedPatch(target)).toBe("+initial"));
-  expect(document.activeElement).toBe(element(target, "#review-panel-commit button[title='Initial commit']"));
+  const initial = element(target, "#review-panel-commit button[title='Initial commit']");
+  expect(document.activeElement).toBe(initial);
+  const author = initial.querySelector("code")?.nextElementSibling?.nextElementSibling;
+  expect(author?.textContent).toBe("Alex Rivera");
+  const initialCommitTimestampMs = 1_765_000_000_000;
+  const date = new Intl.DateTimeFormat([], { dateStyle: "medium" }).format(new Date(initialCommitTimestampMs));
+  expect(author?.nextElementSibling?.lastElementChild?.textContent).toBe(date);
   expect(revisionCommands).toHaveBeenLastCalledWith("open_commit", {
     checkout: main.path,
     commit  : "abc123",
@@ -964,6 +984,95 @@ it("switches from a clean worktree to a range and reviews a single recent commit
   element(target, "#review-tab-worktree").click();
   await vi.waitFor(() => expect(target.textContent).toContain("No uncommitted changes."));
   expect(element(target, "#review-panel-commit").hidden).toBe(true);
+});
+
+it("loads older commits while scrolling and restores the first rows when scrolling back", async () => {
+  const total = 520;
+  const pageSize = 100;
+  const tip = "branch-tip";
+  const history = (offset: number): CommitHistoryPage => ({
+    tip,
+    total,
+    offset,
+    pageSize,
+    selectedIndex: null,
+    commits      : Array.from({ length: Math.min(pageSize, total - offset) }, (_, index) => ({
+      id       : `commit-${ offset + index }`,
+      subject  : `Commit ${ offset + index }`,
+      author   : "Alex Rivera",
+      timestamp: null,
+    })),
+  });
+  const comparison = {
+    baseLabel  : "Parent",
+    targetLabel: "Commit",
+    mode       : "between",
+    base       : "parent",
+    start      : "parent",
+    end        : tip,
+    files      : [],
+    update     : "current",
+  };
+  const farOffset = 400;
+  const adjacentOffset = 500;
+  revisionCommands
+    .mockResolvedValueOnce([project])
+    .mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce(history(0))
+    .mockResolvedValueOnce(comparison)
+    .mockResolvedValueOnce(history(farOffset))
+    .mockResolvedValueOnce(history(adjacentOffset))
+    .mockResolvedValueOnce(history(0));
+  const target = render();
+  const checkout = await vi.waitFor(() => element(target, projectRow));
+  checkout.click();
+  await vi.waitFor(() => expect(target.textContent).toContain("No uncommitted changes."));
+  element(target, "#review-tab-commit").click();
+
+  const group = await vi.waitFor(() => element(target, "[role=radiogroup]"));
+  await vi.waitFor(() => expect(element(group, '[title="Commit 0"]').getAttribute("aria-checked")).toBe("true"));
+  const rowHeight = 42;
+  const farIndex = 405;
+  group.scrollTop = rowHeight * farIndex;
+  group.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => {
+    expect(element(group, '[title="Commit 405"]')).toBeTruthy();
+    expect(group.querySelector('[title="Commit 0"]')).toBeNull();
+    expect(revisionCommands).toHaveBeenLastCalledWith("commit_history_page", {
+      checkout: main.path,
+      tip,
+      offset  : farOffset,
+    });
+  });
+  const maxRenderedRows = 12;
+  expect(group.querySelectorAll("[role=radio]").length).toBeLessThan(maxRenderedRows);
+
+  group.scrollTop = rowHeight * (adjacentOffset - 1);
+  group.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => expect(element(group, '[title="Commit 500"]')).toBeTruthy());
+  expect(revisionCommands).toHaveBeenLastCalledWith("commit_history_page", {
+    checkout: main.path,
+    tip,
+    offset  : adjacentOffset,
+  });
+  const requests = revisionCommands.mock.calls.length;
+  group.scrollTop = rowHeight * farIndex;
+  group.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => expect(element(group, '[title="Commit 405"]')).toBeTruthy());
+  expect(revisionCommands.mock.calls).toHaveLength(requests);
+
+  group.scrollTop = 0;
+  group.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => {
+    expect(element(group, '[title="Commit 0"]').getAttribute("aria-checked")).toBe("true");
+    expect(group.querySelector('[title="Commit 405"]')).toBeNull();
+    expect(revisionCommands).toHaveBeenLastCalledWith("commit_history_page", {
+      checkout: main.path,
+      tip,
+      offset  : 0,
+    });
+  });
 });
 
 it("fetches remote branches in Range without rerunning the current comparison", async () => {

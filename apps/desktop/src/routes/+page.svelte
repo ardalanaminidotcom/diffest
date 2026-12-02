@@ -1,6 +1,8 @@
 <script lang="ts">
 import type {
   ChangedFile,
+  CommitHistoryPage,
+  CommitHistoryWindow,
   CommitReviewProgress,
   Comparison,
   ComparisonSession,
@@ -82,6 +84,8 @@ const lastCheckouts = new Map<number, string>();
 let revisions = $state<Revisions>();
 let reviewTab = $state<ReviewTab>("worktree");
 let selectedCommit = $state("");
+let commitHistory = $state.raw<CommitHistoryWindow | null>(null);
+let historyVersion = $state(0);
 let range = $state<ReviewSelection>({
   base  : "",
   target: "HEAD",
@@ -419,8 +423,20 @@ async function updateRevisions(): Promise<void> {
 
 async function loadCommitReview(): Promise<void> {
   await updateRevisions();
-  const commits = revisions?.commits ?? [];
-  const selected = commits.find(commit => commit.id === selectedCommit) ?? commits[0];
+  const history = await invoke<CommitHistoryPage>("open_commit_history", {
+    checkout: activeCheckout,
+    selected: selectedCommit || null,
+  });
+  commitHistory = {
+    tip          : history.tip,
+    total        : history.total,
+    pageSize     : history.pageSize,
+    selectedIndex: history.selectedIndex,
+    pages        : [history],
+  };
+  historyVersion++;
+  const index = (history.selectedIndex ?? 0) - history.offset;
+  const selected = history.commits[index];
   if (!selected) await leaveReview();
   await displayCommit(selected?.id ?? "");
 }
@@ -431,9 +447,10 @@ function selectReviewTab(tab: ReviewTab): void {
   void run(async () => {
     await leaveReview();
     reviewTab = tab;
+    commitHistory = null;
 
     if (tab === "range") {
-      if (!revisions?.commits.length) await updateRevisions();
+      if (!revisions?.hasHead) await updateRevisions();
       await displayRange(range);
       return;
     }
@@ -465,6 +482,7 @@ async function showCheckout(checkout: string, projectId: number, nextRevisions: 
     mode  : base ? "divergence" : "between",
   };
   selectedCommit = "";
+  commitHistory = null;
   reviewTab = base ? "range" : "worktree";
 
   await (reviewTab === "range" ? displayRange(range) : displayWorktree());
@@ -746,7 +764,14 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         {/if}
         <div class="col-start-2 row-start-1 flex min-h-0 min-w-0 justify-end overflow-clip">
           <aside id="changed-files" class="box-border w-[max(100%,var(--files-width))] flex-none overflow-auto border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
-            <ReviewSelector tab={reviewTab} {revisions} {range} commit={selectedCommit} patches={worktreeReview}
+            <ReviewSelector tab={reviewTab} {revisions} {range} checkout={activeCheckout}
+              commit={selectedCommit} {commitHistory} {historyVersion} patches={worktreeReview}
+              onhistorypages={pages => {
+                if (commitHistory) commitHistory = {
+                  ...commitHistory,
+                  pages,
+                };
+              }}
               {busy} {fetchStatus} onselect={selectReviewTab} oncompare={compare} oncommit={chooseCommit} onfetch={fetchBranches} />
             <header class="sticky top-0 z-1 border-be border-divider bg-surface px-3 pt-3 pb-2">
               <div class="flex items-center gap-[0.4rem]">

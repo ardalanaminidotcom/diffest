@@ -2,7 +2,7 @@ mod category_settings;
 
 use diffest_core::category_settings::CategorySettings;
 use diffest_core::{
-    Application, CommitReviewProgress, Comparison, ComparisonMode, ComparisonSession,
+    Application, CommitHistoryPage, CommitReviewProgress, Comparison, ComparisonMode, ComparisonSession,
     ComparisonUpdate, DiffLayout, FileDetails, FileDetailsSource, Project, Registration,
     ReviewRetention, ReviewSelection, Revisions, StageWorktreePatchResult, WorktreePatch,
 };
@@ -64,6 +64,35 @@ async fn fetch_revisions(handle: AppHandle, checkout: PathBuf) -> Result<Revisio
     })
     .await
     .map_err(|error| format!("Cannot run fetch: {error}"))?
+}
+
+#[tauri::command]
+async fn open_commit_history(
+    handle: AppHandle,
+    checkout: PathBuf,
+    selected: Option<String>,
+) -> Result<CommitHistoryPage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<Application>();
+        let checkout = app.require_registered_checkout(&checkout, false)?;
+        app.open_commit_history(&checkout, selected.as_deref())
+    })
+    .await
+    .map_err(|error| format!("Cannot open commit history: {error}"))?
+}
+
+#[tauri::command]
+async fn commit_history_page(
+    handle: AppHandle,
+    checkout: PathBuf,
+    tip: String,
+    offset: usize,
+) -> Result<CommitHistoryPage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<Application>().commit_history_page(&checkout, &tip, offset)
+    })
+    .await
+    .map_err(|error| format!("Cannot read commit history: {error}"))?
 }
 
 #[tauri::command]
@@ -239,6 +268,8 @@ pub fn run() {
             register_project,
             open_worktree,
             fetch_revisions,
+            open_commit_history,
+            commit_history_page,
             compare_revisions,
             open_commit,
             start_commit_review,
