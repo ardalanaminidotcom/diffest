@@ -154,7 +154,7 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     const match = ordered.find(item => item.dataset.label?.startsWith(query));
     next = match ? items.indexOf(match) : -1;
   }
-  if (typeof next !== "number" || !items.length) return;
+  if (typeof next !== "number" || items.length === 0) return;
 
   event.preventDefault();
   items[next]?.focus({ preventScroll: true });
