@@ -7,7 +7,6 @@ import {
   type CodeViewOptions,
   CodeView,
   DEFAULT_CODE_VIEW_FILE_METRICS,
-  DEFAULT_CODE_VIEW_LAYOUT,
 } from "@pierre/diffs";
 import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -56,6 +55,11 @@ let jumpedFile: string | null = null;
 let hasScrolled = false;
 let activeFileSyncQueued = false;
 const activeFileViewportFraction = 0.2;
+const streamLayout = {
+  gap          : 0,
+  paddingTop   : 0,
+  paddingBottom: 0,
+};
 
 function fileId(index: number): string {
   return worktree?.[index]?.fingerprint ?? String(index);
@@ -206,9 +210,8 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
 
   const height = view.getHeight();
 
-  // CodeView uses its default padding and no footer here. Use logical scroll coordinates
-  // so the end of a physical scroll page isn't mistaken for the end of a long review.
-  const contentHeight = view.getItemTopOffset() + view.getScrollHeight() + DEFAULT_CODE_VIEW_LAYOUT.paddingBottom;
+  // Use logical scroll coordinates so a physical scroll page isn't mistaken for the end of the review.
+  const contentHeight = view.getItemTopOffset() + view.getScrollHeight() + streamLayout.paddingBottom;
   const maximum = Math.max(0, contentHeight - height);
   const jumpTop = jumpedFile === null ? null : view.getTopForItem(jumpedFile);
 
@@ -246,8 +249,9 @@ onMount(() => {
     [data-line], [data-column-number] { height: 1px; visibility: hidden; }
   `);
   const options: CodeViewOptions<undefined, undefined> = {
-    // Reserve both divider pixels so every file has the same header height.
-    itemMetrics         : { diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 2 },
+    // Include the 5px of padding and divider space on either side of the file.
+    itemMetrics         : { diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 10 },
+    layout              : streamLayout,
     overflow            : "wrap",
     stickyHeaders       : true,
     hunkSeparators      : "line-info",
