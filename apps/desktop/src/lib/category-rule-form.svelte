@@ -170,13 +170,15 @@ function saveName(): void {
   }
 
   if (kind === "rename" && group) {
-    const rename = <Group extends FileCategory>(item: Group): Group => (affects(item, group)
-      ? {
-          ...item,
-          category,
-          subcategory: editingCategory ? item.subcategory : subcategory,
-        }
-      : item);
+    const rename = <Group extends FileCategory>(item: Group): Group => {
+      if (!affects(item, group)) return item;
+
+      return {
+        ...item,
+        category,
+        subcategory: editingCategory ? item.subcategory : subcategory,
+      };
+    };
     draft.groups = draft.groups.map(rename);
     draft.rules = draft.rules.map(rename);
   } else {
