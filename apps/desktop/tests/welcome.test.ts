@@ -1177,6 +1177,10 @@ it("fetches remote branches in Range without rerunning the current comparison", 
   await vi.waitFor(() => expect(target.querySelector(release)).toBeTruthy());
   expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path });
   expect(element(target, status).textContent).toContain("One remote could not be reached");
+  expect(element(target, status).closest(".app-bar")).toBeNull();
+  element(target, "[aria-label='Dismiss Git notification']").click();
+  flushSync();
+  expect(element(target, status).textContent).toBe("");
   fetch.click();
   await vi.waitFor(() => expect(element(target, status).textContent).toContain("Branches updated."));
   expect(revisionCommands).toHaveBeenLastCalledWith("fetch_revisions", { checkout: main.path });
@@ -1199,7 +1203,8 @@ it("shows detached HEAD, switches branches, and pulls the checked-out branch", a
     .mockResolvedValueOnce([project])
     .mockResolvedValueOnce({
       ...revisions,
-      headCommit: "7ac91d2b5f",
+      headCommit    : "7ac91d2b5f",
+      remoteBranches: ["origin/topic"],
     })
     .mockResolvedValue(attached);
 
@@ -1223,14 +1228,14 @@ it("shows detached HEAD, switches branches, and pulls the checked-out branch", a
   flushSync();
   const filesToggle = element(target, ".app-bar [aria-controls=changed-files]");
   filesToggle.click();
-  selectPickerOption(target, "#branch-picker", "refs/heads/topic");
+  selectPickerOption(target, "#branch-picker", "refs/remotes/origin/topic");
   await vi.waitFor(() => {
     expect(branch.textContent.trim()).toBe("topic");
     expect(branch.getAttribute("aria-disabled")).toBe("false");
   });
   expect(revisionCommands).toHaveBeenCalledWith("switch_branch", {
     checkout: main.path,
-    branch  : "topic",
+    branch  : "refs/remotes/origin/topic",
   });
   expect(filesToggle.getAttribute("aria-expanded")).toBe("false");
 

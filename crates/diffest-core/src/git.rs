@@ -396,23 +396,38 @@ fn check_checkout_config(checkout: &Path, integrating: bool) -> Result<(), Strin
     )
 }
 
-pub(crate) fn switch_branch(checkout: &Path, branch: &str) -> Result<(), String> {
-    if branch.starts_with('-') {
-        return Err("Choose a valid local branch.".into());
+pub(crate) fn switch_branch(checkout: &Path, reference: &str) -> Result<(), String> {
+    let local = reference.strip_prefix("refs/heads/");
+    let remote = reference.strip_prefix("refs/remotes/");
+    if local.is_none() && remote.is_none() || local.is_some_and(|branch| branch.starts_with('-')) {
+        return Err("Choose a valid local or remote branch.".into());
     }
     check_checkout_config(checkout, false)?;
-    let reference = format!("refs/heads/{branch}");
-    git(checkout, &["show-ref", "--verify", "--", &reference])?;
+    git(checkout, &["show-ref", "--verify", "--", reference])?;
     without_hooks(checkout, |run| {
-        run(&[
-            "switch",
-            "--no-guess",
-            "--no-recurse-submodules",
-            "--no-overwrite-ignore",
-            "--",
-            branch,
-        ])
-        .map(|_| ())
+        let mut args = vec!["switch", "--no-guess", "--no-recurse-submodules", "--no-overwrite-ignore"];
+        let Some(remote) = remote else {
+            args.extend(["--", local.expect("validated local ref")]);
+            return run(&args).map(|_| ());
+        };
+        if git(checkout, &["symbolic-ref", "--quiet", reference]).is_ok() {
+            return Err("Choose a remote branch rather than a symbolic ref.".into());
+        }
+        let (_, branch) = remote.split_once('/').ok_or("Invalid remote branch.")?;
+        let refs = git(
+            checkout,
+            &["for-each-ref", "--format=%(refname:lstrip=2)%09%(upstream)", "refs/heads/"],
+        )?;
+        let refs = String::from_utf8_lossy(&refs);
+        let branches: BTreeMap<_, _> = refs.lines().filter_map(|line| line.split_once('\t')).collect();
+        if let Some((&tracking, _)) = branches.iter().find(|&(_, upstream)| *upstream == reference) {
+            args.extend(["--", tracking]);
+        } else {
+            // Keep an existing local branch intact if it has a different upstream.
+            let name = if branches.contains_key(branch) || branch.starts_with('-') { remote } else { branch };
+            args.extend(["--track", "-c", name, "--", reference]);
+        }
+        run(&args).map(|_| ())
     })
 }
 

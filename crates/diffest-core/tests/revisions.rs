@@ -1433,7 +1433,7 @@ fn checkout_switches_only_to_local_branches_and_reports_detached_head() {
     assert_eq!(revisions.head_commit.unwrap(), git(&checkout, &["rev-parse", "HEAD"]));
     assert!(app.pull_revisions(&checkout, false).is_err());
     assert!(app.switch_branch(&checkout, "HEAD").is_err());
-    let revisions = app.switch_branch(&checkout, "topic").unwrap();
+    let revisions = app.switch_branch(&checkout, "refs/heads/topic").unwrap();
     assert_eq!(revisions.current_branch.as_deref(), Some("refs/heads/topic"));
 }
 
@@ -1489,4 +1489,26 @@ fn pull_preserves_ignored_files_and_local_tags() {
         assert_eq!(fs::read_to_string(checkout.join("local.txt")).unwrap(), "keep me\n");
         assert_eq!(git(&checkout, &["tag", "--list"]), "local-only");
     }
+}
+
+#[test]
+fn checking_out_a_remote_branch_creates_or_reuses_a_local_tracker() {
+    let temp = tempfile::tempdir().unwrap();
+    let upstream = init_project(temp.path());
+    git(&upstream, &["commit", "--allow-empty", "-m", "Initial"]);
+    git(&upstream, &["branch", "topic"]);
+    git(temp.path(), &["clone", "project", "checkout"]);
+    let checkout = temp.path().join("checkout");
+    git(&checkout, &["branch", "topic"]);
+
+    let app = Application::new(temp.path().join("reviews.sqlite3"));
+    app.register_project(&checkout).unwrap();
+    let reference = "refs/remotes/origin/topic";
+    for _ in 0..2 {
+        let revisions = app.switch_branch(&checkout, reference).unwrap();
+        assert_eq!(revisions.current_branch.as_deref(), Some("refs/heads/origin/topic"));
+        assert_eq!(git(&checkout, &["rev-parse", "--symbolic-full-name", "@{upstream}"]), reference);
+        app.switch_branch(&checkout, "refs/heads/main").unwrap();
+    }
+    assert!(app.switch_branch(&checkout, "refs/remotes/origin/HEAD").is_err());
 }
