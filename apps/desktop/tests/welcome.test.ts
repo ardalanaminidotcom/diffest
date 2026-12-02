@@ -918,8 +918,10 @@ it("switches from a clean worktree to a range and reviews a single commit", asyn
     expect(button.getAttribute("aria-checked")).toBe("true");
     const hash = button.querySelector("code");
     expect(hash?.textContent).toBe("def456");
-    expect(hash?.nextElementSibling?.textContent).toBe("Sam Chen");
-    expect(hash?.nextElementSibling?.nextElementSibling).toBeNull();
+    const separator = hash?.nextElementSibling;
+    expect(separator?.textContent).toBe("·");
+    expect(separator?.nextElementSibling?.textContent).toBe("Sam Chen");
+    expect(separator?.nextElementSibling?.nextElementSibling).toBeNull();
     return button;
   });
   latest.focus();
@@ -930,11 +932,11 @@ it("switches from a clean worktree to a range and reviews a single commit", asyn
   await vi.waitFor(() => expect(displayedPatch(target)).toBe("+initial"));
   const initial = element(target, "#review-panel-commit button[title='Initial commit']");
   expect(document.activeElement).toBe(initial);
-  const author = initial.querySelector("code")?.nextElementSibling;
+  const author = initial.querySelector("code")?.nextElementSibling?.nextElementSibling;
   expect(author?.textContent).toBe("Alex Rivera");
   const initialCommitTimestampMs = 1_765_000_000_000;
-  expect(author?.nextElementSibling?.textContent).toBe(new Intl.DateTimeFormat([], { dateStyle: "medium" })
-    .format(new Date(initialCommitTimestampMs)));
+  const date = new Intl.DateTimeFormat([], { dateStyle: "medium" }).format(new Date(initialCommitTimestampMs));
+  expect(author?.nextElementSibling?.lastElementChild?.textContent).toBe(date);
   expect(revisionCommands).toHaveBeenLastCalledWith("open_commit", {
     checkout: main.path,
     commit  : "abc123",

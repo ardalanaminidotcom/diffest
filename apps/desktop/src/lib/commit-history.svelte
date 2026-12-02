@@ -58,6 +58,22 @@ function formatCommitDate(timestamp: number | null): string {
   return Number.isNaN(date.getTime()) ? "" : commitDate.format(date);
 }
 
+function separateDate(date: HTMLSpanElement): { destroy(): void; } {
+  const footer = date.parentElement!;
+  const author = date.previousElementSibling!;
+  const label = date.lastElementChild!;
+  const tightGap = 14;
+  const observer = new globalThis.ResizeObserver(() => {
+    const authorStart = author.getBoundingClientRect().left;
+    const dateStart = footer.getBoundingClientRect().right - label.getBoundingClientRect().width;
+    date.toggleAttribute("data-tight", dateStart - (authorStart + author.scrollWidth) < tightGap);
+  });
+  observer.observe(footer);
+  observer.observe(author);
+  observer.observe(label);
+  return { destroy: () => observer.disconnect() };
+}
+
 function pageOffset(index: number): number {
   return Math.floor(index / history.pageSize) * history.pageSize;
 }
@@ -177,8 +193,14 @@ onMount(() => {
         <span class="block truncate text-[0.9rem]">{item.subject}</span>
         <span class="flex items-baseline gap-1.5 text-[0.78rem] text-muted">
           <code class="shrink-0">{item.id.slice(0, 7)}</code>
+          <span class="shrink-0" aria-hidden="true">·</span>
           <span class="truncate" title={item.author}>{item.author}</span>
-          {#if date}<span class="ms-auto shrink-0 whitespace-nowrap">{date}</span>{/if}
+          {#if date}
+            <span class="group ms-auto flex shrink-0 items-baseline gap-1.5 whitespace-nowrap" use:separateDate>
+              <span class="hidden group-data-[tight]:inline" aria-hidden="true">·</span>
+              <span>{date}</span>
+            </span>
+          {/if}
         </span>
       </Button>
     {/each}
