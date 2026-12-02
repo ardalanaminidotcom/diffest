@@ -45,7 +45,7 @@ pub struct StageWorktreePatchResult {
 
 enum ReviewAction<'a> {
     Refresh,
-    Mark(&'a str, bool),
+    Mark(HashSet<&'a str>, bool),
     Stage(&'a str),
 }
 
@@ -71,8 +71,20 @@ impl Application {
         fingerprint: &str,
         reviewed: bool,
     ) -> Result<Vec<WorktreePatch>, String> {
+        self.set_worktree_patches_reviewed(checkout, [fingerprint], reviewed)
+    }
+
+    pub fn set_worktree_patches_reviewed<'a>(
+        &self,
+        checkout: &Path,
+        fingerprints: impl IntoIterator<Item = &'a str>,
+        reviewed: bool,
+    ) -> Result<Vec<WorktreePatch>, String> {
         Ok(self
-            .refresh_worktree_review(checkout, ReviewAction::Mark(fingerprint, reviewed))?
+            .refresh_worktree_review(
+                checkout,
+                ReviewAction::Mark(fingerprints.into_iter().collect(), reviewed),
+            )?
             .patches)
     }
 
@@ -131,8 +143,10 @@ impl Application {
             for patch in &mut patches {
                 let fingerprint = &patch.fingerprint;
                 patch.reviewed = marks.remove(fingerprint);
-                let mark = match action {
-                    ReviewAction::Mark(marked, reviewed) if marked == fingerprint => Some(reviewed),
+                let mark = match &action {
+                    ReviewAction::Mark(marked, reviewed) if marked.contains(fingerprint.as_str()) => {
+                        Some(*reviewed)
+                    }
                     _ if staged_from
                         .as_ref()
                         .is_some_and(|reviewed| patch.matches_staged(reviewed)) =>

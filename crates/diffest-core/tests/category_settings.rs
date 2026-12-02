@@ -312,3 +312,18 @@ fn saving_settings_that_exceed_the_read_limit_preserves_the_original_file() {
         DiffLayout::Unified
     );
 }
+
+#[test]
+fn file_sidebar_layout_defaults_to_hierarchy_and_round_trips() {
+    use diffest_core::category_settings::FileSidebarLayout;
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = CategorySettings::new(temp.path());
+    let initial = settings.read(None, &[]);
+    assert_eq!(initial.file_sidebar_layout, FileSidebarLayout::Hierarchy);
+    settings
+        .save_file_sidebar_layout(initial.global.version.as_deref().unwrap(), FileSidebarLayout::Flat)
+        .unwrap();
+    let reopened = CategorySettings::new(temp.path()).read(None, &[]);
+    assert_eq!(reopened.file_sidebar_layout, FileSidebarLayout::Flat);
+}

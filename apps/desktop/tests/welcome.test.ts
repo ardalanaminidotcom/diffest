@@ -41,6 +41,7 @@ const revisionCommands = vi.fn();
 const fixtureCategories = new Map<unknown, string>([["after.txt", "Tests"], ["pnpm-lock.yaml", "Generated"]]);
 const layoutCommands = vi.fn();
 let defaultDiffLayout = "unified";
+let fileSidebarLayout = "hierarchy";
 let pendingCategorization = Promise.resolve(null);
 const comparisonStatus = vi.fn();
 const worktreeStatus = vi.fn();
@@ -62,6 +63,7 @@ beforeEach(() => {
   revisionCommands.mockReset();
   layoutCommands.mockReset().mockResolvedValue(null);
   defaultDiffLayout = "unified";
+  fileSidebarLayout = "hierarchy";
   pendingCategorization = Promise.resolve(null);
   comparisonStatus.mockReset().mockResolvedValue("current");
   worktreeStatus.mockReset().mockResolvedValue(false);
@@ -74,6 +76,10 @@ beforeEach(() => {
 
     if (command === "save_default_diff_layout") {
       if (parameters && "layout" in parameters) defaultDiffLayout = String(parameters.layout);
+      return null;
+    }
+    if (command === "save_file_sidebar_layout") {
+      if (parameters && "layout" in parameters) fileSidebarLayout = String(parameters.layout);
       return null;
     }
     if (command === "read_file_details") {
@@ -146,6 +152,7 @@ beforeEach(() => {
         rules  : [],
       },
       defaultDiffLayout,
+      fileSidebarLayout,
       project   : null,
       categories: paths.map(path => ({
         category   : fixtureCategories.get(path) ?? "Source",
@@ -554,7 +561,7 @@ it("starts generated diffs collapsed and keeps their review checkbox independent
 });
 
 it("reviews a continuous file stream in sidebar order and jumps to a collapsed file", async () => {
-  const patches = ["a/nested/one.txt", "after.txt", "two.txt"].map(path => ({
+  const patches = ["a/nested/one.txt", "after.txt", "a/two.txt"].map(path => ({
     path,
     status      : "M",
     previousPath: null,
@@ -585,16 +592,18 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     return Array.from(names, name => name.getAttribute("aria-label") ?? name.textContent.trim());
   }
   await vi.waitFor(() => {
-    expect(displayedNames(headings)).toEqual(["a/nested/one.txt", "two.txt", "after.txt"]);
+    expect(displayedNames(headings)).toEqual(["a/nested/one.txt", "a/two.txt", "after.txt"]);
     const titles = diffPanes(target, "[data-title]").map(title => title.textContent);
     expect(titles).toEqual(["one.txt", "two.txt", "after.txt"]);
     expect(titles).toEqual(displayedNames(sidebarNames));
     const files = "nav[aria-label='Changed files'] button";
-    expect(element(target, `${ files }[title='a/nested/one.txt'] small`).textContent).toBe("Unstaged · a/nested");
+    expect(target.querySelector(`${ files }[title='a/nested/one.txt'] small`)).toBeNull();
+    const folder = element(target, "summary[title='a']");
+    expect([...folder.querySelectorAll(".font-mono span")].map(count => count.textContent)).toEqual(["-2", "+2"]);
     expect(element(target, `${ files }[title='after.txt']`).querySelector("small")).toBeNull();
     expect(element(target, "#file-review-0 [slot='header-filename-suffix']").textContent).toBe("a/nested");
-    expect(element(target, "#file-review-2").querySelector("[slot='header-filename-suffix']")).toBeNull();
-    const source = element(target, "nav[aria-label='Changed files'] > details > summary");
+    expect(element(target, "#file-review-1").querySelector("[slot='header-filename-suffix']")).toBeNull();
+    const source = element(target, "nav[aria-label='Changed files'] > div > details > summary");
     expect(source.getAttribute("aria-label")).toBe("Source, lines removed 2, lines added 2");
     expect([...source.querySelectorAll(".font-mono span")].map(count => count.textContent)).toEqual(["-2", "+2"]);
     const row = element(target, `${ files }[title='a/nested/one.txt']`);
@@ -611,7 +620,7 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   const viewed = element(file, "input[type=checkbox]");
   viewed.click();
   await vi.waitFor(() => expect(disclosure.getAttribute("aria-expanded")).toBe("false"));
-  const testCategory = element(target, "nav[aria-label='Changed files'] > details:nth-child(2) > summary");
+  const testCategory = element(target, "nav[aria-label='Changed files'] > div:nth-child(2) > details > summary");
   testCategory.click();
   expect(testCategory.parentElement?.hasAttribute("open")).toBe(false);
   expect(testCategory.textContent).toContain("+1");
@@ -635,6 +644,47 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   viewed.click();
   await vi.waitFor(() => expect(disclosure.getAttribute("aria-expanded")).toBe("true"));
   await vi.waitFor(() => expect(diffPanes(target, "[data-diff-type=single]")).toHaveLength(3));
+
+  const folder = element(target, "summary[title='a']");
+  folder.click();
+  expect(folder.parentElement?.hasAttribute("open")).toBe(false);
+  const bulk = "input[aria-label='Viewed: folder a in Source']";
+  revisionCommands.mockResolvedValueOnce(patches.map(patch => ({
+    ...patch,
+    reviewed: patch.path.startsWith("a/"),
+  })));
+  element(target, bulk).click();
+  await vi.waitFor(() => expect(target.querySelector<HTMLInputElement>(bulk)?.checked).toBe(true));
+  expect(folder.parentElement?.hasAttribute("open")).toBe(false);
+  expect(revisionCommands).toHaveBeenLastCalledWith("set_worktree_patch_reviewed", {
+    checkout    : project.mainCheckout,
+    fingerprints: ["a/nested/one.txt", "a/two.txt"],
+    reviewed    : true,
+  });
+  expect(target.querySelector<HTMLInputElement>("#file-review-0 input[type=checkbox]")?.checked).toBe(true);
+
+  element(target, "#projects footer button[title=Settings]").click();
+  const flat = "[aria-label='Files sidebar layout'] button:last-child";
+  await vi.waitFor(() => expect(element(target, flat).getAttribute("aria-pressed")).toBe("false"));
+  element(target, flat).click();
+  await vi.waitFor(() => expect(element(target, flat).getAttribute("aria-pressed")).toBe("true"));
+  element(target, "button[aria-label='Back to Review']").click();
+  const nestedFile = "nav[aria-label='Changed files'] button[title='a/nested/one.txt'] small";
+  await vi.waitFor(() => expect(element(target, nestedFile).textContent).toBe("Unstaged · a/nested"));
+  expect(target.querySelector("summary[title='a']")).toBeNull();
+  const sourceViewed = target.querySelector<HTMLInputElement>("input[aria-label='Viewed: Source']");
+  expect(sourceViewed?.checked).toBe(true);
+  revisionCommands.mockResolvedValueOnce(patches.map(patch => ({
+    ...patch,
+    reviewed: patch.path === "a/two.txt",
+  })));
+  element(target, "input[aria-label='Viewed: a/nested/one.txt (Unstaged)']").click();
+  await vi.waitFor(() => expect(sourceViewed?.indeterminate).toBe(true));
+  expect(revisionCommands).toHaveBeenLastCalledWith("set_worktree_patch_reviewed", {
+    checkout   : project.mainCheckout,
+    fingerprint: "a/nested/one.txt",
+    reviewed   : false,
+  });
 });
 
 it("opens the added checkout, switches worktrees, and shows size changes only for binary patches", async () => {
@@ -1410,8 +1460,8 @@ it("saves the displayed comparison and resumes shared review progress from anoth
     fileIndex: 0,
   });
   expect(secondFileToggle.getAttribute("aria-expanded")).toBe("false");
-  const file = "[aria-label='Changed files'] details button";
-  expect(element(target, file).textContent).toContain("Reviewed");
+  const file = "[aria-label='Changed files'] input[aria-label='Viewed: one.txt']";
+  expect(target.querySelector<HTMLInputElement>(file)?.checked).toBe(true);
 
   expect(element(target, "#projects").hidden).toBe(false);
   await chooseWorktree(target, linked.path);
@@ -1432,7 +1482,7 @@ it("saves the displayed comparison and resumes shared review progress from anoth
   expect(target.querySelector<HTMLInputElement>(firstMark)?.checked).toBe(true);
   expect(element(target, "#review-progress").textContent).toBe("1 of 2 reviewed");
 
-  element(target, `${ file }:nth-of-type(2)`).click();
+  element(target, "[aria-label='Changed files'] button[title='two.txt']").click();
   flushSync();
   element(target, secondMark).click();
   await vi.waitFor(() => {
@@ -1450,7 +1500,7 @@ it("saves the displayed comparison and resumes shared review progress from anoth
   await vi.waitFor(() => {
     expect(target.querySelector("#review-progress")?.textContent).toBe("1 of 2 reviewed");
   });
-  expect(element(target, `${ file }:nth-of-type(2)`).textContent).toContain("Unreviewed");
+  expect(target.querySelector<HTMLInputElement>("input[aria-label='Viewed: two.txt']")?.checked).toBe(false);
 });
 
 it("reviews separate staged and unstaged patches and refreshes the active worktree", async () => {
@@ -1525,7 +1575,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
     expect(element(target, "#changed-files").inert).toBe(false);
   });
   expect(element(target, files).textContent).toContain("Staged");
-  const unstagedEntry = element(target, `${ files }:nth-of-type(2)`);
+  const unstagedEntry = element(target, `${ files }[aria-controls="file-review-1"]`);
   expect(unstagedEntry.textContent).toContain("Unstaged");
   unstagedEntry.click();
   flushSync();
@@ -1561,7 +1611,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
     fingerprint: "unstaged",
   });
   expect(element(target, "[role='alert']").textContent).toBe("Review the current patch before staging.");
-  expect(element(target, `${ files }:nth-of-type(2)`).textContent).toContain("Conflicted");
+  expect(element(target, `${ files }[aria-controls="file-review-1"]`).textContent).toContain("Conflicted");
   expect(displayedPatch(target, unstagedFile))
     .toBe("diff --cc shared.txt\n++<strong data-patch-probe>updated</strong> & text");
   const rawPane = diffPanes(element(target, unstagedFile)).at(0);
@@ -1709,7 +1759,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   expect(split()?.querySelector("[data-additions] [data-line='5']")?.textContent).toBe("extra");
   expect(split()?.textContent).toContain("No newline at end of file");
   expect(target.querySelector<HTMLInputElement>(`${ sharedFile } input[type=checkbox]`)?.checked).toBe(true);
-  expect(element(target, "[aria-label='Changed files'] [aria-pressed=true]").textContent).toContain(file.path);
+  expect(element(target, "[aria-label='Changed files'] [aria-pressed=true]").title).toBe(file.path);
   const filesToggle = ".app-bar [aria-controls=changed-files]";
   const filesButton = element(target, filesToggle);
   filesButton.click();
