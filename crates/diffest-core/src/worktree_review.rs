@@ -56,6 +56,15 @@ impl Application {
             .patches)
     }
 
+    pub fn worktree_update(&self, checkout: &Path, fingerprints: &[String]) -> Result<bool, String> {
+        let checkout = git::checkout_root(checkout)?;
+        let patches = git::uncommitted_patches(&checkout)?;
+        Ok(patches
+            .iter()
+            .map(|patch| &patch.fingerprint)
+            .ne(fingerprints))
+    }
+
     pub fn set_worktree_patch_reviewed(
         &self,
         checkout: &Path,

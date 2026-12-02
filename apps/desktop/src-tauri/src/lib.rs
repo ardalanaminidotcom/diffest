@@ -216,6 +216,21 @@ async fn open_worktree_review(
 }
 
 #[tauri::command]
+async fn worktree_update(
+    handle: AppHandle,
+    checkout: PathBuf,
+    fingerprints: Vec<String>,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<Application>();
+        let checkout = app.require_registered_checkout(&checkout, false)?;
+        app.worktree_update(&checkout, &fingerprints)
+    })
+    .await
+    .map_err(|error| format!("Cannot check worktree changes: {error}"))?
+}
+
+#[tauri::command]
 async fn set_worktree_patch_reviewed(
     app: State<'_, Application>,
     checkout: PathBuf,
@@ -322,6 +337,7 @@ pub fn run() {
             save_review_retention,
             set_commit_file_reviewed,
             open_worktree_review,
+            worktree_update,
             set_worktree_patch_reviewed,
             stage_worktree_patch,
             read_review_layout,
