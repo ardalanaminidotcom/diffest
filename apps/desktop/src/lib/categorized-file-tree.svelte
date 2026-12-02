@@ -3,6 +3,8 @@
 import type { FileGroups } from "./category-settings.js";
 import type { PatchSummary } from "./patch.js";
 import type { Snippet } from "svelte";
+import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import chevronRight from "@iconify-icons/lucide/chevron-right";
 
 interface Properties {
   groups: FileGroups;
@@ -34,7 +36,7 @@ function categoryLineCounts(subgroups: Iterable<number[]>): Pick<PatchSummary, "
       <summary class="flex cursor-pointer items-center gap-1.5 rounded-[5px] bg-group px-1.5 py-1.5
         text-[0.92rem] font-[700] wrap-anywhere text-foreground hover:bg-hover [&::-webkit-details-marker]:hidden"
         aria-label={`${ category }, lines removed ${ removed }, lines added ${ added }`}>
-        <svg class="ui-icon size-[14px] group-open:rotate-90" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4" /></svg>
+        <Icon icon={chevronRight} class="ui-icon size-[14px] group-open:rotate-90" aria-hidden="true" />
         <span class="min-w-0">{category}</span>
         {#if added || removed}
           <span class="ms-auto flex flex-none gap-[0.3rem] font-mono text-[0.75rem]/[normal]" aria-hidden="true">
@@ -49,7 +51,7 @@ function categoryLineCounts(subgroups: Iterable<number[]>): Pick<PatchSummary, "
             <details class="group/subcategory ms-2 mt-0.5" open>
               <summary class="flex cursor-pointer items-center gap-1 rounded-sm px-0.5 py-1 text-[0.88rem] font-[650]
                 wrap-anywhere text-muted hover:bg-hover [&::-webkit-details-marker]:hidden">
-                <svg class="ui-icon size-[14px] group-open/subcategory:rotate-90" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4" /></svg>
+                <Icon icon={chevronRight} class="ui-icon size-[14px] group-open/subcategory:rotate-90" aria-hidden="true" />
                 {subcategory}
               </summary>
               <div class="ms-2 grid gap-0.5 border-s border-divider ps-1">

@@ -23,6 +23,9 @@ export type { ReviewEntry, ReviewSlots };
 
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import check from "@iconify-icons/lucide/check";
+import chevronRight from "@iconify-icons/lucide/chevron-right";
 import { invoke } from "@tauri-apps/api/core";
 import { generatedCategory } from "./category-settings.js";
 import { type FileDetails, fileDetailsSource, fileName, fileSizeChange } from "./file-details.js";
@@ -101,16 +104,19 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     <h2 class="m-0">
       <Button variant="quiet" class="group aria-expanded:border-transparent aria-expanded:bg-transparent hover:bg-hover"
         data-review-disclosure aria-expanded={!collapsed} onclick={ontoggle}>
-        <svg class="ui-icon text-muted group-aria-expanded:rotate-90" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4" /></svg>
+        <Icon icon={chevronRight} class="ui-icon text-muted group-aria-expanded:rotate-90" aria-hidden="true" />
         <span class="sr-only">Toggle diff for {name}</span>
       </Button>
     </h2>
-    <input class="ui-checkbox"
-      type="checkbox" checked={reviewed} aria-disabled={busy} aria-label={"Reviewed: " + name}
-      title={reviewed ? "Clear review mark" : "Mark as reviewed"} onclick={(event) => {
-        event.preventDefault();
-        if (!busy) onreview(index);
-      }} />
+    <span class="ui-checkbox-control">
+      <input class="ui-checkbox"
+        type="checkbox" checked={reviewed} aria-disabled={busy} aria-label={"Reviewed: " + name}
+        title={reviewed ? "Clear review mark" : "Mark as reviewed"} onclick={(event) => {
+          event.preventDefault();
+          if (!busy) onreview(index);
+        }} />
+      <Icon icon={check} class="ui-checkbox-check" aria-hidden="true" />
+    </span>
   </div>
 
   <div class="flex flex-wrap items-center gap-1 text-foreground" use:portal={slots.metadata}>
