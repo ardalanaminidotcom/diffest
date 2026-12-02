@@ -47,7 +47,7 @@ function lineCounts(indices: number[]): Pick<PatchSummary, "added" | "removed"> 
 
 {#snippet groupCheckbox(indices: number[], label: string)}
   {@const viewedCount = indices.filter(index => viewed.has(index)).length}
-  <span class="absolute end-1.5 top-2">
+  <span class="relative z-1 col-start-1 row-start-1 me-1.5 flex self-center justify-self-end">
     <ViewedCheckbox {label} checked={viewedCount === indices.length}
       mixed={viewedCount > 0 && viewedCount < indices.length} {disabled}
       onchange={checked => onreview(indices, checked)} />
@@ -58,9 +58,10 @@ function lineCounts(indices: number[]): Pick<PatchSummary, "added" | "removed"> 
   {#each directory.folders as [name, child] (name)}
     {@const path = parent ? `${ parent }/${ name }` : name}
     {@const { added, removed } = lineCounts(child.descendants)}
-    <div class="relative min-w-0">
+    <div class="grid min-w-0 grid-cols-1 grid-rows-[auto_auto]">
       {@render groupCheckbox(child.descendants, `folder ${ path } in ${ groupLabel }`)}
-      <details class="min-w-0 [&[open]>summary>.closed-folder-icon]:hidden [&:not([open])>summary>.open-folder-icon]:hidden" open>
+      <details class="col-start-1 row-span-2 row-start-1 grid min-w-0 grid-rows-subgrid
+        [&[open]>summary>.closed-folder-icon]:hidden [&:not([open])>summary>.open-folder-icon]:hidden" open>
         <summary class="flex min-h-(--ui-control-height) cursor-pointer items-center gap-1
           rounded-(--ui-control-radius) ps-1 pe-7 text-[0.88rem] font-[650] hover:bg-hover [&::-webkit-details-marker]:hidden" title={path}>
           <Icon icon={folder} class="ui-icon closed-folder-icon text-muted" aria-hidden="true" />
@@ -93,9 +94,9 @@ function lineCounts(indices: number[]): Pick<PatchSummary, "added" | "removed"> 
   {#each groups as [category, subgroups] (category)}
     {@const indices = [...subgroups.values()].flat()}
     {@const { added, removed } = lineCounts(indices)}
-    <div class="relative min-w-0">
+    <div class="grid min-w-0 grid-cols-1 grid-rows-[auto_auto]">
       {@render groupCheckbox(indices, category)}
-      <details class="group" open>
+      <details class="group col-start-1 row-span-2 row-start-1 grid min-w-0 grid-rows-subgrid" open>
         <summary class="flex min-h-(--ui-control-height) cursor-pointer items-center gap-1.5 rounded-(--ui-control-radius)
           bg-group py-1 ps-1.5 pe-7 text-[0.92rem] font-[700] wrap-anywhere text-foreground hover:bg-hover [&::-webkit-details-marker]:hidden"
           aria-label={`${ category }, lines removed ${ removed }, lines added ${ added }`}>
@@ -108,9 +109,9 @@ function lineCounts(indices: number[]): Pick<PatchSummary, "added" | "removed"> 
             {#if subcategory}
               {@const name = `${ category } / ${ subcategory }`}
               {@const { added: subgroupAdded, removed: subgroupRemoved } = lineCounts(files)}
-              <div class="relative ms-2 mt-0.5 min-w-0">
+              <div class="ms-2 mt-0.5 grid min-w-0 grid-cols-1 grid-rows-[auto_auto]">
                 {@render groupCheckbox(files, name)}
-                <details class="group/subcategory" open>
+                <details class="group/subcategory col-start-1 row-span-2 row-start-1 grid min-w-0 grid-rows-subgrid" open>
                   <summary class="flex min-h-(--ui-control-height) cursor-pointer items-center gap-1 rounded-(--ui-control-radius)
                     py-1 ps-0.5 pe-7 text-[0.88rem] font-[650] wrap-anywhere text-muted hover:bg-hover [&::-webkit-details-marker]:hidden">
                     <Icon icon={chevronRight} class="ui-icon size-[14px] group-open/subcategory:rotate-90" aria-hidden="true" />
