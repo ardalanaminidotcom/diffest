@@ -24,6 +24,7 @@ interface Properties {
   checkout: string;
   layout: DiffLayout;
   patches: ReviewPatch[];
+  sizeChange(index: number): number | null;
   busy: boolean;
   onactivefile(index: number): void;
   onreview(index: number): void;
@@ -41,7 +42,7 @@ interface MountedFile {
 }
 
 const {
-  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, patches, busy,
+  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, patches, sizeChange, busy,
   onactivefile, onreview, onstage,
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
@@ -172,6 +173,12 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
         get comparison() {
           return comparison;
         },
+        get binary() {
+          return patches[(entries.get(id) ?? initial).index]?.binary ?? false;
+        },
+        get sizeChange() {
+          return sizeChange((entries.get(id) ?? initial).index);
+        },
         get modes() {
           return patches[(entries.get(id) ?? initial).index]?.modes ?? "";
         },
@@ -227,6 +234,14 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
 onMount(() => {
   const header = root.ownerDocument.createElement("p");
   header.className = "m-0 px-2 pb-2 text-[0.8rem] text-muted";
+  const binaryStyles = new globalThis.CSSStyleSheet();
+
+  // Pierre gives an empty file one row. Keep it measurable for virtualization.
+  binaryStyles.replaceSync(`
+    [data-code] { grid-template-columns: 0 minmax(0, 1fr); }
+    [data-gutter] { visibility: hidden; }
+    [data-line], [data-column-number] { height: 1px; visibility: hidden; }
+  `);
   const options: CodeViewOptions<undefined, undefined> = {
     // Include both 1px borders when CodeView estimates the file height.
     itemMetrics         : { diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 2 },
@@ -264,7 +279,14 @@ onMount(() => {
       }
       if (phase === "mount") {
         const initial = entries.get(id);
-        if (initial) mountControls(host, initial);
+        if (initial) {
+          const shadow = host.shadowRoot;
+          if (shadow) {
+            const styles = shadow.adoptedStyleSheets.filter(sheet => sheet !== binaryStyles);
+            shadow.adoptedStyleSheets = patches[initial.index].binary ? [...styles, binaryStyles] : styles;
+          }
+          mountControls(host, initial);
+        }
       }
       if (pendingFocus === id || retainedFocus) void tick().then(restoreFocus);
       if (hasScrolled && !activeFileSyncQueued) {
