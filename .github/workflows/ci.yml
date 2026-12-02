@@ -80,7 +80,7 @@ jobs:
         run: pnpm test:coverage
 
       - name: Test Desktop release preparation
-        run: node --test scripts/release-desktop.test.mjs
+        run: node --test scripts/*.test.mjs
 
   build:
     name: Build (${{ matrix.name }})

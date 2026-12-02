@@ -62,6 +62,7 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     needs: validate
+    environment: release-signing
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -71,15 +72,15 @@ jobs:
           - platform: macos-arm64
             runner: macos-15
             target: aarch64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
           - platform: macos-x64
             runner: macos-15-intel
             target: x86_64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
           - platform: macos-universal
             runner: macos-15
             target: universal-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
           - platform: windows-arm64
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
@@ -112,7 +113,24 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
           TARGET: ${{ matrix.target }}
           BUNDLES: ${{ matrix.bundles }}
-        run: pnpm --filter @diffest/desktop build --target "$TARGET" --bundles "$BUNDLES" -- --locked
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          DIFFEST_UPDATE_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Set the updater signing key in release-signing}"
+          : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Set the updater signing password in release-signing}"
+          : "${DIFFEST_UPDATE_PUBLIC_KEY:?Set the updater public key in release-signing}"
+          if [[ "$TARGET" == universal-apple-darwin ]]; then
+            export DIFFEST_MACOS_UPDATER_TARGET=darwin-universal
+          fi
+          config=$(node -p 'JSON.stringify({bundle:{createUpdaterArtifacts:true},plugins:{updater:{pubkey:process.env.DIFFEST_UPDATE_PUBLIC_KEY}}})')
+          pnpm --filter @diffest/desktop build --target "$TARGET" --bundles "$BUNDLES" --config "$config" -- --locked 2>&1 | tee "$RUNNER_TEMP/tauri-build.log"
+          # Tauri CLI 2.12.6 warns without failing when the updater keys disagree.
+          if grep -Fq 'does not match the public key from' "$RUNNER_TEMP/tauri-build.log"; then
+            echo "The updater signing key does not match TAURI_SIGNING_PUBLIC_KEY."
+            exit 1
+          fi
 
       - name: Collect Desktop installers
         shell: bash
@@ -126,17 +144,26 @@ jobs:
           mkdir -p dist
           IFS=, read -ra formats <<< "$BUNDLES"
           for format in "${formats[@]}"; do
+            directory=$format
             case "$format" in
+              app) directory=macos; extension=app.tar.gz ;;
               nsis) extension=exe ;;
               appimage) extension=AppImage ;;
               *) extension=$format ;;
             esac
-            packages=(target/"$TARGET"/release/bundle/"$format"/*."$extension")
+            packages=(target/"$TARGET"/release/bundle/"$directory"/*."$extension")
             if [[ "${#packages[@]}" != 1 || ! -s "${packages[0]}" ]]; then
               echo "Expected exactly one non-empty $format package for $PLATFORM."
               exit 1
             fi
-            cp -- "${packages[0]}" "dist/Diffest-Desktop-$VERSION-$PLATFORM.$extension"
+            destination="dist/Diffest-Desktop-$VERSION-$PLATFORM.$extension"
+            cp -- "${packages[0]}" "$destination"
+            case "$format" in
+              app|nsis|msi|appimage)
+                test -s "${packages[0]}.sig"
+                cp -- "${packages[0]}.sig" "$destination.sig"
+                ;;
+            esac
           done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -190,18 +217,20 @@ jobs:
         run: |
           prefix="Diffest-Desktop-$VERSION"
           expected=(
-            "$prefix"-macos-{arm64,x64,universal}.dmg
-            "$prefix"-windows-{arm64,x64}.{exe,msi}
-            "$prefix"-linux-{arm64,x64}.{AppImage,deb,rpm}
+            "$prefix"-macos-{arm64,x64,universal}.{dmg,app.tar.gz,app.tar.gz.sig}
+            "$prefix"-windows-{arm64,x64}.{exe,exe.sig,msi,msi.sig}
+            "$prefix"-linux-{arm64,x64}.{AppImage,AppImage.sig,deb,rpm}
+            latest.json
           )
+          node scripts/desktop-update-manifest.mjs "$VERSION" dist "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RELEASE_TAG" > dist/latest.json
           packages=(dist/*)
           if [[ "${#packages[@]}" != "${#expected[@]}" ]]; then
-            echo "Expected exactly ${#expected[@]} Desktop installers."
+            echo "Expected exactly ${#expected[@]} Desktop release assets."
             exit 1
           fi
           for file in "${expected[@]}"; do
             if [[ ! -s "dist/$file" ]]; then
-              echo "Missing or empty installer: $file"
+              echo "Missing or empty release asset: $file"
               exit 1
             fi
           done
