@@ -185,8 +185,14 @@ const selectedWorktreePatch = $derived(worktreeReview?.[selectedIndex]);
 let error = $state("");
 let busy = $state(false);
 let comparisonUpdate = $state<ComparisonUpdate>("current");
+let localReviewUpdate = $state(false);
+const canRefreshReview = $derived(comparisonUpdate === "available" || localReviewUpdate);
 const comparisonUpdateInterval = 5000;
+const localReviewUpdateInterval = 30_000;
 let checkingUpdate = false;
+let checkingLocalUpdate = false;
+let refreshingReview = $state(false);
+let filesToggleButton: HTMLButtonElement | undefined = $state();
 let filesCollapsed = $state(false);
 const filesAction = $derived(filesCollapsed ? "Open Files sidebar" : "Collapse Files sidebar");
 let projectsCollapsed = $state(false);
@@ -396,6 +402,44 @@ async function checkComparisonUpdate(): Promise<void> {
   }
 }
 
+async function checkLocalReviewUpdate(): Promise<void> {
+  const checkout = activeCheckout;
+  const tab = reviewTab;
+  const current = openReviewState;
+  const history = tab === "commit" ? commitHistory : null;
+  const previous = tab === "range" && current === null ? revisions ?? null : null;
+  if (!revisions || busy || checkingLocalUpdate) return;
+  if (tab !== "worktree" && !history && !previous) return;
+
+  checkingLocalUpdate = true;
+  try {
+    // The worktree check compares patch fingerprints without changing review marks.
+    let available: boolean;
+    if (tab === "worktree") {
+      const changed = await invoke<boolean>("worktree_update", {
+        checkout,
+        fingerprints: current?.kind === "worktree" ? current.patches.map(patch => patch.fingerprint) : [],
+      });
+      available = changed || current === null;
+    } else {
+      const next = await invoke<Revisions>("open_worktree", { checkout });
+      if (previous && previous !== revisions) return;
+      available = previous
+        ? next.currentBranch !== previous.currentBranch || next.headCommit !== previous.headCommit
+        || !samePaths(next.branches, previous.branches) || !samePaths(next.remoteBranches, previous.remoteBranches)
+        || !samePaths(next.syncedRemoteBranches ?? [], previous.syncedRemoteBranches ?? [])
+        : (next.headCommit ?? null) !== history?.tip;
+    }
+    if (busy || checkout !== activeCheckout || current !== openReviewState || tab !== reviewTab) return;
+    if (history && history.tip !== commitHistory?.tip) return;
+    localReviewUpdate = available;
+  } catch {
+    // Keep the last known state when Git is temporarily unavailable.
+  } finally {
+    checkingLocalUpdate = false;
+  }
+}
+
 function checkoutLabel(path: string): string {
   if (!checkoutHomePrefix) return path;
   if (path === checkoutHomePrefix.slice(0, -1) || path === checkoutHomePrefix) return "~";
@@ -410,12 +454,20 @@ onMount(() => {
     ]);
   });
   const timer = globalThis.setInterval(() => void checkComparisonUpdate(), comparisonUpdateInterval);
-  return () => globalThis.clearInterval(timer);
+  const localTimer = globalThis.setInterval(() => {
+    // Worktree probes can regenerate patches, so only poll the foreground window.
+    if (globalThis.document.hasFocus()) void checkLocalReviewUpdate();
+  }, localReviewUpdateInterval);
+  return () => {
+    globalThis.clearInterval(timer);
+    globalThis.clearInterval(localTimer);
+  };
 });
 
 async function leaveReview(): Promise<void> {
   if (openReviewState?.kind === "comparison") await invoke("leave_comparison_review");
   comparisonUpdate = "current";
+  localReviewUpdate = false;
   openReviewState = null;
   layoutOverride = null;
   startFileStream();
@@ -440,6 +492,7 @@ function showWorktreeReview(patches: WorktreePatch[], side = selectedWorktreePat
     kind: "worktree",
     patches,
   };
+  localReviewUpdate = false;
 }
 
 function showComparison(session: ComparisonSession, preserveLayout = false): void {
@@ -452,6 +505,7 @@ function showComparison(session: ComparisonSession, preserveLayout = false): voi
     selection,
   };
   comparisonUpdate = update;
+  if (reviewTab === "range") localReviewUpdate = false;
   startFileStream();
 }
 
@@ -489,6 +543,7 @@ async function displayWorktree(): Promise<void> {
 
 async function updateRevisions(): Promise<void> {
   revisions = await invoke<Revisions>("open_worktree", { checkout: activeCheckout });
+  if (reviewTab === "range") localReviewUpdate = false;
 }
 
 async function loadCommitReview(refreshRevisions = true): Promise<void> {
@@ -509,6 +564,7 @@ async function loadCommitReview(refreshRevisions = true): Promise<void> {
   const selected = history.commits[index];
   if (!selected) await leaveReview();
   await displayCommit(selected?.id ?? "");
+  localReviewUpdate = false;
 }
 
 function selectReviewTab(tab: ReviewTab): void {
@@ -695,16 +751,27 @@ function synchronize(action: GitAction): void {
     if (!fetching && reviewTab === "worktree") await displayWorktree();
     else if (!fetching && reviewTab === "commit") await loadCommitReview(false);
     else await checkComparisonUpdate();
+    if (reviewTab === "range" && openReviewState === null && !gitActionFailed) localReviewUpdate = false;
   });
 }
 
-function refreshComparison(): void {
-  void run(async () => {
-    if (reviewTab === "worktree") await displayWorktree();
-    else if (reviewTab === "commit") await loadCommitReview();
-    else if (range.base && range.target) await displayRange(range, !!comparison);
-    else await updateRevisions();
+async function refreshComparison(button: HTMLButtonElement): Promise<void> {
+  const { document } = globalThis;
+  const hadFocus = document.activeElement === button;
+  await run(async () => {
+    refreshingReview = true;
+    try {
+      if (reviewTab === "worktree") await displayWorktree();
+      else if (reviewTab === "commit") await loadCommitReview();
+      else if (range.base && range.target) await displayRange(range, !!comparison);
+      else await updateRevisions();
+    } finally {
+      refreshingReview = false;
+    }
   });
+  await tick();
+  const lostFocus = hadFocus && !button.isConnected && document.activeElement === document.body;
+  if (lostFocus) filesToggleButton?.focus({ preventScroll: true });
 }
 
 function switchLayout(next: DiffLayout): void {
@@ -764,6 +831,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 <svelte:window bind:innerWidth={windowWidth} onfocus={() => {
   void refreshReviewSettings();
   void checkComparisonUpdate();
+  void checkLocalReviewUpdate();
 }} />
 
 <main class={[
@@ -801,15 +869,16 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <span class="truncate text-muted">Local Git review</span>
       {/if}
       <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-[0.45rem]">
-        {#if revisions}
-          {#if comparisonUpdate === "available" || comparisonUpdate === "branch_deleted"}
-            <span class="text-[0.75rem] whitespace-nowrap text-accent" role="status">
-              {comparisonUpdate === "available" ? "Update available" : "Branch deleted"}
-            </span>
-          {/if}
-          <Button id="worktree-review" variant="quiet" onclick={refreshComparison}
-            aria-label="Refresh review" title="Refresh review" disabled={busy || comparisonUpdate === "branch_deleted"}>
-            <Icon icon={rotateCw} class="ui-icon" aria-hidden="true" />
+        <span class="sr-only" role="status">{canRefreshReview && comparisonUpdate !== "branch_deleted"
+          ? "Review update available" : ""}</span>
+        {#if comparisonUpdate === "branch_deleted"}
+          <span class="text-[0.75rem] whitespace-nowrap text-accent" role="status">Branch deleted</span>
+        {:else if canRefreshReview || refreshingReview}
+          <Button id="worktree-review" class="review-refresh inline-flex shrink-0 items-center gap-1.5"
+            onclick={event => { void refreshComparison(event.currentTarget); }}
+            title="Refresh review" disabled={busy} aria-busy={refreshingReview}>
+            <Icon icon={rotateCw} class={["ui-icon", refreshingReview && "motion-safe:animate-spin"]} aria-hidden="true" />
+            {refreshingReview ? "Refreshing…" : "Refresh"}
           </Button>
         {/if}
         {#if files.length}
@@ -820,7 +889,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     {#if revisions}
       <div class="flex items-center gap-[0.45rem]">
         <GitActions {busy} {syncing} canPull={!!revisions.currentBranch && revisions.hasHead} onaction={synchronize} />
-        <Button variant="quiet" aria-controls="changed-files"
+        <Button variant="quiet" bind:element={filesToggleButton} aria-controls="changed-files"
           aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
           onclick={(event) => {
             event.currentTarget.focus();

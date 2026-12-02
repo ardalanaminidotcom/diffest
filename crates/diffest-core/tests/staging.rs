@@ -23,6 +23,29 @@ fn init(checkout: &Path) {
 }
 
 #[test]
+fn checking_for_worktree_updates_keeps_review_marks() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = temp.path().join("project");
+    init(&checkout);
+    let file = checkout.join("work.txt");
+    fs::write(&file, "committed\n").unwrap();
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "-m", "Initial"]);
+
+    let app = Application::new(temp.path().join("review.sqlite3"));
+    fs::write(&file, "reviewed\n").unwrap();
+    let fingerprint = mark_unstaged(&app, &checkout, "work.txt");
+    let fingerprints = [fingerprint];
+    assert!(!app.worktree_update(&checkout, &fingerprints).unwrap());
+
+    fs::write(&file, "edited\n").unwrap();
+    assert!(app.worktree_update(&checkout, &fingerprints).unwrap());
+
+    fs::write(&file, "reviewed\n").unwrap();
+    assert!(app.open_worktree_review(&checkout).unwrap()[0].reviewed);
+}
+
+#[test]
 fn staging_a_reviewed_addition_preserves_its_mark_and_unrelated_index_entries() {
     let temp = tempfile::tempdir().unwrap();
     let main = temp.path().join("main");
