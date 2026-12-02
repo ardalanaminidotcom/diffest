@@ -53,6 +53,15 @@ impl Application {
         checkout: &Path,
         source: FileDetailsSource,
     ) -> Result<FileDetails, String> {
+        self.file_details_with_preview(checkout, source, true)
+    }
+
+    pub fn file_details_with_preview(
+        &self,
+        checkout: &Path,
+        source: FileDetailsSource,
+        include_preview: bool,
+    ) -> Result<FileDetails, String> {
         let checkout = git::checkout_root(checkout)?;
         match source {
             FileDetailsSource::Comparison {
@@ -86,8 +95,9 @@ impl Application {
                     .or_else(|| legacy.as_ref().filter(|objects| objects.directory.is_dir()));
                 Ok(FileDetails {
                     before: (status != 'A')
-                        .then(|| tree_version(&checkout, &start, before_path, None)),
-                    after: (status != 'D').then(|| tree_version(&checkout, &end, path, objects)),
+                        .then(|| tree_version(&checkout, &start, before_path, None, include_preview)),
+                    after: (status != 'D')
+                        .then(|| tree_version(&checkout, &end, path, objects, include_preview)),
                 })
             }
             FileDetailsSource::Worktree {
@@ -120,21 +130,27 @@ impl Application {
                         &version.mode,
                         &version.object_id,
                         None,
+                        include_preview,
                     )
                 });
                 if patch.file.status == 'U' {
                     return Ok(FileDetails {
                         before,
-                        after: working_version(&checkout, path),
+                        after: working_version(&checkout, path, include_preview),
                     });
                 }
                 Ok(FileDetails {
                     before,
                     after: patch.after.map(|version| match patch.side {
-                        PatchSide::Staged => {
-                            object_version(&checkout, path, &version.mode, &version.object_id, None)
-                        }
-                        PatchSide::Unstaged => working_version(&checkout, path)
+                        PatchSide::Staged => object_version(
+                            &checkout,
+                            path,
+                            &version.mode,
+                            &version.object_id,
+                            None,
+                            include_preview,
+                        ),
+                        PatchSide::Unstaged => working_version(&checkout, path, include_preview)
                             .unwrap_or_else(|| version_details(path, &version.mode, None, None)),
                     }),
                 })
@@ -148,6 +164,7 @@ fn tree_version(
     revision: &str,
     path: &[u8],
     objects: Option<&git::ReviewObjects>,
+    include_preview: bool,
 ) -> FileVersionDetails {
     let entry = git::resolve_tree(checkout, revision, objects).and_then(|tree| {
         git::git_with_objects(
@@ -166,7 +183,7 @@ fn tree_version(
         if let (Some(mode), Some(_), Some(object_id)) =
             (fields.next(), fields.next(), fields.next())
         {
-            return object_version(checkout, path, mode, object_id, objects);
+            return object_version(checkout, path, mode, object_id, objects, include_preview);
         }
     }
     version_details(path, "", None, None)
@@ -178,6 +195,7 @@ fn object_version(
     mode: &str,
     object_id: &str,
     objects: Option<&git::ReviewObjects>,
+    include_preview: bool,
 ) -> FileVersionDetails {
     if mode == GITLINK_MODE {
         return version_details(path, mode, None, None);
@@ -186,14 +204,14 @@ fn object_version(
         .ok()
         .and_then(|size| String::from_utf8_lossy(&size).trim().parse::<u64>().ok());
     let bytes = size
-        .filter(|&size| size <= PREVIEW_LIMIT && mode != SYMLINK_MODE)
+        .filter(|&size| include_preview && size <= PREVIEW_LIMIT && mode != SYMLINK_MODE)
         .and_then(|_| {
             git::git_with_objects(checkout, &["cat-file", "blob", object_id], &[], objects).ok()
         });
     version_details(path, mode, size, bytes.as_deref())
 }
 
-fn working_version(checkout: &Path, path: &[u8]) -> Option<FileVersionDetails> {
+fn working_version(checkout: &Path, path: &[u8], include_preview: bool) -> Option<FileVersionDetails> {
     let file = checkout.join(git::os_path(path).ok()?);
     let parent = file.parent()?.canonicalize().ok()?;
     if !parent.starts_with(checkout) {
@@ -211,7 +229,7 @@ fn working_version(checkout: &Path, path: &[u8]) -> Option<FileVersionDetails> {
         return Some(version_details(path, GITLINK_MODE, None, None));
     }
     let size = metadata.is_file().then(|| metadata.len());
-    let bytes = size.filter(|&size| size <= PREVIEW_LIMIT).and_then(|size| {
+    let bytes = size.filter(|&size| include_preview && size <= PREVIEW_LIMIT).and_then(|size| {
         let mut bytes = Vec::new();
         fs::File::open(file)
             .ok()?
