@@ -1255,7 +1255,8 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
   });
   expect(element(target, "[role='alert']").textContent).toBe("Review the current patch before staging.");
   expect(element(target, `${ files }:nth-of-type(2)`).textContent).toContain("Conflicted");
-  expect(displayedPatch(target, unstagedFile)).toBe(conflict.patch.trimEnd());
+  expect(displayedPatch(target, unstagedFile))
+    .toBe("diff --cc shared.txt\n++<strong data-patch-probe>updated</strong> & text");
   const rawPane = diffPanes(element(target, unstagedFile)).at(0);
   expect(rawPane?.querySelector("[data-patch-probe]")).toBeNull();
   element(target, mark).click();

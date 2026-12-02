@@ -155,7 +155,7 @@ function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
 function mountControls(host: HTMLElement, initial: ReviewEntry): void {
   const { id } = initial;
   const slots = slotsFor(id);
-  host.classList.add("review-file", "block", "rounded-[7px]", "border", "border-divider");
+  host.classList.add("review-file", "block");
   mounted.set(id, {
     slots,
     controls: mount(ReviewFile, {
@@ -163,6 +163,11 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
       props : {
         get entry() {
           return entries.get(id) ?? initial;
+        },
+        get position() {
+          const { index } = entries.get(id) ?? initial;
+          if (index === order[0]) return "first";
+          return index === order.at(-1) ? "last" : "middle";
         },
         host,
         slots,
@@ -225,14 +230,12 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
 }
 
 onMount(() => {
-  const header = root.ownerDocument.createElement("p");
-  header.className = "m-0 px-2 pb-2 text-[0.8rem] text-muted";
   const options: CodeViewOptions<undefined, undefined> = {
-    // Include both 1px borders when CodeView estimates the file height.
+    // Reserve both divider pixels so every file has the same header height.
     itemMetrics         : { diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 2 },
     overflow            : "wrap",
     stickyHeaders       : true,
-    renderCodeViewHeader: () => header,
+    hunkSeparators      : "line-info",
     renderHeaderPrefix  : (file, { item }) => headerSlot(item.id, "prefix"),
     renderHeaderFilenameSuffix(file, { item }) {
       const path = entries.get(item.id)?.file.path ?? "";
@@ -294,14 +297,6 @@ onMount(() => {
         ...options,
         diffStyle: layout,
       });
-    });
-    $effect(() => {
-      if (comparison) {
-        const caption = comparison.mode === "divergence" ? "Changes since divergence" : "Changes between revisions";
-        header.textContent = `${ caption } · ${ comparison.start.slice(0, 7) } ← ${ comparison.end.slice(0, 7) }`;
-      } else {
-        header.textContent = "Uncommitted changes · staged and unstaged";
-      }
     });
     $effect(() => {
       const next = entries;

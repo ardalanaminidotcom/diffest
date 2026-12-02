@@ -14,6 +14,8 @@ interface ReviewPatch extends PatchSummary {
   modes: string;
 }
 
+const rawHunkHeader = /(?<=^|\n)(@{2,}) (?:-\d+(?:,\d+)? )+\+\d+(?:,\d+)? \1(?: [^\r\n]*)?(?:\r?\n|$)/gu;
+
 function parseFiles(patch: string): FileDiffMetadata[] {
   return parsePatchFiles(patch, { throwOnError: true }).flatMap(result => result.files);
 }
@@ -74,7 +76,7 @@ function parseReviewPatch(file: ChangedFile): ReviewPatch {
       type: "file",
       file: {
         name,
-        contents: patch,
+        contents: patch.replaceAll(rawHunkHeader, ""),
         lang    : "text",
       },
     },

@@ -74,6 +74,20 @@
 }
 
 @layer components {
+  .file-stream .review-file {
+    padding-block: 1px;
+  }
+
+  .file-stream .review-file:is([data-review-position="middle"], [data-review-position="last"]) {
+    border-block-start: 1px solid var(--ui-divider);
+    padding-block-start: 0;
+  }
+
+  .file-stream .review-file[data-review-position="last"] {
+    border-block-end: 1px solid var(--ui-divider);
+    padding-block-end: 0;
+  }
+
   .file-stream diffs-container {
     --diffs-bg: var(--ui-canvas);
     --diffs-fg: var(--ui-foreground);
