@@ -1,7 +1,7 @@
 use crate::{ChangedFile, PatchSide, PatchVersion, Revisions, Worktree, WorktreePatch};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fmt::Write as _,
     fs::{self, OpenOptions},
@@ -103,7 +103,7 @@ fn git_with_storage(
             }.into());
         }
         Ok(output)
-    })
+    }, Vec::as_slice)
 }
 
 pub(crate) fn stream_git(
@@ -111,7 +111,7 @@ pub(crate) fn stream_git(
     args: &[&str],
     read: impl FnOnce(ChildStdout) -> Result<(), String>,
 ) -> Result<(), String> {
-    run_git(directory, args, &[], None, None, read).map(|_| ())
+    run_git(directory, args, &[], None, None, read, |_| &[]).map(|_| ())
 }
 
 fn run_git<T>(
@@ -121,6 +121,7 @@ fn run_git<T>(
     index: Option<&Path>,
     objects: Option<&ReviewObjects>,
     read: impl FnOnce(ChildStdout) -> Result<T, String>,
+    failure_output: fn(&T) -> &[u8],
 ) -> Result<(T, Vec<u8>), String> {
     let mut command = Command::new("git");
     command
@@ -136,6 +137,12 @@ fn run_git<T>(
         command
             .env("GIT_TERMINAL_PROMPT", "0")
             .args(["-c", "protocol.ext.allow=never"]);
+    }
+    if matches!(args, ["-c", _, "merge" | "rebase", ..]) {
+        command
+            .env("GIT_EDITOR", "true")
+            .env("GIT_SEQUENCE_EDITOR", "true")
+            .args(["-c", "submodule.recurse=false"]);
     }
     command.args(args).args(paths);
     if let Some(index) = index {
@@ -185,13 +192,20 @@ fn run_git<T>(
     if status.success() || (args.starts_with(&["diff", "--no-index"]) && status.code() == Some(1)) {
         Ok((stdout, stderr))
     } else {
+        let command = if args.starts_with(&["-c"]) { args[2] } else { args[0] };
         let stderr = String::from_utf8_lossy(&stderr);
-        let detail = if stderr.trim().is_empty() {
-            status.to_string()
+        let stdout = if matches!(command, "merge" | "rebase") {
+            let output = failure_output(&stdout);
+            String::from_utf8_lossy(&output[..output.len().min(8192)])
         } else {
-            stderr.trim().into()
+            "".into()
         };
-        Err(format!("Git {}: {detail}", args[0]))
+        let detail = [stderr.trim(), stdout.trim()].into_iter()
+            .filter(|message| !message.is_empty()).collect::<Vec<_>>().join("\n");
+        if detail.is_empty() {
+            return Err(format!("Git {command}: {status}"));
+        }
+        Err(format!("Git {command}: {detail}"))
     }
 }
 
@@ -292,6 +306,38 @@ fn main_worktree(common_directory: &Path, reported: &Path, main_hint: &Path) -> 
 }
 
 pub(crate) fn fetch_branches(checkout: &Path) -> Result<(), String> {
+    check_transport_config(checkout)?;
+    without_hooks(checkout, |run| {
+        run(&[
+            "fetch",
+            "--all",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--no-prune",
+        ])?;
+        // Explicit fetch refspecs can cover local tags; restrict pruning to remote-tracking refs.
+        let stale = run(&[
+            "fetch",
+            "--all",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--dry-run",
+            "--porcelain",
+            "--prune",
+            "--no-prune-tags",
+        ])?;
+        for line in String::from_utf8_lossy(&stale).lines() {
+            if let ["-", old, _, reference] = line.split_whitespace().collect::<Vec<_>>().as_slice()
+                && reference.starts_with("refs/remotes/")
+            {
+                run(&["update-ref", "--no-deref", "-d", reference, old])?;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn check_transport_config(checkout: &Path) -> Result<(), String> {
     check_repository_config(
         checkout,
         |key| {
@@ -307,9 +353,16 @@ pub(crate) fn fetch_branches(checkout: &Path) -> Result<(), String> {
                     && (key.ends_with(b".uploadpack") || key.ends_with(b".vcs")))
                 || (key.starts_with(b"protocol.") && key.ends_with(b".allow"))
         },
-        "Diffest cannot fetch with repository-local Git command or transport overrides.",
-    )?;
-    // Fetch and remote-tracking ref updates must not run checkout-configured hooks.
+        "Diffest cannot fetch or pull with repository-local Git command or transport overrides.",
+    )
+}
+
+type GitRunner<'a> = dyn Fn(&[&str]) -> Result<Vec<u8>, String> + 'a;
+
+fn without_hooks<T>(
+    checkout: &Path,
+    operation: impl FnOnce(&GitRunner<'_>) -> Result<T, String>,
+) -> Result<T, String> {
     let scratch =
         tempfile::tempdir().map_err(|error| format!("Cannot disable Git hooks: {error}"))?;
     let hooks_path = std::path::absolute(scratch.path())
@@ -318,34 +371,161 @@ pub(crate) fn fetch_branches(checkout: &Path) -> Result<(), String> {
         .to_str()
         .ok_or("The temporary Git hooks path is not UTF-8.")?;
     let hooks = format!("core.hooksPath={hooks_path}");
-    let run = |args: &[&str]| {
+    operation(&|args| {
         let mut configured = vec!["-c", hooks.as_str()];
         configured.extend_from_slice(args);
         git(checkout, &configured)
+    })
+}
+
+fn check_checkout_config(checkout: &Path, integrating: bool) -> Result<(), String> {
+    check_repository_config(
+        checkout,
+        |key| {
+            (key.starts_with(b"filter.")
+                && (key.ends_with(b".smudge")
+                    || key.ends_with(b".clean")
+                    || key.ends_with(b".process")))
+                || (integrating
+                    && ((key.starts_with(b"merge.") && key.ends_with(b".driver"))
+                        || (key.starts_with(b"branch.") && key.ends_with(b".mergeoptions"))
+                        || matches!(key, b"gpg.program" | b"gpg.ssh.defaultkeycommand" | b"rebase.instructionformat")
+                        || (key.starts_with(b"gpg.") && key.ends_with(b".program"))))
+        },
+        "Diffest cannot switch branches or pull with repository-local Git command overrides.",
+    )
+}
+
+pub(crate) fn switch_branch(checkout: &Path, reference: &str) -> Result<(), String> {
+    let local = reference.strip_prefix("refs/heads/");
+    let remote = reference.strip_prefix("refs/remotes/");
+    if local.is_none() && remote.is_none() || local.is_some_and(|branch| branch.starts_with('-')) {
+        return Err("Choose a valid local or remote branch.".into());
+    }
+    check_checkout_config(checkout, false)?;
+    git(checkout, &["show-ref", "--verify", "--", reference])?;
+    without_hooks(checkout, |run| {
+        let mut args = vec!["switch", "--no-guess", "--no-recurse-submodules", "--no-overwrite-ignore"];
+        let Some(remote) = remote else {
+            args.extend(["--", local.expect("validated local ref")]);
+            return run(&args).map(|_| ());
+        };
+        if git(checkout, &["symbolic-ref", "--quiet", reference]).is_ok() {
+            return Err("Choose a remote branch rather than a symbolic ref.".into());
+        }
+        let (_, branch) = remote.split_once('/').ok_or("Invalid remote branch.")?;
+        let refs = git(
+            checkout,
+            &["for-each-ref", "--format=%(refname:lstrip=2)%09%(upstream)", "refs/heads/"],
+        )?;
+        let refs = String::from_utf8_lossy(&refs);
+        let branches: BTreeMap<_, _> = refs.lines().filter_map(|line| line.split_once('\t')).collect();
+        if let Some((&tracking, _)) = branches.iter().find(|&(_, upstream)| *upstream == reference) {
+            args.extend(["--", tracking]);
+        } else {
+            // Keep an existing local branch intact if it has a different upstream.
+            let name = if branches.contains_key(branch) || branch.starts_with('-') { remote } else { branch };
+            args.extend(["--track", "-c", name, "--", reference]);
+        }
+        run(&args).map(|_| ())
+    })
+}
+
+pub(crate) fn pull_branch(checkout: &Path, rebase: bool) -> Result<(), String> {
+    let head = git(checkout, &["symbolic-ref", "--quiet", "HEAD"])
+        .map_err(|_| "Pull requires a checked-out branch.".to_owned())?;
+    let reference = std::str::from_utf8(&head)
+        .map_err(|_| "Pull requires a UTF-8 branch name.")?
+        .trim_end_matches('\n');
+    let remote = git(
+        checkout,
+        &["for-each-ref", "--format=%(upstream:remotename)", reference],
+    )?;
+    let remote = std::str::from_utf8(&remote)
+        .map_err(|_| "Pull requires a UTF-8 remote name.")?
+        .trim_end_matches('\n');
+    if remote.is_empty() {
+        return Err("The current branch has no upstream.".into());
+    }
+    check_transport_config(checkout)?;
+    check_checkout_config(checkout, true)?;
+    // Read the tracking reflog before fetch advances it.
+    let fork_point = if rebase {
+        git(checkout, &["merge-base", "--fork-point", "@{upstream}", "HEAD"])
+            .ok()
+            .and_then(|output| String::from_utf8(output).ok())
+            .map(|output| output.trim_end_matches('\n').to_owned())
+    } else {
+        None
     };
-    run(&[
-        "fetch",
-        "--all",
-        "--no-recurse-submodules",
-        "--no-auto-maintenance",
-        "--no-prune",
-    ])?;
-    // Explicit fetch refspecs can cover local tags; restrict pruning to remote-tracking refs.
-    let stale = run(&[
-        "fetch",
-        "--all",
-        "--no-recurse-submodules",
-        "--no-auto-maintenance",
-        "--dry-run",
-        "--porcelain",
-        "--prune",
-        "--no-prune-tags",
-    ])?;
-    for line in String::from_utf8_lossy(&stale).lines() {
-        if let ["-", old, _, reference] = line.split_whitespace().collect::<Vec<_>>().as_slice()
-            && reference.starts_with("refs/remotes/")
+    without_hooks(checkout, |run| {
+        if remote != "." {
+            run(&[
+                "fetch",
+                "--no-prune",
+                "--no-recurse-submodules",
+                "--no-auto-maintenance",
+                "--",
+                remote,
+            ])?;
+        }
+        if git(checkout, &["symbolic-ref", "--quiet", "HEAD"])? != head {
+            return Err("The checked-out branch changed during fetch. Try again.".into());
+        }
+        let upstream = resolve_commit(checkout, "@{upstream}")?;
+        if rebase {
+            let replay_from = fork_point.as_deref().filter(|point| {
+                git(checkout, &["merge-base", "--is-ancestor", point, &upstream]).is_err()
+            }).unwrap_or(&upstream);
+            protect_rebase_paths(checkout, &upstream, replay_from)?;
+            run(&["rebase", "--no-autostash", "--no-update-refs", "--onto", &upstream, replay_from])?;
+        } else {
+            run(&[
+                "merge",
+                "--no-edit",
+                "--no-autostash",
+                "--no-overwrite-ignore",
+                &upstream,
+            ])?;
+        }
+        Ok(())
+    })
+}
+
+fn protect_rebase_paths(checkout: &Path, upstream: &str, replay_from: &str) -> Result<(), String> {
+    let ignored = git(checkout, &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])?;
+    if ignored.is_empty() {
+        return Ok(());
+    }
+    // Rebase can replace ignored files with upstream or replayed paths, including directories.
+    let paths = git(checkout, &["ls-tree", "-r", "--name-only", "-z", upstream])?;
+    let range = format!("{replay_from}..HEAD");
+    let replayed = git(
+        checkout,
+        &["log", "--format=", "--name-only", "--no-renames", "-z", &range],
+    )?;
+    let normalize = |path: &[u8]| path.to_ascii_lowercase();
+    let ignored: BTreeSet<_> = ignored.split(|&byte| byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| normalize(path.strip_suffix(b"/").unwrap_or(path)))
+        .collect();
+    for path in paths.split(|&byte| byte == 0).chain(replayed.split(|&byte| byte == 0)) {
+        if path.is_empty() {
+            continue;
+        }
+        let path = normalize(path);
+        let ancestors = path.iter().enumerate()
+            .filter(|&(_, byte)| *byte == b'/').map(|(index, _)| &path[..index]);
+        let mut prefix = path.clone();
+        prefix.push(b'/');
+        if ignored.contains(&path)
+            || ancestors.into_iter().any(|parent| ignored.contains(parent))
+            || ignored.range(prefix.clone()..).next().is_some_and(|child| child.starts_with(&prefix))
         {
-            run(&["update-ref", "--no-deref", "-d", reference, old])?;
+            return Err(format!(
+                "Pull Rebase would overwrite ignored files at {}. Move them before retrying.",
+                String::from_utf8_lossy(&path),
+            ));
         }
     }
     Ok(())
@@ -449,6 +629,7 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
     let current_branch = git(checkout, &["symbolic-ref", "--quiet", "HEAD"])
         .ok()
         .map(|name| String::from_utf8_lossy(&name).trim_end_matches('\n').into());
+    let head_commit = resolve_commit(checkout, "HEAD").ok();
     Ok(Revisions {
         branches,
         remote_branches: remote_branches.into_iter().map(|(_, name)| name).collect(),
@@ -459,7 +640,8 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
         tags,
         default_branch,
         current_branch,
-        has_head: resolve_commit(checkout, "HEAD").is_ok(),
+        has_head: head_commit.is_some(),
+        head_commit,
     })
 }
 

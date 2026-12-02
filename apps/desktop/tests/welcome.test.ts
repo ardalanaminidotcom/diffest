@@ -333,7 +333,7 @@ it("loads the selected worktree when pressing its option blurs the picker", asyn
   expect(options.hidden).toBe(false);
   linkedOption.click();
   await vi.waitFor(() => {
-    expect(trigger.textContent).toContain("topic");
+    expect(trigger.textContent).toContain("demo-worktree");
     expect(invoke).toHaveBeenCalledWith("open_worktree_review", { checkout: linked.path });
   });
   expect(options.hidden).toBe(true);
@@ -397,11 +397,11 @@ it("lists projects by main checkout and switches their worktrees from the header
   await vi.waitFor(() => expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path }));
 
   await chooseWorktree(target, linked.path);
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("topic"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("demo-worktree"));
   expect(element(target, "#worktree-picker").getAttribute("aria-expanded")).toBe("false");
 
   projectButton(otherCheckout).click();
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("stable"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("Main checkout"));
   const picker = await openWorktreePicker(target);
   const choices = element(target, "#worktree-picker-options");
   expect([...choices.querySelectorAll("button")].map(button => button.title)).toEqual([otherCheckout]);
@@ -422,10 +422,10 @@ it("lists projects by main checkout and switches their worktrees from the header
   expect(document.activeElement).toBe(picker);
 
   first.click();
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("topic"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("demo-worktree"));
 
   projectButton(otherCheckout).click();
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("stable"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("Main checkout"));
   revisionCommands.mockRejectedValueOnce("Remembered checkout is missing")
     .mockRejectedValueOnce("Main checkout is missing");
   first.click();
@@ -751,7 +751,7 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
   expect(target.querySelector("[role='alert']")).toBeNull();
   element(target, addCheckout).click();
   await vi.waitFor(() => {
-    expect(element(target, "#worktree-picker").textContent).toContain("topic");
+    expect(element(target, "#worktree-picker").textContent).toContain("demo-worktree");
   });
   expect(commands).toHaveBeenCalledWith("open_worktree", { checkout: linked.path });
   expect(invoke).toHaveBeenCalledWith("read_category_settings", {
@@ -760,7 +760,7 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
   });
 
   await chooseWorktree(target, main.path);
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("main"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("Main checkout"));
   expect(commands).toHaveBeenCalledWith("open_worktree", { checkout: main.path });
 
   await chooseBase(target, "refs/heads/main");
@@ -847,7 +847,7 @@ it("reopens a registered project and reports a comparison error", async () => {
   expect(target.textContent).toContain("Checkout is missing");
   element(target, "#projects button[aria-label='Add checkout']").click();
   await vi.waitFor(() => {
-    expect(element(target, "#worktree-picker").textContent).toContain("Detached HEAD");
+    expect(element(target, "#branch-picker").textContent).toContain("Detached HEAD");
   });
   expect(target.querySelectorAll(projectRow)).toHaveLength(2);
   await chooseBase(target, "refs/heads/topic");
@@ -1219,17 +1219,20 @@ it("fetches remote branches in Range without rerunning the current comparison", 
   const target = render();
   await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
   element(target, projectRow).click();
-  const picker = "#review-panel-range";
+  const status = "#git-action-status";
   await vi.waitFor(() => expect(element(target, "#target").textContent.trim()).toBe("HEAD"));
-  const fetch = [...target.querySelectorAll<HTMLButtonElement>(`${ picker } button`)]
-    .find(button => button.textContent.trim() === "Fetch branches")!;
+  const fetch = element(target, "#fetch-branches");
   const release = "#target-options [role=option][value='refs/remotes/origin/release']";
   fetch.click();
   await vi.waitFor(() => expect(target.querySelector(release)).toBeTruthy());
   expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path });
-  expect(element(target, picker).textContent).toContain("One remote could not be reached");
+  expect(element(target, status).textContent).toContain("One remote could not be reached");
+  expect(element(target, status).closest(".app-bar")).toBeNull();
+  element(target, "[aria-label='Dismiss Git notification']").click();
+  flushSync();
+  expect(element(target, status).textContent).toBe("");
   fetch.click();
-  await vi.waitFor(() => expect(element(target, picker).textContent).toContain("Branches updated."));
+  await vi.waitFor(() => expect(element(target, status).textContent).toContain("Branches updated."));
   expect(revisionCommands).toHaveBeenLastCalledWith("fetch_revisions", { checkout: main.path });
   expect(element(target, "#target").textContent.trim()).toBe("HEAD");
   selectPickerOption(target, "#target", "refs/remotes/origin/release");
@@ -1239,6 +1242,68 @@ it("fetches remote branches in Range without rerunning the current comparison", 
     target  : "refs/remotes/origin/release",
     mode    : "divergence",
   }));
+});
+
+it("shows detached HEAD, switches branches, and pulls the checked-out branch", async () => {
+  const attached = {
+    ...revisions,
+    currentBranch: "refs/heads/topic",
+  };
+  revisionCommands
+    .mockResolvedValueOnce([project])
+    .mockResolvedValueOnce({
+      ...revisions,
+      headCommit    : "7ac91d2b5f",
+      remoteBranches: ["origin/topic"],
+    })
+    .mockResolvedValue(attached);
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  const branch = await vi.waitFor(() => {
+    const picker = element(target, "#branch-picker");
+    expect(picker.textContent.trim()).toBe("7ac91d2");
+    expect(picker.getAttribute("aria-disabled")).toBe("false");
+    return picker;
+  });
+  const actions = "#git-actions-options";
+  element(target, "#git-actions").click();
+  for (const option of ["pull", "rebase"]) {
+    const button = element(target, `${ actions } [value="${ option }"]`);
+    expect(button.hasAttribute("disabled")).toBe(true);
+  }
+  flushSync();
+  element(target, "#git-actions").click();
+  flushSync();
+  const filesToggle = element(target, ".app-bar [aria-controls=changed-files]");
+  filesToggle.click();
+  selectPickerOption(target, "#branch-picker", "refs/remotes/origin/topic");
+  await vi.waitFor(() => {
+    expect(branch.textContent.trim()).toBe("topic");
+    expect(branch.getAttribute("aria-disabled")).toBe("false");
+  });
+  expect(revisionCommands).toHaveBeenCalledWith("switch_branch", {
+    checkout: main.path,
+    branch  : "refs/remotes/origin/topic",
+  });
+  expect(filesToggle.getAttribute("aria-expanded")).toBe("false");
+
+  for (const rebase of [false, true]) {
+    element(target, "#git-actions").click();
+    flushSync();
+    element(target, `${ actions } [value="${ rebase ? "rebase" : "pull" }"]`).click();
+    flushSync();
+    // eslint-disable-next-line no-await-in-loop -- Wait for each action to finish before opening the menu again.
+    await vi.waitFor(() => {
+      expect(revisionCommands).toHaveBeenLastCalledWith("pull_revisions", {
+        checkout: main.path,
+        rebase,
+      });
+      expect(element(target, "#git-actions").getAttribute("aria-disabled")).toBe("false");
+    });
+  }
+  expect(element(target, "#fetch-branches").textContent.trim()).toBe("Fetch");
 });
 
 it("saves the displayed comparison and resumes shared review progress from another worktree", async () => {

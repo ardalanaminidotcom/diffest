@@ -17,11 +17,14 @@ import type {
   WorktreePatch,
 } from "../lib/revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import gitBranch from "@iconify-icons/lucide/git-branch";
+import gitCommitHorizontal from "@iconify-icons/lucide/git-commit-horizontal";
 import panelLeft from "@iconify-icons/lucide/panel-left";
 import panelRight from "@iconify-icons/lucide/panel-right";
 import plus from "@iconify-icons/lucide/plus";
 import rotateCw from "@iconify-icons/lucide/rotate-cw";
 import settingsIcon from "@iconify-icons/lucide/settings";
+import x from "@iconify-icons/lucide/x";
 import { invoke } from "@tauri-apps/api/core";
 import { onMount, tick, untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -38,12 +41,14 @@ import { type FileDetails, fileDetailsSource, fileName, fileSizeChange } from ".
 import { directoryTree, hierarchyOrder } from "../lib/file-hierarchy.js";
 import { fileIcon, typescript } from "../lib/file-icons.js";
 import FileSizeChange from "../lib/file-size-change.svelte";
+import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { parseReviewPatch } from "../lib/patch.js";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
 import Button from "../lib/ui/button.svelte";
 import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
+import Picker from "../lib/ui/picker.svelte";
 import ViewedCheckbox from "../lib/ui/viewed-checkbox.svelte";
 import WorkspaceBrand from "../lib/workspace-brand.svelte";
 import WorktreePicker from "../lib/worktree-picker.svelte";
@@ -108,7 +113,37 @@ let range = $state<ReviewSelection>({
   target: "HEAD",
   mode  : "between",
 });
-let fetchStatus = $state("");
+const checkoutBranches = $derived([
+  {
+    label  : "Local branches",
+    choices: (revisions?.branches ?? []).map(branch => ({
+      value: `refs/heads/${ branch }`,
+      label: branch,
+    })),
+  },
+  {
+    label  : "Remote branches",
+    choices: [...revisions?.remoteBranches ?? [], ...revisions?.syncedRemoteBranches ?? []].toSorted().map(branch => ({
+      value: `refs/remotes/${ branch }`,
+      label: branch,
+    })),
+  },
+].filter(group => group.choices.length > 0));
+const branchLabel = $derived(revisions?.currentBranch?.replace(/^refs\/heads\//u, "")
+  ?? revisions?.headCommit?.slice(0, 7) ?? "Detached HEAD");
+let gitActionStatus = $state("");
+let gitActionFailed = $state(false);
+let syncing = $state(false);
+
+$effect(() => {
+  if (!gitActionStatus || gitActionFailed) return;
+
+  const notificationDuration = 4000;
+  const timeout = globalThis.setTimeout(() => {
+    gitActionStatus = "";
+  }, notificationDuration);
+  return () => globalThis.clearTimeout(timeout);
+});
 let openReviewState = $state<OpenReview | null>(null);
 let comparison = $derived(openReviewState?.kind === "comparison" ? openReviewState.comparison : null);
 let review = $derived(openReviewState?.kind === "comparison" ? openReviewState.progress : null);
@@ -456,8 +491,8 @@ async function updateRevisions(): Promise<void> {
   revisions = await invoke<Revisions>("open_worktree", { checkout: activeCheckout });
 }
 
-async function loadCommitReview(): Promise<void> {
-  await updateRevisions();
+async function loadCommitReview(refreshRevisions = true): Promise<void> {
+  if (refreshRevisions) await updateRevisions();
   const history = await invoke<CommitHistoryPage>("open_commit_history", {
     checkout: activeCheckout,
     selected: selectedCommit || null,
@@ -506,7 +541,7 @@ async function showCheckout(checkout: string, projectId: number, nextRevisions: 
   filesCollapsed = false;
   revisions = nextRevisions;
   activeCheckout = checkout;
-  fetchStatus = "";
+  gitActionStatus = "";
   activeProjectId = projectId;
   lastCheckouts.set(projectId, checkout);
   const { defaultBranch, currentBranch } = nextRevisions;
@@ -605,19 +640,61 @@ function markFiles(displayed: Comparison, indices: number[], reviewed: boolean):
   });
 }
 
-function fetchBranches(): void {
-  void run(async () => {
-    fetchStatus = "Fetching…";
-    try {
-      revisions = await invoke<Revisions>("fetch_revisions", { checkout: activeCheckout });
-      fetchStatus = "Branches updated.";
-    } catch (error_) {
-      fetchStatus = String(error_);
+function switchBranch(reference: string): void {
+  const projectId = activeProjectId;
+  if (reference === revisions?.currentBranch || typeof projectId !== "number") return;
 
-      // Another remote may have succeeded before Git reported the error.
-      revisions = await invoke<Revisions>("open_worktree", { checkout: activeCheckout }).catch(() => revisions);
+  const checkout = activeCheckout;
+  void run(async () => {
+    const next = await invoke<Revisions>("switch_branch", {
+      checkout,
+      branch: reference,
+    });
+    const worktree = projects.find(project => project.id === projectId)?.worktrees.find(item => item.path === checkout);
+    if (worktree) worktree.branch = next.currentBranch?.replace(/^refs\/heads\//u, "") ?? null;
+    revisions = next;
+    gitActionStatus = "";
+    await leaveReview();
+    if (reviewTab === "worktree") {
+      await displayWorktree();
+    } else if (reviewTab === "commit") {
+      selectedCommit = "";
+      await loadCommitReview(false);
+    } else {
+      await displayRange(range);
     }
-    await checkComparisonUpdate();
+  });
+}
+
+function synchronize(action: GitAction): void {
+  const fetching = action === "fetch";
+  if (!fetching && (!revisions?.currentBranch || !revisions.hasHead)) return;
+
+  void run(async () => {
+    gitActionStatus = "";
+    gitActionFailed = false;
+    syncing = true;
+    const checkout = activeCheckout;
+    try {
+      revisions = fetching
+        ? await invoke<Revisions>("fetch_revisions", { checkout })
+        : await invoke<Revisions>("pull_revisions", {
+            checkout,
+            rebase: action === "rebase",
+          });
+      gitActionStatus = fetching ? "Branches updated." : "Branch updated.";
+    } catch (error_) {
+      gitActionFailed = true;
+      gitActionStatus = String(error_);
+
+      // Git may have fetched refs or changed the worktree before failing.
+      revisions = await invoke<Revisions>("open_worktree", { checkout }).catch(() => revisions);
+    } finally {
+      syncing = false;
+    }
+    if (!fetching && reviewTab === "worktree") await displayWorktree();
+    else if (!fetching && reviewTab === "commit") await loadCommitReview(false);
+    else await checkComparisonUpdate();
   });
 }
 
@@ -706,6 +783,17 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <span class="max-w-[min(14rem,17vw)] truncate font-[650] text-foreground" title={project.name}>{project.name}</span>
         <WorktreePicker {project} checkout={activeCheckout} {checkoutLabel} {busy}
           onselect={path => { void run(() => openWorktree(path, project.id)); }} />
+        {#if revisions}
+          <Picker id="branch-picker" label="Branch" value={revisions.currentBranch ?? ""} groups={checkoutBranches}
+            placeholder={branchLabel} disabled={busy || checkoutBranches.length === 0} minMenuWidth={224}
+            title={revisions.currentBranch ? branchLabel : `Detached HEAD · ${ revisions.headCommit ?? branchLabel }`}
+            class={revisions.currentBranch ? "max-w-[min(16rem,24vw)]" : "max-w-[min(16rem,24vw)] [&_.ui-picker-value]:font-mono"}
+            onselect={switchBranch}>
+            {#snippet icon()}
+              <Icon icon={revisions?.currentBranch ? gitBranch : gitCommitHorizontal} class="ui-icon" aria-hidden="true" />
+            {/snippet}
+          </Picker>
+        {/if}
       {:else}
         <span class="truncate text-muted">Local Git review</span>
       {/if}
@@ -727,16 +815,35 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       </div>
     </div>
     {#if revisions}
-      <Button variant="icon" aria-controls="changed-files"
-        aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
-        onclick={(event) => {
-          event.currentTarget.focus();
-          filesCollapsed = !filesCollapsed;
-        }}>
-        <Icon icon={panelRight} class="ui-icon" aria-hidden="true" />
-      </Button>
+      <div class="flex items-center gap-[0.45rem]">
+        <GitActions {busy} {syncing} canPull={!!revisions.currentBranch && revisions.hasHead} onaction={synchronize} />
+        <Button variant="icon" aria-controls="changed-files"
+          aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
+          onclick={(event) => {
+            event.currentTarget.focus();
+            filesCollapsed = !filesCollapsed;
+          }}>
+          <Icon icon={panelRight} class="ui-icon" aria-hidden="true" />
+        </Button>
+      </div>
     {/if}
   </header>
+
+  <div class="pointer-events-none fixed right-3 bottom-3 z-20 w-fit max-w-[min(24rem,calc(100vw-1.5rem))]">
+    <div class={[
+      "flex items-start gap-2 rounded-md border bg-surface p-2 shadow-md",
+      gitActionStatus ? "pointer-events-auto" : "sr-only",
+      gitActionFailed ? "border-removed-ink" : "border-divider",
+    ]}>
+      <p id="git-action-status" class="m-0 max-h-40 min-w-0 flex-1 overflow-auto px-1 py-1.5 whitespace-pre-wrap wrap-anywhere"
+        role={gitActionFailed ? "alert" : "status"}>{gitActionStatus}</p>
+      {#if gitActionStatus}
+        <Button variant="quiet" aria-label="Dismiss Git notification" onclick={() => { gitActionStatus = ""; }}>
+          <Icon icon={x} class="ui-icon" aria-hidden="true" />
+        </Button>
+      {/if}
+    </div>
+  </div>
 
   <div class="col-start-1 row-[1/-1] min-h-0 min-w-0 overflow-clip">
     <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface"
@@ -828,7 +935,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                   pages,
                 };
               }}
-              {busy} {fetchStatus} onselect={selectReviewTab} oncompare={compare} oncommit={chooseCommit} onfetch={fetchBranches} />
+              {busy} onselect={selectReviewTab} oncompare={compare} oncommit={chooseCommit} />
             <header class="sticky top-0 z-1 border-be border-divider bg-surface px-3 pt-3 pb-2">
               <div class="flex items-center gap-[0.4rem]">
                 <strong>Files <span class="font-normal text-muted">{files.length}</span></strong>

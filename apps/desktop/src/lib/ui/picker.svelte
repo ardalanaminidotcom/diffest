@@ -11,6 +11,7 @@ export interface Choice {
   detail?: string;
   hint?: string;
   title?: string;
+  disabled?: boolean;
   searchText?: string;
 }
 
@@ -41,6 +42,8 @@ interface Properties {
   class?: string;
   minMenuWidth?: number;
   iconOnly?: boolean;
+  actionMenu?: boolean;
+  displayValue?: string;
   icon?: Snippet;
   optionIcon?: Snippet<[Choice]>;
   trigger?: HTMLButtonElement;
@@ -50,11 +53,15 @@ interface Properties {
 
 let {
   id, label, value, groups, placeholder = "", disabled = false, title, class: classes,
-  minMenuWidth = 0, iconOnly = false,
+  minMenuWidth = 0, iconOnly = false, actionMenu = false, displayValue,
   icon, optionIcon, trigger = $bindable(), onselect,
 }: Properties = $props();
 const selected = $derived(groups.flatMap(group => group.choices).find(choice => choice.value === value));
 const searchGroup = $derived(groups.find(group => group.search));
+const popupRole = $derived.by(() => {
+  if (actionMenu) return "menu";
+  return searchGroup ? "dialog" : "listbox";
+});
 const descriptionIds = $derived(searchGroup && selected?.detail ? `${ id }-value ${ id }-detail` : `${ id }-value`);
 let root: HTMLDivElement;
 let menu: HTMLDivElement;
@@ -104,7 +111,7 @@ function dismissOutside(event: PointerEvent): void {
 }
 
 function options(): HTMLButtonElement[] {
-  return [...menu.querySelectorAll<HTMLButtonElement>("button.ui-picker-option")];
+  return [...menu.querySelectorAll<HTMLButtonElement>("button.ui-picker-option:not(:disabled)")];
 }
 
 async function show(): Promise<void> {
@@ -194,7 +201,7 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     const match = ordered.find(item => item.dataset.label?.startsWith(prefix));
     next = match ? items.indexOf(match) : -1;
   }
-  if (typeof next !== "number") return;
+  if (typeof next !== "number" || items.length === 0) return;
 
   event.preventDefault();
   items[next]?.focus({ preventScroll: true });
@@ -208,8 +215,9 @@ $effect(() => {
 
 {#snippet choiceButtons(choices: Choice[], standalone = false)}
   {#each choices as choice (choice.value)}
-    <button class="ui-picker-option" type="button" tabindex="-1" value={choice.value}
-      {...standalone ? { "aria-pressed": choice.value === value } : { role: "option", "aria-selected": choice.value === value }}
+    {@const attributes = standalone ? { "aria-pressed": choice.value === value } : { role: "option", "aria-selected": choice.value === value }}
+    <button class="ui-picker-option" type="button" tabindex="-1" value={choice.value} disabled={choice.disabled}
+      {...actionMenu ? { role: "menuitem" } : attributes}
       data-label={choice.label.toLocaleLowerCase()} title={choice.title ?? choice.label}
       onkeydown={navigate} onclick={() => choose(choice.value)}>
       {@render optionIcon?.(choice)}
@@ -222,7 +230,7 @@ $effect(() => {
           <small class={searchGroup ? "block font-mono text-[0.82rem] wrap-anywhere text-muted" : "ui-picker-detail"}>{choice.detail}</small>
         {/if}
       </span>
-      {#if choice.value === value}
+      {#if !actionMenu && choice.value === value}
         <Icon icon={check} class="ui-icon ui-picker-check" aria-hidden="true" />
       {/if}
     </button>
@@ -240,17 +248,17 @@ $effect(() => {
     if (event.relatedTarget instanceof globalThis.Node && !root.contains(event.relatedTarget)) close();
   }}>
   <Button {id} variant={iconOnly ? "icon" : "default"} class={iconOnly ? "" : "ui-picker-trigger"} aria-label={label}
-    aria-haspopup={searchGroup ? "dialog" : "listbox"} aria-expanded={open} aria-controls={`${ id }-options`}
+    aria-haspopup={popupRole} aria-expanded={open} aria-controls={`${ id }-options`}
     tabindex={disabled ? -1 : 0} aria-describedby={iconOnly ? undefined : descriptionIds} aria-disabled={disabled}
     title={title ?? (searchGroup ? selected?.title : undefined)} bind:element={trigger}
     onkeydown={navigate} onclick={() => { if (open) close(true); else void show(); }}>
     {@render icon?.()}
-    {#if !iconOnly}<span id={`${ id }-value`} class="ui-picker-value">{selected?.label ?? placeholder}</span>{/if}
+    {#if !iconOnly}<span id={`${ id }-value`} class="ui-picker-value">{displayValue ?? selected?.label ?? placeholder}</span>{/if}
     <Icon icon={chevronDown} class={["ui-icon ui-picker-chevron", open && "rotate-180"]} aria-hidden="true" />
   </Button>
   {#if searchGroup && selected?.detail}<span id={`${ id }-detail`} hidden>{selected.detail}</span>{/if}
   <div id={`${ id }-options`} class={["ui-picker-menu", open && searchGroup && "flex flex-col"]}
-    role={searchGroup ? "dialog" : "listbox"} aria-label={label} hidden={!open} bind:this={menu}
+    role={popupRole} aria-label={label} hidden={!open} bind:this={menu}
     style:left={`${ left }px`} style:top={`${ top }px`} style:width={`${ width }px`} style:max-height={`${ maxHeight }px`}>
     {#each groups as group (group.label)}
       {#if group === searchGroup && group.search}

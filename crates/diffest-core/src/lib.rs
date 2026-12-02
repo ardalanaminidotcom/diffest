@@ -70,6 +70,7 @@ pub struct Revisions {
     pub default_branch: Option<String>,
     pub current_branch: Option<String>,
     pub has_head: bool,
+    pub head_commit: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -298,6 +299,19 @@ impl Application {
     pub fn fetch_revisions(&self, checkout: &Path) -> Result<Revisions, String> {
         let checkout = self.require_registered_checkout(checkout, false)?;
         git::fetch_branches(&checkout)?;
+        self.check_deleted_reviews(&checkout)?;
+        git::revisions(&checkout)
+    }
+
+    pub fn switch_branch(&self, checkout: &Path, branch: &str) -> Result<Revisions, String> {
+        let checkout = self.require_registered_checkout(checkout, false)?;
+        git::switch_branch(&checkout, branch)?;
+        git::revisions(&checkout)
+    }
+
+    pub fn pull_revisions(&self, checkout: &Path, rebase: bool) -> Result<Revisions, String> {
+        let checkout = self.require_registered_checkout(checkout, false)?;
+        git::pull_branch(&checkout, rebase)?;
         self.check_deleted_reviews(&checkout)?;
         git::revisions(&checkout)
     }
