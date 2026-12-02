@@ -1,5 +1,7 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import fileText from "@iconify-icons/lucide/file-text";
 import { tick, untrack } from "svelte";
 import {
   type CategoryRule,
@@ -228,7 +230,7 @@ const fieldLabel = "box-border w-[32%] pe-[0.35rem] text-[0.8rem] wrap-anywhere"
     {/if}
   {/if}
   <p class="mbs-5 mbe-2 flex items-start gap-[0.4rem] text-[0.82rem] text-muted">
-    <svg class="size-[0.95rem] flex-none stroke-current stroke-[1.4]" aria-hidden="true" viewBox="0 0 16 16" fill="none"><path d="M4 2h5l3 3v9H4zM9 2v3h3M6 8h4m-4 3h4" /></svg>
+    <Icon icon={fileText} class="size-[0.95rem] flex-none" aria-hidden="true" />
     <code class="wrap-anywhere">{tier.path}</code>
   </p>
 </form>

@@ -16,6 +16,9 @@ export interface ChoiceGroup {
 </script>
 
 <script lang="ts">
+import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import check from "@iconify-icons/lucide/check";
+import chevronDown from "@iconify-icons/lucide/chevron-down";
 import { type Snippet, tick } from "svelte";
 import Button from "./button.svelte";
 
@@ -179,7 +182,7 @@ $effect(() => {
     onkeydown={navigate} onclick={() => { if (open) close(true); else void show(); }}>
     {@render icon?.()}
     {#if !iconOnly}<span id={`${ id }-value`} class="ui-picker-value">{selected?.label ?? placeholder}</span>{/if}
-    <svg class={["ui-icon ui-picker-chevron", open && "rotate-180"]} aria-hidden="true" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4" /></svg>
+    <Icon icon={chevronDown} class={["ui-icon ui-picker-chevron", open && "rotate-180"]} aria-hidden="true" />
   </Button>
   <div id={`${ id }-options`} class="ui-picker-menu" role="listbox" aria-label={label} hidden={!open} bind:this={menu}
     style:left={`${ left }px`} style:top={`${ top }px`} style:width={`${ width }px`} style:max-height={`${ maxHeight }px`}>
@@ -198,7 +201,7 @@ $effect(() => {
               {#if choice.detail}<small class="ui-picker-detail">{choice.detail}</small>{/if}
             </span>
             {#if choice.value === value}
-              <svg class="ui-icon ui-picker-check" aria-hidden="true" viewBox="0 0 16 16"><path d="m3 8 3 3 7-7" /></svg>
+              <Icon icon={check} class="ui-icon ui-picker-check" aria-hidden="true" />
             {/if}
           </button>
         {/each}
