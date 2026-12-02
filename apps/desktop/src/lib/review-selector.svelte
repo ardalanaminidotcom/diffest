@@ -1,6 +1,10 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { ReviewSelection, ReviewTab, Revisions, WorktreePatch } from "./revisions.js";
+import type {
+  CommitHistoryPage, CommitHistoryWindow, ReviewSelection, ReviewTab, Revisions, WorktreePatch,
+} from "./revisions.js";
+import CommitHistory from "./commit-history.svelte";
+import { selectionIndex } from "./selection-index.js";
 import Button from "./ui/button.svelte";
 import Picker from "./ui/picker.svelte";
 
@@ -8,7 +12,11 @@ interface Properties {
   tab: ReviewTab;
   revisions: Revisions;
   range: ReviewSelection;
+  checkout: string;
   commit: string;
+  commitHistory: CommitHistoryWindow | null;
+  historyVersion: number;
+  onhistorypages(pages: CommitHistoryPage[]): void;
   patches: WorktreePatch[] | null;
   busy: boolean;
   fetchStatus: string;
@@ -19,7 +27,8 @@ interface Properties {
 }
 
 const {
-  tab, revisions, range, commit, patches, busy, fetchStatus, onselect, oncompare, oncommit, onfetch,
+  tab, revisions, range, checkout, commit, commitHistory, historyVersion, onhistorypages, patches,
+  busy, fetchStatus, onselect, oncompare, oncommit, onfetch,
 }: Properties = $props();
 
 const { base, target, mode } = $derived(range);
@@ -43,7 +52,7 @@ const staged = $derived(patches?.filter(patch => patch.side === "staged").length
 const unstaged = $derived((patches?.length ?? 0) - staged);
 const branches = $derived([
   {
-    choices: revisions.commits.length > 0
+    choices: revisions.hasHead
       ? [
           {
             value: "HEAD",
@@ -67,35 +76,10 @@ const branches = $derived([
     })),
   },
 ].filter(group => group.choices.length));
-const commitDate = new Intl.DateTimeFormat([], { dateStyle: "medium" });
 let tabList: HTMLDivElement | null = $state(null);
-let commitList: HTMLDivElement | null = $state(null);
-
-function formatCommitDate(timestamp: number | null): string {
-  if (timestamp === null) return "";
-
-  const millisecondsPerSecond = 1000;
-  const date = new Date(timestamp * millisecondsPerSecond);
-  return Number.isNaN(date.getTime()) ? "" : commitDate.format(date);
-}
-
-function selectionIndex(event: KeyboardEvent, index: number, count: number): number | null {
-  const next = {
-    ArrowLeft : (index + count - 1) % count,
-    ArrowUp   : (index + count - 1) % count,
-    ArrowRight: (index + 1) % count,
-    ArrowDown : (index + 1) % count,
-    Home      : 0,
-    End       : count - 1,
-  }[event.key];
-  if (typeof next !== "number" || busy) return null;
-
-  event.preventDefault();
-  return next;
-}
 
 function moveTab(event: KeyboardEvent, index: number): void {
-  if (event.key === "ArrowUp" || event.key === "ArrowDown") return;
+  if (busy || event.key === "ArrowUp" || event.key === "ArrowDown") return;
   const next = selectionIndex(event, index, tabs.length);
   if (next === null) return;
 
@@ -104,18 +88,6 @@ function moveTab(event: KeyboardEvent, index: number): void {
 
   tabList?.querySelector<HTMLButtonElement>(`#review-tab-${ item.id }`)?.focus();
   onselect(item.id);
-}
-
-function moveCommit(event: KeyboardEvent, index: number): void {
-  const next = selectionIndex(event, index, revisions.commits.length);
-  if (next === null) return;
-
-  const item = revisions.commits[next];
-  if (!item) return;
-
-  const button = commitList?.querySelectorAll("button").item(next);
-  button?.focus();
-  oncommit(item.id);
 }
 
 function changeBranch(value: string, endpoint: "base" | "target"): void {
@@ -152,14 +124,14 @@ function branchLabel(value: string): string {
   <div id="review-panel-range" role="tabpanel" aria-labelledby="review-tab-range" hidden={tab !== "range"}>
     <div class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-[0.45rem] gap-y-[0.32rem] text-[0.9rem]">
       <label for="base" class="text-muted">Base</label>
-      <Picker id="base" label="Base" value={base} groups={branches} disabled={busy || !revisions.commits.length}
+      <Picker id="base" label="Base" value={base} groups={branches} disabled={busy || !branches.length}
         placeholder={branchLabel(base)} onselect={value => changeBranch(value, "base")} />
       <label for="target" class="text-muted">Target</label>
-      <Picker id="target" label="Target" value={target} groups={branches} disabled={busy || !revisions.commits.length}
+      <Picker id="target" label="Target" value={target} groups={branches} disabled={busy || !branches.length}
         placeholder={branchLabel(target)} onselect={value => changeBranch(value, "target")} />
     </div>
     <label class="mt-[0.45rem] flex items-center gap-[0.35rem] text-[0.9rem]">
-      <input class="ui-checkbox" type="checkbox" checked={mode === "divergence"} disabled={busy || !revisions.commits.length}
+      <input class="ui-checkbox" type="checkbox" checked={mode === "divergence"} disabled={busy || !branches.length}
         onclick={event => {
           event.preventDefault();
           oncompare({
@@ -180,23 +152,15 @@ function branchLabel(value: string): string {
 
   <div id="review-panel-commit" role="tabpanel" aria-labelledby="review-tab-commit" hidden={tab !== "commit"}>
     {#if tab === "commit"}
-      <strong id="recent-commits">Recent commits</strong>
-      {#if revisions.commits.length}
-        <div class="-mx-[0.2rem] mt-1 grid max-h-36 gap-px overflow-auto px-[0.2rem] py-px"
-          role="radiogroup" aria-labelledby="recent-commits" bind:this={commitList}>
-          {#each revisions.commits as item, index (item.id)}
-            {@const date = formatCommitDate(item.timestamp)}
-            <Button variant="row" class="px-1.5 py-1"
-              type="button" role="radio" title={item.subject} aria-checked={commit === item.id} aria-disabled={busy}
-              tabindex={commit === item.id || (!commit && index === 0) ? 0 : -1}
-              onclick={() => { if (!busy) oncommit(item.id); }} onkeydown={event => moveCommit(event, index)}>
-              <span class="block truncate text-[0.9rem]">{item.subject}</span>
-              <span class="block text-[0.78rem] text-muted"><code>{item.id.slice(0, 7)}</code>{date ? ` · ${ date }` : ""}</span>
-            </Button>
-          {/each}
-        </div>
-      {:else}
+      <strong id="commit-history">Commit history</strong>
+      {#if commitHistory?.total}
+        {#key historyVersion}
+          <CommitHistory history={commitHistory} {checkout} {commit} {busy} {oncommit} onpages={onhistorypages} />
+        {/key}
+      {:else if commitHistory}
         <p class="m-0 text-[0.9rem] text-muted">No commits yet.</p>
+      {:else if busy}
+        <p class="m-0 text-[0.9rem] text-muted" role="status">Loading commit history…</p>
       {/if}
     {/if}
   </div>

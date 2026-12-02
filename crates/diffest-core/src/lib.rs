@@ -1,4 +1,5 @@
 pub mod category_settings;
+mod commit_history;
 mod comparison_reviews;
 mod diff_layout;
 mod file_details;
@@ -6,6 +7,7 @@ mod git;
 mod reviews;
 mod worktree_review;
 
+pub use commit_history::CommitHistoryPage;
 pub use comparison_reviews::{ComparisonUpdate, ReviewRetention, ReviewSelection};
 pub use diff_layout::DiffLayout;
 pub use file_details::{FileDetails, FileDetailsSource};
@@ -25,6 +27,7 @@ pub struct Application {
     database: PathBuf,
     active_review: Mutex<Option<i64>>,
     active_snapshot: Mutex<Option<Arc<ActiveSnapshot>>>,
+    commit_history: Mutex<Option<commit_history::CommitHistory>>,
 }
 
 struct ActiveSnapshot {
@@ -66,13 +69,14 @@ pub struct Revisions {
     pub tags: Vec<String>,
     pub default_branch: Option<String>,
     pub current_branch: Option<String>,
-    pub commits: Vec<Commit>,
+    pub has_head: bool,
 }
 
 #[derive(Serialize)]
 pub struct Commit {
     pub id: String,
     pub subject: String,
+    pub author: String,
     pub timestamp: Option<i64>,
 }
 
@@ -174,6 +178,7 @@ impl Application {
             database,
             active_review: Default::default(),
             active_snapshot: Default::default(),
+            commit_history: Default::default(),
         }
     }
 

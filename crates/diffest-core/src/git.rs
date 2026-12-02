@@ -1,4 +1,4 @@
-use crate::{ChangedFile, Commit, PatchSide, PatchVersion, Revisions, Worktree, WorktreePatch};
+use crate::{ChangedFile, PatchSide, PatchVersion, Revisions, Worktree, WorktreePatch};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -8,7 +8,7 @@ use std::{
     io::{self, Read},
     iter::once,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{ChildStdout, Command, Stdio},
     thread,
 };
 
@@ -83,6 +83,45 @@ fn git_with_storage(
     index: Option<&Path>,
     objects: Option<&ReviewObjects>,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let is_diff = args.starts_with(&["diff"]) || args.starts_with(&["--literal-pathspecs", "diff"]);
+    let limit = if is_diff {
+        DIFF_LIMIT
+    } else {
+        GIT_OUTPUT_LIMIT
+    };
+    run_git(directory, args, paths, index, objects, |stdout| {
+        let mut output = Vec::new();
+        stdout
+            .take(limit as u64 + 1)
+            .read_to_end(&mut output)
+            .map_err(|error| format!("Cannot read Git output: {error}"))?;
+        if output.len() > limit {
+            return Err(if is_diff {
+                DIFF_SIZE_ERROR
+            } else {
+                "Git output exceeds the 16 MiB limit."
+            }.into());
+        }
+        Ok(output)
+    })
+}
+
+pub(crate) fn stream_git(
+    directory: &Path,
+    args: &[&str],
+    read: impl FnOnce(ChildStdout) -> Result<(), String>,
+) -> Result<(), String> {
+    run_git(directory, args, &[], None, None, read).map(|_| ())
+}
+
+fn run_git<T>(
+    directory: &Path,
+    args: &[&str],
+    paths: &[&OsStr],
+    index: Option<&Path>,
+    objects: Option<&ReviewObjects>,
+    read: impl FnOnce(ChildStdout) -> Result<T, String>,
+) -> Result<(T, Vec<u8>), String> {
     let mut command = Command::new("git");
     command
         .current_dir(directory)
@@ -113,12 +152,6 @@ fn git_with_storage(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let is_diff = args.starts_with(&["diff"]) || args.starts_with(&["--literal-pathspecs", "diff"]);
-    let limit = if is_diff {
-        DIFF_LIMIT
-    } else {
-        GIT_OUTPUT_LIMIT
-    };
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -135,23 +168,14 @@ fn git_with_storage(
             io::copy(&mut stderr, &mut io::sink())?;
             Ok(message)
         });
-        let mut output = Vec::new();
-        let result = stdout.take(limit as u64 + 1).read_to_end(&mut output);
-        if result.is_err() || output.len() > limit {
+        let output = read(stdout);
+        if output.is_err() {
             let _ = child.kill();
         }
         let status = child
             .wait()
             .map_err(|error| format!("Cannot wait for Git: {error}"))?;
-        if output.len() > limit {
-            let error = if is_diff {
-                DIFF_SIZE_ERROR
-            } else {
-                "Git output exceeds the 16 MiB limit."
-            };
-            return Err(error.into());
-        }
-        result.map_err(|error| format!("Cannot read Git output: {error}"))?;
+        let output = output?;
         let message = diagnostics
             .join()
             .expect("Git stderr reader")
@@ -425,39 +449,6 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
     let current_branch = git(checkout, &["symbolic-ref", "--quiet", "HEAD"])
         .ok()
         .map(|name| String::from_utf8_lossy(&name).trim_end_matches('\n').into());
-    let mut args = vec![
-        "log",
-        "--branches",
-        "--remotes",
-        "--max-count=100",
-        "--no-show-signature",
-        "--no-notes",
-        "--no-decorate",
-        "--color=never",
-        "-z",
-        "--format=%H%x00%ct%x00%s",
-    ];
-    if resolve_commit(checkout, "HEAD").is_ok() {
-        args.push("HEAD");
-    }
-    args.push("--");
-    let output = git(checkout, &args)?;
-    let output = String::from_utf8_lossy(&output);
-    let mut fields = output.split_terminator('\0');
-    let mut commits = Vec::new();
-    while let Some(id) = fields.next() {
-        let timestamp = fields
-            .next()
-            .ok_or("Unexpected output from Git log")?
-            .parse()
-            .ok();
-        let subject = fields.next().ok_or("Unexpected output from Git log")?;
-        commits.push(Commit {
-            id: id.into(),
-            subject: subject.into(),
-            timestamp,
-        });
-    }
     Ok(Revisions {
         branches,
         remote_branches: remote_branches.into_iter().map(|(_, name)| name).collect(),
@@ -468,7 +459,7 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
         tags,
         default_branch,
         current_branch,
-        commits,
+        has_head: resolve_commit(checkout, "HEAD").is_ok(),
     })
 }
 

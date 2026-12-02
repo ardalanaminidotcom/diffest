@@ -567,6 +567,44 @@ fn first_review_mark_saves_the_working_tree_snapshot_without_changing_the_index(
 }
 
 #[test]
+fn commit_history_can_page_past_the_loaded_window_and_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    git(&main, &["commit", "--allow-empty", "-m", "Initial commit"]);
+    let root = git(&main, &["rev-parse", "HEAD"]);
+    for _ in 0..300 {
+        git(&main, &["commit", "--allow-empty", "-m", "Another commit"]);
+    }
+    let head = git(&main, &["rev-parse", "HEAD"]);
+
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let first = app.open_commit_history(&main, None).unwrap();
+    assert_eq!(first.total, 301);
+    assert_eq!(first.commits.len(), 100);
+    assert_eq!(first.commits[0].id, head);
+    let tip = first.tip.unwrap();
+    let last = app.commit_history_page(&main, &tip, 300).unwrap();
+    assert_eq!(last.offset, 300);
+    assert_eq!(last.commits.len(), 1);
+    assert_eq!(last.commits[0].id, root);
+
+    let first_again = app.commit_history_page(&main, &tip, 0).unwrap();
+    assert_eq!(first_again.commits[0].id, head);
+    let restored = app.open_commit_history(&main, Some(&root)).unwrap();
+    assert_eq!(restored.selected_index, Some(300));
+    assert_eq!(restored.commits[300 - restored.offset].id, root);
+
+    let message = temp.path().join("message.txt");
+    fs::write(&message, format!("New tip {}", "x".repeat(17 * 1024 * 1024))).unwrap();
+    git(&main, &["commit", "--allow-empty", "-F", message.to_str().unwrap()]);
+    let updated = app.open_commit_history(&main, None).unwrap();
+    assert_eq!(updated.total, 302);
+    assert!(updated.commits[0].subject.starts_with("New tip "));
+    assert!(updated.commits[0].subject.ends_with('…'));
+    assert!(app.commit_history_page(&main, &tip, 0).is_err());
+}
+
+#[test]
 fn comparing_diverged_branches_uses_effective_commits_and_returns_each_files_patch() {
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());
@@ -606,11 +644,21 @@ fn comparing_diverged_branches_uses_effective_commits_and_returns_each_files_pat
     let app = Application::new(temp.path().join("diffest.sqlite3"));
     let revisions = app.open_worktree(&linked).unwrap();
     assert_eq!(revisions.branches, ["main", "topic"]);
-    assert!(
-        revisions
+    assert_eq!(
+        app.open_commit_history(&linked, None)
+            .unwrap()
             .commits
             .iter()
-            .any(|commit| commit.id == ancestor && commit.subject == "Common ancestor")
+            .map(|commit| (
+                commit.id.as_str(),
+                commit.subject.as_str(),
+                commit.author.as_str(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (topic_tip.as_str(), "Topic changes", "Diffest Tests"),
+            (ancestor.as_str(), "Common ancestor", "Diffest Tests"),
+        ]
     );
 
     let between = app
