@@ -178,7 +178,7 @@
   }
 
   .ui-icon {
-    @apply block shrink-0 fill-none stroke-current stroke-[1.4] [stroke-linecap:round] [stroke-linejoin:round];
+    @apply block shrink-0;
     width: var(--ui-icon-size);
     height: var(--ui-icon-size);
   }
@@ -187,22 +187,34 @@
     @apply opacity-[0.58];
   }
 
+  .ui-checkbox-control {
+    @apply relative grid size-4 shrink-0 place-items-center;
+  }
+
   .ui-checkbox {
-    @apply m-0 grid size-4 shrink-0 cursor-pointer appearance-none place-items-center rounded-sm border border-divider bg-field;
+    @apply m-0 size-4 cursor-pointer appearance-none rounded-sm border border-divider bg-field;
   }
 
   .ui-checkbox:checked {
     @apply border-selection-border bg-selection text-accent;
   }
 
-  .ui-checkbox:checked::before {
-    content: "";
-    @apply block h-[0.35rem] w-[0.55rem] -translate-y-px -rotate-45 border-b-2 border-s-2;
+  .ui-checkbox-check {
+    @apply pointer-events-none invisible absolute size-3 text-accent;
+  }
+
+  .ui-checkbox:checked + .ui-checkbox-check {
+    @apply visible;
   }
 
   .ui-checkbox:disabled,
   .ui-checkbox[aria-disabled="true"] {
     @apply cursor-default opacity-[0.58];
+  }
+
+  .ui-checkbox:disabled + .ui-checkbox-check,
+  .ui-checkbox[aria-disabled="true"] + .ui-checkbox-check {
+    @apply opacity-[0.58];
   }
 
   .ui-picker {

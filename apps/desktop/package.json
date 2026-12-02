@@ -17,6 +17,8 @@
     "tauri": "tauri"
   },
   "devDependencies": {
+    "@iconify-icons/lucide": "2.0.38",
+    "@iconify/svelte": "5.2.4",
     "@sveltejs/adapter-static": "3.0.11",
     "@sveltejs/kit": "2.70.4",
     "@sveltejs/vite-plugin-svelte": "7.3.2",
