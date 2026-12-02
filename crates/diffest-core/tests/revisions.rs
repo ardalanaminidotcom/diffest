@@ -100,6 +100,16 @@ fn added_and_deleted_images_show_their_present_side_and_corrupt_images_keep_meta
         let details = app
             .file_details(&main, worktree_source(&patch))
             .unwrap();
+        let metadata = app
+            .file_details_with_preview(&main, worktree_source(&patch), false)
+            .unwrap();
+        for (full, metadata) in [(&details.before, metadata.before), (&details.after, metadata.after)] {
+            assert_eq!(
+                full.as_ref().map(|version| version.byte_size),
+                metadata.as_ref().map(|version| version.byte_size),
+            );
+            assert!(metadata.is_none_or(|version| version.preview.is_none()));
+        }
         match patch.file.path.as_str() {
             "deleted.gif" => {
                 assert!(details.after.is_none());

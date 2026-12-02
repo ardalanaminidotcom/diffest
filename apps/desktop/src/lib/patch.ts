@@ -9,6 +9,7 @@ interface PatchSummary {
 }
 
 interface ReviewPatch extends PatchSummary {
+  binary: boolean;
   item: Omit<Extract<CodeViewItem<undefined>, { type: "diff"; }>, "id">
     | Omit<Extract<CodeViewItem<undefined>, { type: "file"; }>, "id">;
   modes: string;
@@ -21,6 +22,27 @@ function parseFiles(patch: string): FileDiffMetadata[] {
 function parseReviewPatch(file: ChangedFile): ReviewPatch {
   const { patch, path, previousPath } = file;
   const name = fileName(path);
+  const modes = patch.match(/^(?:old|new) mode [0-7]{6}$/gmu)?.join("\n") ?? "";
+  const previewFile = /\.(?:gif|jpe?g|pdf|png|webp)$/iu;
+  const binary = /^(?:Binary files .* differ|GIT binary patch)$/mu.test(patch)
+    || previewFile.test(path) || previewFile.test(previousPath ?? "");
+  if (binary) {
+    return {
+      binary,
+      added  : 0,
+      removed: 0,
+      item   : {
+        type: "file",
+        file: {
+          name,
+          ...previousPath && { prevName: previousPath },
+          contents: "",
+          lang    : "text",
+        },
+      },
+      modes,
+    };
+  }
 
   // Older snapshots can contain only hunks. The original path is applied to the parsed result.
   const input = patch.startsWith("@@ ") ? `--- a/file\n+++ b/file\n${ patch }` : patch;
@@ -57,17 +79,19 @@ function parseReviewPatch(file: ChangedFile): ReviewPatch {
     if (previousPath) fileDiff.prevName = previousPath;
     else delete fileDiff.prevName;
     return {
+      binary,
       added,
       removed,
       item: {
         type: "diff",
         fileDiff,
       },
-      modes: patch.match(/^(?:old|new) mode [0-7]{6}$/gmu)?.join("\n") ?? "",
+      modes,
     };
   }
 
   return {
+    binary,
     added,
     removed,
     item: {

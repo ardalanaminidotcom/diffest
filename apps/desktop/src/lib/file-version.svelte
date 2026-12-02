@@ -1,7 +1,7 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 
-import type { FileVersion } from "./file-details.js";
+import { type FileVersion, formatByteSize } from "./file-details.js";
 
 interface Properties {
   label: string;
@@ -37,7 +37,13 @@ function imageLoaded(): void {
 </script>
 
 <div class="min-w-0 rounded-[0.35rem] border border-divider p-[0.65rem] text-[0.85rem]">
-  <h3 class="m-0 mb-1 text-[length:inherit]">{label}</h3>
+  <div class="mb-1 flex flex-wrap items-baseline justify-between gap-x-2">
+    <h3 class="m-0 text-[length:inherit]">{label}</h3>
+    {#if version?.byteSize != null}
+      <span class="font-mono whitespace-nowrap text-muted tabular-nums"
+        title={formatByteSize(version.byteSize, true)}>{formatByteSize(version.byteSize)}</span>
+    {/if}
+  </div>
   {#if version?.preview && !previewFailed}
     <img class="mx-auto mt-2 block max-h-96 max-w-full" bind:this={image} src={version.preview} alt={`${ label } preview of ${ version.path }`}
       onload={imageLoaded} onerror={() => previewFailed = true} />
