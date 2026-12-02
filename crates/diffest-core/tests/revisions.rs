@@ -1484,6 +1484,12 @@ fn pull_preserves_ignored_files_and_local_tags() {
 
     let app = Application::new(temp.path().join("reviews.sqlite3"));
     app.register_project(&checkout).unwrap();
+    git(&checkout, &["config", "gpg.ssh.defaultKeyCommand", "unused"]);
+    let Err(error) = app.pull_revisions(&checkout, false) else {
+        panic!("repository-local signing command must be rejected");
+    };
+    assert!(error.contains("repository-local Git command overrides"), "{error}");
+    git(&checkout, &["config", "--unset", "gpg.ssh.defaultKeyCommand"]);
     for rebase in [false, true] {
         assert!(app.pull_revisions(&checkout, rebase).is_err());
         assert_eq!(fs::read_to_string(checkout.join("local.txt")).unwrap(), "keep me\n");
@@ -1511,4 +1517,57 @@ fn checking_out_a_remote_branch_creates_or_reuses_a_local_tracker() {
         app.switch_branch(&checkout, "refs/heads/main").unwrap();
     }
     assert!(app.switch_branch(&checkout, "refs/remotes/origin/HEAD").is_err());
+}
+
+#[test]
+fn pull_rebase_preserves_the_fork_point_after_upstream_is_rewritten() {
+    let temp = tempfile::tempdir().unwrap();
+    let upstream = init_project(temp.path());
+    git(&upstream, &["commit", "--allow-empty", "-m", "Initial"]);
+    fs::write(upstream.join("removed.txt"), "old upstream\n").unwrap();
+    git(&upstream, &["add", "removed.txt"]);
+    git(&upstream, &["commit", "-m", "Old upstream"]);
+    git(temp.path(), &["clone", "project", "checkout"]);
+    let checkout = temp.path().join("checkout");
+    configure_user(&checkout);
+    fs::write(checkout.join("local.txt"), "local\n").unwrap();
+    git(&checkout, &["add", "local.txt"]);
+    git(&checkout, &["commit", "-m", "Local"]);
+    git(&upstream, &["reset", "--hard", "HEAD^"]);
+    git(&upstream, &["commit", "--allow-empty", "-m", "New upstream"]);
+
+    let app = Application::new(temp.path().join("reviews.sqlite3"));
+    app.register_project(&checkout).unwrap();
+    app.pull_revisions(&checkout, true).unwrap();
+    assert!(!checkout.join("removed.txt").exists());
+    assert!(checkout.join("local.txt").exists());
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD^"]), git(&upstream, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn pull_rebase_preserves_ignored_nested_repositories() {
+    let temp = tempfile::tempdir().unwrap();
+    let upstream = init_project(temp.path());
+    fs::write(upstream.join(".gitignore"), "nested/\n").unwrap();
+    git(&upstream, &["add", ".gitignore"]);
+    git(&upstream, &["commit", "-m", "Ignore nested repository"]);
+    git(temp.path(), &["clone", "project", "checkout"]);
+    let checkout = temp.path().join("checkout");
+    let nested = checkout.join("nested");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init"]);
+    fs::write(nested.join("notes.txt"), "local\n").unwrap();
+
+    fs::create_dir(upstream.join("nested")).unwrap();
+    fs::write(upstream.join("nested/notes.txt"), "upstream\n").unwrap();
+    git(&upstream, &["add", "-f", "nested/notes.txt"]);
+    git(&upstream, &["commit", "-m", "Track notes"]);
+
+    let app = Application::new(temp.path().join("reviews.sqlite3"));
+    app.register_project(&checkout).unwrap();
+    let Err(error) = app.pull_revisions(&checkout, true) else {
+        panic!("rebase must preserve ignored nested repositories");
+    };
+    assert!(error.contains("would overwrite ignored files"), "{error}");
+    assert_eq!(fs::read_to_string(nested.join("notes.txt")).unwrap(), "local\n");
 }

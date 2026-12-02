@@ -389,7 +389,7 @@ fn check_checkout_config(checkout: &Path, integrating: bool) -> Result<(), Strin
                 || (integrating
                     && ((key.starts_with(b"merge.") && key.ends_with(b".driver"))
                         || (key.starts_with(b"branch.") && key.ends_with(b".mergeoptions"))
-                        || matches!(key, b"gpg.program" | b"rebase.instructionformat")
+                        || matches!(key, b"gpg.program" | b"gpg.ssh.defaultkeycommand" | b"rebase.instructionformat")
                         || (key.starts_with(b"gpg.") && key.ends_with(b".program"))))
         },
         "Diffest cannot switch branches or pull with repository-local Git command overrides.",
@@ -449,6 +449,15 @@ pub(crate) fn pull_branch(checkout: &Path, rebase: bool) -> Result<(), String> {
     }
     check_transport_config(checkout)?;
     check_checkout_config(checkout, true)?;
+    // Read the tracking reflog before fetch advances it.
+    let fork_point = if rebase {
+        git(checkout, &["merge-base", "--fork-point", "@{upstream}", "HEAD"])
+            .ok()
+            .and_then(|output| String::from_utf8(output).ok())
+            .map(|output| output.trim_end_matches('\n').to_owned())
+    } else {
+        None
+    };
     without_hooks(checkout, |run| {
         if remote != "." {
             run(&[
@@ -465,8 +474,11 @@ pub(crate) fn pull_branch(checkout: &Path, rebase: bool) -> Result<(), String> {
         }
         let upstream = resolve_commit(checkout, "@{upstream}")?;
         if rebase {
-            protect_rebase_paths(checkout, &upstream)?;
-            run(&["rebase", "--no-autostash", "--no-update-refs", &upstream])?;
+            let replay_from = fork_point.as_deref().filter(|point| {
+                git(checkout, &["merge-base", "--is-ancestor", point, &upstream]).is_err()
+            }).unwrap_or(&upstream);
+            protect_rebase_paths(checkout, &upstream, replay_from)?;
+            run(&["rebase", "--no-autostash", "--no-update-refs", "--onto", &upstream, replay_from])?;
         } else {
             run(&[
                 "merge",
@@ -480,21 +492,23 @@ pub(crate) fn pull_branch(checkout: &Path, rebase: bool) -> Result<(), String> {
     })
 }
 
-fn protect_rebase_paths(checkout: &Path, upstream: &str) -> Result<(), String> {
+fn protect_rebase_paths(checkout: &Path, upstream: &str, replay_from: &str) -> Result<(), String> {
     let ignored = git(checkout, &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])?;
     if ignored.is_empty() {
         return Ok(());
     }
     // Rebase can replace ignored files with upstream or replayed paths, including directories.
     let paths = git(checkout, &["ls-tree", "-r", "--name-only", "-z", upstream])?;
-    let range = format!("{upstream}..HEAD");
+    let range = format!("{replay_from}..HEAD");
     let replayed = git(
         checkout,
         &["log", "--format=", "--name-only", "--no-renames", "-z", &range],
     )?;
     let normalize = |path: &[u8]| path.to_ascii_lowercase();
     let ignored: BTreeSet<_> = ignored.split(|&byte| byte == 0)
-        .filter(|path| !path.is_empty()).map(normalize).collect();
+        .filter(|path| !path.is_empty())
+        .map(|path| normalize(path.strip_suffix(b"/").unwrap_or(path)))
+        .collect();
     for path in paths.split(|&byte| byte == 0).chain(replayed.split(|&byte| byte == 0)) {
         if path.is_empty() {
             continue;
