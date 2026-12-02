@@ -50,6 +50,9 @@
     --ui-removed: light-dark(#f9e7ea, #402b32);
     --ui-added-ink: light-dark(#186443, #8fdbad);
     --ui-removed-ink: light-dark(#a1334c, #f4a6b3);
+    --ui-refresh: light-dark(#a4470b, #f2a25f);
+    --ui-refresh-hover: light-dark(#853708, #ffba80);
+    --ui-refresh-ink: light-dark(#ffffff, #27180e);
     --ui-control-height: 32px;
     --ui-control-radius: 5px;
     --ui-icon-size: 16px;
@@ -136,6 +139,16 @@
   .ui-button[aria-current]:not([aria-current="false"]),
   .ui-button-primary {
     @apply border-selection-border bg-selection text-accent;
+  }
+
+  .review-refresh {
+    border-color: transparent;
+    background: var(--ui-refresh);
+    color: var(--ui-refresh-ink);
+  }
+
+  .review-refresh:enabled:is(:hover, :active) {
+    background: var(--ui-refresh-hover);
   }
 
   .ui-button-icon,
