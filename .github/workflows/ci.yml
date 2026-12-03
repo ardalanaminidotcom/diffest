@@ -17,10 +17,7 @@ jobs:
   knip:
     name: Knip
 
-    runs-on: >-
-      ${{ vars.BLACKSMITH_ZERO_COST == 'true' &&
-          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          'blacksmith-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2604
 
     timeout-minutes: 5
 
@@ -43,10 +40,7 @@ jobs:
   lint:
     name: Lint & Type Check
 
-    runs-on: >-
-      ${{ vars.BLACKSMITH_ZERO_COST == 'true' &&
-          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          'blacksmith-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2604
 
     timeout-minutes: 5
 
@@ -67,10 +61,7 @@ jobs:
   test:
     name: Test
 
-    runs-on: >-
-      ${{ vars.BLACKSMITH_ZERO_COST == 'true' &&
-          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          'blacksmith-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2604
 
     timeout-minutes: 10
 
@@ -110,32 +101,24 @@ jobs:
         include:
           - name: macOS (arm64)
             runner: macos-15
-            blacksmith: blacksmith-6vcpu-macos-15
             target: aarch64-apple-darwin
           - name: macOS (Universal)
             runner: macos-15
-            blacksmith: blacksmith-6vcpu-macos-15
             target: universal-apple-darwin
           - name: Windows (arm64)
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
           - name: Windows (x64)
-            runner: windows-2025
-            blacksmith: blacksmith-4vcpu-windows-2025
+            runner: blacksmith-2vcpu-windows-2025
             target: x86_64-pc-windows-msvc
           - name: Linux (arm64)
-            runner: ubuntu-22.04-arm
-            blacksmith: blacksmith-4vcpu-ubuntu-2204-arm
+            runner: blacksmith-2vcpu-ubuntu-2204-arm
             target: aarch64-unknown-linux-gnu
           - name: Linux (x64)
-            runner: ubuntu-22.04
-            blacksmith: blacksmith-4vcpu-ubuntu-2204
+            runner: blacksmith-2vcpu-ubuntu-2204
             target: x86_64-unknown-linux-gnu
 
-    runs-on: >-
-      ${{ vars.BLACKSMITH_ZERO_COST == 'true' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          matrix.blacksmith || matrix.runner }}
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
