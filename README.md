@@ -48,33 +48,6 @@ git push --atomic origin main refs/tags/@diffest/desktop@v0.1.0
 
 **CD** builds two ad-hoc-signed macOS DMGs (Apple Silicon and Universal, which also runs on Intel), unsigned Windows NSIS and MSI installers for x64 and ARM64, and Linux AppImage, Debian, and RPM packages for x64 and ARM64. The workflow also attaches the two matching macOS update archives, signatures for all eight supported update payloads, and `latest.json`. Review and publish the completed GitHub draft as **Latest** after the workflow verifies its 23 assets. The stable update feed follows GitHub’s **Latest** release. The first updater-enabled release is installed manually. Subsequent releases can update macOS, Windows NSIS/MSI, and Linux AppImage installs in place. Debian and RPM packages are updated through system package tools. Re-run failed jobs in the tag-triggered **CD** run to retry infrastructure failures. Use a new version for source fixes. Keep the repository’s **Immutable releases** setting enabled so publication locks the tag and assets. To verify a downloaded installer against the published release, run `gh release verify-asset @diffest/desktop@v0.1.0 PATH_TO_INSTALLER --repo ardalanaminidotcom/diffest`.
 
-### macOS updater smoke test
-
-Before publishing the first updater-enabled release, test a two-version update on Apple Silicon using a local feed and disposable signing keys. The test builds should use the same bundle format and ad-hoc signing as production.
-
-1. Generate a disposable keypair and export `TAURI_SIGNING_PRIVATE_KEY` as the absolute path to the test private key and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` as its password. Set `APPLE_SIGNING_IDENTITY=-`.
-2. Create a temporary Tauri config with the test public key, a local endpoint, and a separate app identifier. For example, use this configuration with the first build.
-
-   ```json
-   {
-     "productName": "Diffest Update Test",
-     "identifier": "app.diffest.updatertest",
-     "version": "0.1.0",
-     "bundle": { "createUpdaterArtifacts": true },
-     "plugins": {
-       "updater": {
-         "pubkey": "<contents of the test public key>",
-         "endpoints": ["http://127.0.0.1:8765/latest.json"],
-         "dangerousInsecureTransportProtocol": true
-       }
-     }
-   }
-   ```
-
-3. Run `pnpm --filter @diffest/desktop build --target aarch64-apple-darwin --bundles app,dmg --config /absolute/path/to/test-config.json -- --locked`. Save the first DMG. Set the config version to `0.2.0` and rebuild. Copy the new `.app.tar.gz` and its `.sig` from `target/aarch64-apple-darwin/release/bundle/macos` into a temporary feed directory.
-4. Add a `latest.json` with `"version": "0.2.0"` and a `platforms.darwin-aarch64` entry. Set its `url` to the archive's URL on `http://127.0.0.1:8765` and its `signature` to the contents of the `.sig` file. Run `python3 -m http.server 8765 --bind 127.0.0.1 --directory /absolute/path/to/feed` on the Mac.
-5. Install the first DMG into `/Applications`, mark a file reviewed, and use **Check for Updates** in Settings. Use the review sidebar to download, then install and restart. Confirm the installed app's `CFBundleShortVersionString` is `0.2.0`, it relaunches to the project list and opens again from Finder, and the saved mark is present when you reopen the review. Record any Gatekeeper confirmation. If the in-app update cannot relaunch successfully, use the DMG path while investigating.
-
 ## 3rd Party Agent Skills Reference
 
 - Included:
