@@ -15,6 +15,12 @@ The desktop app in `apps/desktop/src-tauri` shares the root `Cargo.lock`, releas
 
 Create a GitHub Actions environment named `build` with the maintainers as required reviewers and leave its secrets empty. If the environment restricts refs, allow `refs/pull/*/merge`. Enable approval for all external fork workflows and keep code-owner review required on `main`. Review changes to workflows and build scripts before approving them. The existing required **Build** check passes only after all six platform-specific **Build (…)** checks pass. Keep **Build** and up-to-date branches required in the `main` ruleset, and verify the approval flow on a fork PR. Lint and tests must pass before the native jobs request approval.
 
+### Blacksmith runners
+
+Standard GitHub-hosted runners cost $0 for this public repository. To enable Blacksmith, install its GitHub App for this repository, confirm that sponsorship or a provider-enforced limit covers the selected runners at $0 with no paid overages, and set the repository Actions variable `BLACKSMITH_ZERO_COST` to `true`. Blacksmith's [free allowance](https://docs.blacksmith.sh/blacksmith-runners/overview#faq) is finite, and its [spending alerts](https://docs.blacksmith.sh/introduction/settings) send email. Remove the variable to return all jobs to GitHub-hosted runners if coverage or runner availability changes.
+
+Knip, lint, and tests use 2 vCPUs. Desktop builds use 4 vCPUs on Linux and Windows x64, and 6 vCPUs on macOS. Linux builds retain Ubuntu 22.04 for compatibility. Confirm those Blacksmith images are available before enabling the variable, since Blacksmith marks them deprecated. Fork PRs, Windows ARM64 builds, the required **Build** result, release tag verification, and release draft assembly use GitHub-hosted runners.
+
 ### Updater signing setup
 
 Create a GitHub Actions environment named `release-signing` with the maintainers as required reviewers. Restrict deployments to desktop release tags matching `@diffest/desktop@v*`. The release build jobs request approval after the tag and its commit pass verification.
