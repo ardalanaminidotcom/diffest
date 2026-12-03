@@ -17,6 +17,7 @@ import type {
   WorktreePatch,
 } from "../lib/revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import downloadIcon from "@iconify-icons/lucide/download";
 import gitBranch from "@iconify-icons/lucide/git-branch";
 import gitCommitHorizontal from "@iconify-icons/lucide/git-commit-horizontal";
 import panelLeft from "@iconify-icons/lucide/panel-left";
@@ -26,6 +27,7 @@ import rotateCw from "@iconify-icons/lucide/rotate-cw";
 import settingsIcon from "@iconify-icons/lucide/settings";
 import x from "@iconify-icons/lucide/x";
 import { invoke } from "@tauri-apps/api/core";
+import { type Update, check as checkUpdate } from "@tauri-apps/plugin-updater";
 import { onMount, tick, untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import CategorizedFileTree from "../lib/categorized-file-tree.svelte";
@@ -184,13 +186,31 @@ const selectedIndex = $derived(activeFileIndex ?? orderedIndices[0] ?? 0);
 const selectedWorktreePatch = $derived(worktreeReview?.[selectedIndex]);
 let error = $state("");
 let busy = $state(false);
+let updatesEnabled = $state(false);
+let pendingUpdate = $state<Update | null>(null);
+type UpdatePhase = "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "restart" | "retry";
+let updatePhase = $state<UpdatePhase>("idle");
+let updateMessage = $state("");
+let updateError = $state("");
+let updatePercent = $state<number | null>(null);
+const updateAction = $derived.by(() => {
+  switch (updatePhase) {
+    case "available": return `Download Diffest ${ pendingUpdate?.version ?? "" }`;
+    case "downloading": return updatePercent === null ? "Downloading update" : `Downloading update (${ updatePercent }%)`;
+    case "ready": return "Install and Restart";
+    case "installing": return "Installing update";
+    case "restart": return "Restart Diffest";
+    case "retry": return "Check for Updates Again";
+    default: return "";
+  }
+});
 let comparisonUpdate = $state<ComparisonUpdate>("current");
 let localReviewUpdate = $state(false);
 const canRefreshReview = $derived(comparisonUpdate === "available" || localReviewUpdate);
 const comparisonUpdateInterval = 5000;
 const localReviewUpdateInterval = 30_000;
-let checkingUpdate = false;
-let checkingLocalUpdate = false;
+let checkingUpdate = $state(false);
+let checkingLocalUpdate = $state(false);
 let refreshingReview = $state(false);
 let filesToggleButton: HTMLButtonElement | undefined = $state();
 let filesCollapsed = $state(false);
@@ -381,10 +401,84 @@ async function run(action: () => Promise<void>): Promise<void> {
   }
 }
 
+async function checkForAppUpdate(manual: boolean): Promise<void> {
+  const retrying = updatePhase === "retry";
+  if (!updatesEnabled) return;
+  if (!retrying && updatePhase !== "idle") return;
+
+  updatePhase = "checking";
+  updateMessage = "";
+  updateError = "";
+  try {
+    pendingUpdate = await checkUpdate({ timeout: 10_000 });
+    updatePhase = pendingUpdate ? "available" : "idle";
+    if (manual) {
+      updateMessage = pendingUpdate
+        ? `Diffest ${ pendingUpdate.version } is available. Open the Projects sidebar to download.`
+        : "Diffest is up to date.";
+    }
+  } catch {
+    updatePhase = retrying ? "retry" : "idle";
+    if (retrying) updateError = "Could not check for updates. Try again.";
+    if (manual) updateMessage = "Could not check for updates. Try again.";
+  }
+}
+
+async function applyAppUpdate(): Promise<void> {
+  const update = pendingUpdate;
+  updateError = "";
+  if (updatePhase === "retry") {
+    await checkForAppUpdate(false);
+  } else if (update && updatePhase === "available") {
+    updatePhase = "downloading";
+    updatePercent = null;
+    const fullPercent = 100;
+    let total: number | undefined;
+    let received = 0;
+    try {
+      await update.download((event) => {
+        if (event.event === "Started") total = event.data.contentLength;
+        if (event.event === "Progress") {
+          received += event.data.chunkLength;
+          if (total) updatePercent = Math.min(fullPercent, Math.floor(received * fullPercent / total));
+        }
+      });
+      updatePhase = "ready";
+    } catch {
+      updatePhase = "available";
+      updateError = "Could not download the update. Try again.";
+    }
+  } else if (!busy && !checkingUpdate && !checkingLocalUpdate && update
+    && (updatePhase === "ready" || updatePhase === "restart")) {
+    await run(async () => {
+      try {
+        if (updatePhase === "ready") {
+          updatePhase = "installing";
+          await update.install();
+          updatePhase = "restart";
+        }
+        await invoke("restart_after_update");
+      } catch {
+        if (updatePhase === "installing") {
+          // On Windows Tauri may have hidden the window and cleared update resources before the installer failed.
+          await invoke("show_after_failed_update").catch(() => null);
+          await update.close().catch(() => null);
+          pendingUpdate = null;
+          updatePhase = "retry";
+          updateError = "Could not install the update. Check again to retry.";
+        } else {
+          updateError = "Could not restart Diffest. Try again.";
+        }
+      }
+    });
+  }
+}
+
 async function checkComparisonUpdate(): Promise<void> {
   const current = openReviewState;
   const session = reviewSession;
-  if (checkingUpdate || current?.kind !== "comparison" || comparisonUpdate === "branch_deleted") return;
+  if (checkingUpdate || updatePhase === "installing" || updatePhase === "restart"
+    || current?.kind !== "comparison" || comparisonUpdate === "branch_deleted") return;
 
   checkingUpdate = true;
   try {
@@ -447,6 +541,11 @@ function checkoutLabel(path: string): string {
 }
 
 onMount(() => {
+  void invoke<boolean>("desktop_updates_enabled").then((enabled) => {
+    updatesEnabled = enabled;
+    void checkForAppUpdate(false);
+  })
+    .catch(() => false);
   void run(async () => {
     [projects, checkoutHomePrefix] = await Promise.all([
       invoke<Project[]>("list_projects"),
@@ -942,13 +1041,33 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         {/each}
       </div>
       <footer class="workspace-sidebar-footer relative z-2">
-        <h1 class="m-0 text-[1rem]"><WorkspaceBrand /></h1>
+        <div class="flex min-w-0 items-center gap-[0.3rem]">
+          <h1 class="m-0 text-[1rem]"><WorkspaceBrand /></h1>
+          {#if updateAction}
+            <Button variant="quiet" title={updateError || updateAction} aria-label={updateError ? `${ updateAction }. ${ updateError }` : updateAction}
+              class={["relative", updateError ? "text-removed-ink" : "text-accent"]}
+              disabled={updatePhase === "downloading" || updatePhase === "installing"
+                || ((updatePhase === "ready" || updatePhase === "restart") && (busy || checkingUpdate || checkingLocalUpdate))}
+              onclick={() => void applyAppUpdate()}>
+              <Icon icon={updatePhase === "available" ? downloadIcon : rotateCw}
+                class={["ui-icon", (updatePhase === "downloading" || updatePhase === "installing") && "motion-safe:animate-spin"]}
+                aria-hidden="true" />
+              {#if updatePhase === "downloading" && updatePercent !== null}
+                <span class="absolute inset-x-1 bottom-0.5 h-0.5 overflow-hidden rounded bg-divider" aria-hidden="true">
+                  <span class="block h-full rounded bg-accent" style:width={`${ updatePercent }%`}></span>
+                </span>
+              {/if}
+            </Button>
+          {/if}
+          <span class="sr-only" role="status">{updateError || (updatePhase === "downloading" ? "Downloading update" : updateAction)}</span>
+        </div>
         <Button variant="quiet" class={[
           "relative",
           settingsAnnouncement && "after:absolute after:top-[0.12rem] after:right-[0.12rem] after:size-[0.35rem] after:rounded-full after:bg-removed-ink after:content-['']",
         ]}
           bind:element={settingsButton} title="Settings"
-          aria-label={settingsAnnouncement ? "Settings, error" : "Settings"} onclick={openSettings}>
+          aria-label={settingsAnnouncement ? "Settings, error" : "Settings"}
+          disabled={updatePhase === "installing" || updatePhase === "restart"} onclick={openSettings}>
           <Icon icon={settingsIcon} class="ui-icon" aria-hidden="true" />
         </Button>
       </footer>
@@ -1098,5 +1217,17 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   </section>
 </main>
 {#if settingsOpen}
-  <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings} />
+  <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings}>
+    {#snippet updates()}
+      {#if updatesEnabled}
+        <div class="mt-5 flex flex-wrap items-center gap-3 border-t border-divider pt-4">
+          <Button disabled={updatePhase === "checking"} onclick={() => {
+            if (updatePhase === "idle" || updatePhase === "retry") void checkForAppUpdate(true);
+            else updateMessage = "Open the Projects sidebar for the update.";
+          }}>Check for Updates</Button>
+          <span class="text-[0.85rem] text-muted" role="status">{updatePhase === "checking" ? "Checking for updates…" : updateMessage}</span>
+        </div>
+      {/if}
+    {/snippet}
+  </CategorySettings>
 {/if}

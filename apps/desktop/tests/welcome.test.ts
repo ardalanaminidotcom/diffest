@@ -36,6 +36,8 @@ it("keeps the target diff for a symlink with an image extension", () => {
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const checkUpdate = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-updater", () => ({ check: checkUpdate }));
 
 const revisionCommands = vi.fn();
 const fixtureCategories = new Map<unknown, string>([["after.txt", "Tests"], ["pnpm-lock.yaml", "Generated"]]);
@@ -47,6 +49,7 @@ const comparisonStatus = vi.fn();
 const diffContext = vi.fn();
 const worktreeStatus = vi.fn();
 let loadWorktreePatches = false;
+let updatesEnabled = false;
 let checkoutHomePrefix: string | null;
 const defaultViewportHeight = 700;
 let viewportHeight = defaultViewportHeight;
@@ -71,8 +74,12 @@ beforeEach(() => {
   worktreeStatus.mockReset().mockResolvedValue(false);
   const retention = new Map<unknown, number>([[null, 7]]);
   loadWorktreePatches = false;
+  updatesEnabled = false;
+  checkUpdate.mockReset();
   checkoutHomePrefix = null;
   vi.mocked(invoke).mockImplementation(async (command, parameters) => {
+    if (command === "desktop_updates_enabled") return updatesEnabled;
+    if (command === "restart_after_update" || command === "show_after_failed_update") return null;
     if (command === "checkout_home_prefix") return checkoutHomePrefix;
     if (command === "read_review_layout" || command === "set_review_layout") return layoutCommands(command, parameters);
 
@@ -281,6 +288,53 @@ const mainRevisions = {
   defaultBranch: "refs/heads/main",
   currentBranch: "refs/heads/main",
 };
+
+it("downloads an offered update and waits for a separate install and restart action", async () => {
+  updatesEnabled = true;
+  revisionCommands.mockResolvedValueOnce([]);
+  const download = Promise.withResolvers<null>();
+  const update = {
+    version : "0.2.0",
+    download: vi.fn(async () => download.promise),
+    install : vi.fn().mockResolvedValue(null),
+  };
+  checkUpdate.mockResolvedValue(update);
+
+  const target = render();
+  const downloadButton = await vi.waitFor(() => element(target, 'button[aria-label="Download Diffest 0.2.0"]'));
+  downloadButton.click();
+  await vi.waitFor(() => element(target, 'button[aria-label="Downloading update"]'));
+  expect(update.install).not.toHaveBeenCalled();
+  download.resolve(null);
+  const installButton = await vi.waitFor(() => element(target, 'button[aria-label="Install and Restart"]'));
+  expect(update.install).not.toHaveBeenCalled();
+  installButton.click();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("restart_after_update"));
+  expect(update.install).toHaveBeenCalledOnce();
+});
+
+it("recovers the window and offers a fresh check after an installer fails", async () => {
+  updatesEnabled = true;
+  revisionCommands.mockResolvedValueOnce([]);
+  const update = {
+    version : "0.2.0",
+    download: vi.fn().mockResolvedValue(null),
+    install : vi.fn().mockRejectedValue(new Error("Installer launch failed")),
+    close   : vi.fn().mockRejectedValue(new Error("Updater resource is gone")),
+  };
+  checkUpdate.mockResolvedValue(update);
+
+  const target = render();
+  const downloadButton = await vi.waitFor(() => element(target, 'button[aria-label="Download Diffest 0.2.0"]'));
+  downloadButton.click();
+  const installButton = await vi.waitFor(() => element(target, 'button[aria-label="Install and Restart"]'));
+  installButton.click();
+  const retryButton = await vi.waitFor(() => element(target, 'button[aria-label^="Check for Updates Again"]'));
+  expect(invoke).toHaveBeenCalledWith("show_after_failed_update");
+  expect(invoke).not.toHaveBeenCalledWith("restart_after_update");
+  retryButton.click();
+  await vi.waitFor(() => element(target, 'button[aria-label="Download Diffest 0.2.0"]'));
+});
 
 it("highlights a Svelte script and expands unchanged lines using Pierre’s separator", async () => {
   const path = "src/+page.svelte";

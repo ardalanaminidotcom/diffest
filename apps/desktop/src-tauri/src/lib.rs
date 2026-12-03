@@ -7,7 +7,10 @@ use diffest_core::{
     ReviewRetention, ReviewSelection, Revisions, StageWorktreePatchResult, WorktreePatch,
 };
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, State};
+use tauri::{
+    AppHandle, Manager, State,
+    utils::{config::BundleType, platform::bundle_type},
+};
 use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
@@ -294,6 +297,31 @@ async fn read_file_details(
 }
 
 #[tauri::command]
+fn desktop_updates_enabled(app: AppHandle) -> bool {
+    matches!(
+        bundle_type(),
+        Some(BundleType::App | BundleType::AppImage | BundleType::Msi | BundleType::Nsis)
+    ) && app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|config| config.get("pubkey"))
+        .and_then(|key| key.as_str())
+        .is_some_and(|key| !key.is_empty())
+}
+
+#[tauri::command]
+fn show_after_failed_update(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.show().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn restart_after_update(app: AppHandle) {
+    app.request_restart();
+}
+
+#[tauri::command]
 async fn read_diff_context(
     app: State<'_, Application>,
     checkout: PathBuf,
@@ -305,7 +333,15 @@ async fn read_diff_context(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let updater = tauri_plugin_updater::Builder::new();
+    #[cfg(target_os = "macos")]
+    let updater = match option_env!("DIFFEST_MACOS_UPDATER_TARGET") {
+        Some(target) => updater.target(target),
+        None => updater,
+    };
+
     tauri::Builder::default()
+        .plugin(updater.build())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let database = app.path().app_data_dir()?.join("diffest.sqlite3");
@@ -319,6 +355,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            desktop_updates_enabled,
+            restart_after_update,
+            show_after_failed_update,
             list_projects,
             checkout_home_prefix,
             register_project,
