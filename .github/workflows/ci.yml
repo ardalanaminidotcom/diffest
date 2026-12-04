@@ -100,10 +100,10 @@ jobs:
       matrix:
         include:
           - name: macOS (arm64)
-            runner: macos-15
+            runner: blacksmith-6vcpu-macos-15
             target: aarch64-apple-darwin
           - name: macOS (Universal)
-            runner: macos-15
+            runner: blacksmith-6vcpu-macos-15
             target: universal-apple-darwin
           - name: Windows (arm64)
             runner: windows-11-arm
