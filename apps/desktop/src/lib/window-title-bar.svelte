@@ -56,7 +56,7 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
 
 <header class="relative z-6 col-span-full row-start-1 flex min-w-0 items-center gap-1 select-none"
   class:macos={chrome === "macos"} class:windows={chrome === "windows"}
-  aria-label="Window title bar" data-tauri-drag-region>
+  aria-label="Window title bar" data-window-chrome={chrome} data-tauri-drag-region>
   {@render projects()}
   <span class="shrink-0 font-[650] [.windows_&]:[app-region:drag]" data-tauri-drag-region>Diffest</span>
   <div class="h-full min-w-0 flex-1 [.windows_&]:[app-region:drag]" data-tauri-drag-region></div>
@@ -83,11 +83,14 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
 
 <style>
   header { padding-inline: 7px; }
-  .macos { padding-inline-start: 80px; }
+  .macos { padding-inline-start: 76px; }
+  header :global(.sidebar-toggle) { width: 30px; height: 30px; min-height: 30px; }
+  .macos :global(.sidebar-toggle) { width: 26px; height: 26px; min-height: 26px; }
+  .caption :global(button) { width: 28px; height: 28px; min-height: 28px; }
   .windows { padding-inline-end: 0; }
   .windows .caption :global(button) { width: 46px; height: 100%; border-radius: 0; }
   .windows .caption :global(.close-window:hover) { background: var(--ui-removed); color: var(--ui-removed-ink); }
-  .gnome :global(button) { width: 28px; height: 28px; min-height: 28px; border-radius: 50%; }
+  .gnome :global(button) { border-radius: 50%; }
   .gnome :global(button:not(:hover, :active)) { background: var(--ui-group); }
   .caption :global(.caption-icon) { display: block; width: 12px; height: 12px; }
 </style>

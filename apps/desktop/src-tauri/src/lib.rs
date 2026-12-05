@@ -412,8 +412,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let window = window
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true)
-                .traffic_light_position(tauri::LogicalPosition::new(12.0, 14.0));
+                .hidden_title(true);
             #[cfg(not(target_os = "macos"))]
             let window = window.decorations(false);
             window.build()?;
