@@ -934,7 +934,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   void checkLocalReviewUpdate();
 }} />
 
-<main class={[
+<div class={[
   "grid h-dvh grid-rows-[var(--ui-title-bar-height)_auto_minmax(0,1fr)] transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
   "has-[[data-resizing]]:transition-none",
   projectsCollapsed && !settingsOpen ? "grid-cols-[0px_minmax(0,1fr)]" : "grid-cols-[var(--projects-width)_minmax(0,1fr)]",
@@ -964,7 +964,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     {/snippet}
   </WindowTitleBar>
 
-  <div class="contents" inert={settingsOpen}>
+  <main class="contents" inert={settingsOpen}>
   <header class="app-bar relative z-4 col-start-2 row-start-2 box-border grid min-h-(--ui-toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
     content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
     <div class="flex min-w-0 flex-wrap items-center gap-[0.45rem]">
@@ -1031,8 +1031,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     </div>
   </div>
 
-  <div class="col-start-1 row-[2/-1] min-h-0 min-w-0 overflow-clip">
-    <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface"
+  <div class="relative col-start-1 row-[2/-1] min-h-0 min-w-0 overflow-clip
+    after:pointer-events-none after:absolute after:inset-y-0 after:end-0 after:z-2 after:w-px after:bg-divider">
+    <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] bg-surface"
       aria-label="Projects" inert={projectsCollapsed}>
       <header class="workspace-sidebar-header font-bold">
         <span>Projects</span>
@@ -1230,8 +1231,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       </div>
     {/if}
   </section>
-  </div>
-</main>
+  </main>
+</div>
 {#if settingsOpen}
   <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings}>
     {#snippet updates()}

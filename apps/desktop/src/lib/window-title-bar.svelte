@@ -1,12 +1,13 @@
 <script lang="ts">
-import type { Snippet } from "svelte";
 import chevronDown from "@iconify-icons/lucide/chevron-down";
 import chevronUp from "@iconify-icons/lucide/chevron-up";
+import copy from "@iconify-icons/lucide/copy";
 import minus from "@iconify-icons/lucide/minus";
 import square from "@iconify-icons/lucide/square";
 import x from "@iconify-icons/lucide/x";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { onMount, type Snippet } from "svelte";
 import Button from "./ui/button.svelte";
 
 type Chrome = "macos" | "windows" | "gnome" | "linux";
@@ -21,7 +22,25 @@ interface Properties {
 const { projects, files }: Properties = $props();
 const chrome = (globalThis as typeof globalThis & { diffestWindowChrome?: Chrome; }).diffestWindowChrome;
 const controls = chrome && chrome !== "macos";
+let maximized = $state(false);
+const maximizeAction = $derived(maximized ? "Restore window" : "Maximize window");
+const maximizeIcon = $derived(chrome === "linux" ? (maximized ? chevronDown : chevronUp) : (maximized ? copy : square));
 let error = $state("");
+
+async function refreshMaximized(): Promise<void> {
+  if (chrome !== "windows" && chrome !== "linux") return;
+
+  try {
+    maximized = await getCurrentWindow().isMaximized();
+  }
+  catch {
+    // Window state can become unavailable while its webview is closing.
+  }
+}
+
+onMount(() => {
+  void refreshMaximized();
+});
 
 async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): Promise<void> {
   try {
@@ -33,6 +52,8 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
   }
 }
 </script>
+
+<svelte:window onresize={refreshMaximized} />
 
 <header class="relative z-6 col-span-full row-start-1 flex min-w-0 items-center gap-1 select-none"
   class:macos={chrome === "macos"} class:windows={chrome === "windows"}
@@ -47,8 +68,8 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
         <Button variant="quiet" aria-label="Minimize window" title="Minimize window" onclick={() => controlWindow("minimize")}>
           <Icon icon={chrome === "linux" ? chevronDown : minus} class="caption-icon" aria-hidden="true" />
         </Button>
-        <Button variant="quiet" aria-label="Maximize or restore window" title="Maximize or restore window" onclick={() => controlWindow("toggleMaximize")}>
-          <Icon icon={chrome === "linux" ? chevronUp : square} class="caption-icon" aria-hidden="true" />
+        <Button variant="quiet" aria-label={maximizeAction} title={maximizeAction} onclick={() => controlWindow("toggleMaximize")}>
+          <Icon icon={maximizeIcon} class="caption-icon" aria-hidden="true" />
         </Button>
       {/if}
       <Button variant="quiet" class="close-window" aria-label="Close window" title="Close window" onclick={() => controlWindow("close")}>
@@ -66,7 +87,8 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
   .macos { padding-inline-start: 80px; }
   .windows { padding-inline-end: 0; }
   .windows .caption :global(button) { width: 46px; height: 100%; border-radius: 0; }
-  .windows .caption :global(.close-window:hover) { background: #c42b1c; color: white; }
-  .gnome :global(button) { width: 28px; height: 28px; min-height: 28px; border-radius: 50%; background: var(--ui-group); }
+  .windows .caption :global(.close-window:hover) { background: var(--ui-removed); color: var(--ui-removed-ink); }
+  .gnome :global(button) { width: 28px; height: 28px; min-height: 28px; border-radius: 50%; }
+  .gnome :global(button:not(:hover, :active)) { background: var(--ui-group); }
   .caption :global(.caption-icon) { display: block; width: 12px; height: 12px; }
 </style>
