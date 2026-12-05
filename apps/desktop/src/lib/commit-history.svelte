@@ -177,7 +177,7 @@ onMount(() => {
 });
 </script>
 
-<div class="-mx-[0.2rem] mt-1 max-h-36 overflow-auto px-[0.2rem] [overflow-anchor:none]"
+<div class="-mx-[0.2rem] mt-1 max-h-36 overflow-auto overscroll-none px-[0.2rem] [overflow-anchor:none]"
   role="radiogroup" aria-labelledby="commit-history" tabindex={selectedVisible ? -1 : 0}
   bind:this={list} bind:clientHeight={measuredHeight} onscroll={scroll}
   onkeydown={event => { if (event.target === list) void moveCommit(event, first); }}>
