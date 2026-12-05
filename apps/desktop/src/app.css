@@ -62,7 +62,7 @@
   }
 
   :root:has([data-window-chrome="macos"]) {
-    --ui-title-bar-height: 28px;
+    --ui-title-bar-height: 34px;
   }
 
   :root:has([data-window-chrome="windows"]) {
