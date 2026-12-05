@@ -504,7 +504,8 @@ impl Application {
         let mut query = db
             .prepare(
                 "SELECT id, main_checkout, common_directory FROM projects
-             WHERE id IN (SELECT project_id FROM comparison_selections)",
+                 WHERE id IN (SELECT project_id FROM comparison_selections)
+                 AND id NOT IN (SELECT project_id FROM project_sidebar WHERE removed)",
             )
             .map_err(storage_error)?;
         let projects = query

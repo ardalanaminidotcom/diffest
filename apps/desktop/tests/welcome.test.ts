@@ -251,7 +251,7 @@ async function chooseBase(target: HTMLElement, branch: string): Promise<void> {
   selectPickerOption(target, "#base", branch);
 }
 
-const projectRow = "#projects .project-list button";
+const projectRow = "#projects .project-list .ui-button-row";
 
 async function openWorktreePicker(target: HTMLElement): Promise<HTMLElement> {
   const picker = await vi.waitFor(() => {
@@ -500,6 +500,234 @@ it("saves an interval override of zero and can restore inheritance", async () =>
   expect(gitFetchSettings).toHaveBeenLastCalledWith("save_git_fetch_interval", {
     projectId: project.id,
     seconds  : null,
+  });
+});
+
+const websiteProject = {
+  ...project,
+  id          : 2,
+  name        : "website",
+  mainCheckout: "/tmp/website",
+  worktrees   : [
+    {
+      path  : "/tmp/website",
+      branch: "main",
+    },
+  ],
+};
+
+function projectAction(target: HTMLElement, name: string, action: string): void {
+  const trigger = element(target, `button[aria-label="Actions for ${ name }"]`);
+  trigger.click();
+  flushSync();
+  element(target, `#${ trigger.getAttribute("aria-controls") } button[value="${ action }"]`).click();
+}
+
+function pinnedNames(target: HTMLElement): string[] {
+  return [...target.querySelectorAll('[aria-label="Pinned projects"] .ui-button-row strong')]
+    .map(row => row.textContent);
+}
+
+function dragProject(item: HTMLElement, type: string, dataTransfer: DataTransfer): void {
+  // Happy DOM exposes DragEvent as Event without the drag coordinates or payload.
+  const event = new MouseEvent(type, {
+    bubbles   : true,
+    cancelable: true,
+    clientY   : 1,
+  });
+  item.dispatchEvent(Object.assign(event, { dataTransfer }));
+}
+
+it("pins projects into their own section and saves the order chosen from the menu", async () => {
+  revisionCommands.mockResolvedValueOnce([project, websiteProject]).mockResolvedValue(null);
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow));
+
+  projectAction(target, "demo", "pin");
+  await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["demo"]));
+  projectAction(target, "website", "pin");
+  await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["demo", "website"]));
+
+  projectAction(target, "website", "up");
+  await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["website", "demo"]));
+  expect(invoke).toHaveBeenCalledWith("save_project_sidebar", {
+    previousPinnedProjectIds: [1, 2],
+    pinnedProjectIds        : [2, 1],
+    visibility              : null,
+  });
+
+  const grip = element(target, 'button[aria-label="Reorder website"]');
+  grip.focus();
+  grip.dispatchEvent(new KeyboardEvent("keydown", {
+    key       : "ArrowDown",
+    altKey    : true,
+    bubbles   : true,
+    cancelable: true,
+  }));
+  await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["demo", "website"]));
+  expect(document.activeElement).toBe(grip);
+  projectAction(target, "demo", "unpin");
+  await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["website"]));
+  expect(element(target, '#projects [aria-label="Other projects"]').textContent).toContain("demo");
+});
+
+it("skips a stale checkout when removing the active project and restores the pin with Undo", async () => {
+  const stale = "/tmp/stale-checkout";
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") {
+      return [
+        {
+          ...project,
+          pinPosition: 0,
+        },
+        {
+          id          : 3,
+          name        : "stale",
+          mainCheckout: stale,
+          worktrees   : [
+            {
+              path  : stale,
+              branch: "main",
+            },
+          ],
+          worktreeError: null,
+          pinPosition  : 1,
+        },
+        {
+          ...websiteProject,
+          pinPosition: 2,
+        },
+      ];
+    }
+    if (command === "open_worktree") {
+      if (parameters?.checkout === stale) throw new Error("Checkout is missing");
+      return revisions;
+    }
+    return null;
+  });
+  const target = render();
+  const demo = `${ projectRow }[title="${ main.path }"]`;
+  const fallback = `${ projectRow }[title="${ websiteProject.mainCheckout }"]`;
+  const row = await vi.waitFor(() => element(target, demo));
+  row.click();
+  await vi.waitFor(() => expect(element(target, demo).getAttribute("aria-current")).toBe("true"));
+
+  projectAction(target, "demo", "remove");
+  const undo = await vi.waitFor(() => {
+    expect(element(target, fallback).getAttribute("aria-current")).toBe("true");
+    return element(target, 'button[aria-label="Undo project removal"]');
+  });
+  expect(target.querySelector(demo)).toBeNull();
+
+  undo.click();
+  await vi.waitFor(() => expect(element(target, demo).getAttribute("aria-current")).toBe("true"));
+  expect(pinnedNames(target)).toEqual(["demo", "stale", "website"]);
+});
+
+it("keeps a project in place when saving a removal fails", async () => {
+  revisionCommands.mockResolvedValueOnce([
+    {
+      ...project,
+      pinPosition: 0,
+    },
+  ]).mockRejectedValue("Database busy");
+  const target = render();
+  await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["demo"]));
+
+  projectAction(target, "demo", "remove");
+  await vi.waitFor(() => expect(element(target, '[role="alert"]').textContent).toBe("Database busy"));
+  expect(pinnedNames(target)).toEqual(["demo"]);
+  expect(target.querySelector('button[aria-label="Undo project removal"]')).toBeNull();
+});
+
+it("returns to the welcome screen after removing the last project and lets it be added again", async () => {
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") return revisions;
+    if (command === "register_project") {
+      return {
+        project,
+        checkout: main.path,
+      };
+    }
+    return null;
+  });
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  await vi.waitFor(() => expect(row.getAttribute("aria-current")).toBe("true"));
+
+  projectAction(target, "demo", "remove");
+  await vi.waitFor(() => {
+    expect(target.querySelector(projectRow)).toBeNull();
+    expect(target.querySelector("#worktree-picker")).toBeNull();
+  });
+
+  element(target, 'button[aria-label="Add Project"]').click();
+  await vi.waitFor(() => expect(element(target, projectRow).getAttribute("aria-current")).toBe("true"));
+  expect(target.querySelector('button[aria-label="Undo project removal"]')).toBeNull();
+});
+
+it("keeps the current review open when removing and restoring a different project", async () => {
+  revisionCommands.mockResolvedValueOnce([project, websiteProject])
+    .mockResolvedValueOnce(revisions)
+    .mockResolvedValue(null);
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  await vi.waitFor(() => expect(row.getAttribute("aria-current")).toBe("true"));
+
+  projectAction(target, "website", "remove");
+  const undo = await vi.waitFor(() => element(target, 'button[aria-label="Undo project removal"]'));
+  expect(target.querySelectorAll(projectRow)).toHaveLength(1);
+  expect(row.getAttribute("aria-current")).toBe("true");
+
+  undo.click();
+  await vi.waitFor(() => expect(target.querySelectorAll(projectRow)).toHaveLength(2));
+  expect(row.getAttribute("aria-current")).toBe("true");
+});
+
+it("moves a dragged project only when it is dropped within the pinned section", async () => {
+  const dragImage = vi.spyOn(DataTransfer.prototype, "setDragImage").mockImplementation(vi.fn());
+  onTestFinished(() => dragImage.mockRestore());
+  const documentationProject = {
+    ...project,
+    id          : 3,
+    name        : "docs",
+    mainCheckout: "/tmp/docs",
+  };
+  revisionCommands.mockResolvedValueOnce([
+    {
+      ...project,
+      pinPosition: 0,
+    },
+    {
+      ...websiteProject,
+      pinPosition: 1,
+    },
+    documentationProject,
+  ]).mockResolvedValue(null);
+  const target = render();
+  await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["demo", "website"]));
+  const row = (name: string): HTMLElement => element(target, `li:has(button[aria-label="Actions for ${ name }"])`);
+  const handle = element(row("demo"), '[draggable="true"]');
+
+  const rejected = new DataTransfer();
+  dragProject(handle, "dragstart", rejected);
+  dragProject(row("docs"), "dragover", rejected);
+  dragProject(row("docs"), "drop", rejected);
+  dragProject(handle, "dragend", rejected);
+  expect(pinnedNames(target)).toEqual(["demo", "website"]);
+
+  const accepted = new DataTransfer();
+  dragProject(handle, "dragstart", accepted);
+  dragProject(row("website"), "dragover", accepted);
+  dragProject(row("website"), "drop", accepted);
+  await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["website", "demo"]));
+  expect(invoke).toHaveBeenCalledWith("save_project_sidebar", {
+    previousPinnedProjectIds: [1, 2],
+    pinnedProjectIds        : [2, 1],
+    visibility              : null,
   });
 });
 

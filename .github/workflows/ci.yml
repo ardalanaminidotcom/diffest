@@ -83,11 +83,12 @@ jobs:
         run: node --test scripts/*.test.mjs
 
   build:
-    name: Build (${{ matrix.name }})
+    name: Build - ${{ matrix.name }}
 
     if: github.event_name == 'pull_request'
 
     needs:
+      - knip
       - lint
       - test
 

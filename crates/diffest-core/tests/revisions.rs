@@ -1,5 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use diffest_core::{Application, ComparisonMode, FileDetailsSource, PatchSide};
+use diffest_core::{Application, ComparisonMode, FileDetailsSource, PatchSide, ProjectVisibility};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -381,6 +381,108 @@ fn adding_a_linked_checkout_selects_it_and_registers_one_project_across_restarts
     assert_eq!(reopened[0].worktrees[0].branch.as_deref(), Some("main"));
     assert_eq!(reopened[0].worktrees[1].path, linked);
     assert_eq!(reopened[0].worktrees[1].branch.as_deref(), Some("topic"));
+}
+
+#[test]
+fn project_sidebar_persists_pin_order_removal_and_restoration() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    let another_dir = temp.path().join("another");
+    fs::create_dir(&another_dir).unwrap();
+    let another = init_project(&another_dir);
+    let database = temp.path().join("diffest.sqlite3");
+    let app = Application::new(database.clone());
+    let first = app.register_project(&main).unwrap().project.id;
+    let second = app.register_project(&another).unwrap().project.id;
+    assert_eq!(app.list_projects().unwrap()[0].pin_position, None);
+
+    app.save_project_sidebar(&[], &[second, first], None)
+        .unwrap();
+    let app = Application::new(database);
+    let projects = app.list_projects().unwrap();
+    assert_eq!(projects[0].pin_position, Some(1));
+    assert_eq!(projects[1].pin_position, Some(0));
+
+    let visibility = |removed| {
+        Some(ProjectVisibility {
+            project_id: second,
+            removed,
+        })
+    };
+    assert!(
+        app.save_project_sidebar(&[], &[], visibility(true))
+            .is_err()
+    );
+    assert!(
+        app.save_project_sidebar(&[second, first], &[i64::MAX], visibility(true))
+            .is_err()
+    );
+    assert_eq!(app.list_projects().unwrap()[1].pin_position, Some(0));
+    app.save_project_sidebar(&[second, first], &[first], visibility(true))
+        .unwrap();
+    assert_eq!(app.list_projects().unwrap().len(), 1);
+    assert!(app.require_registered_checkout(&another, false).is_err());
+    assert!(another.join(".git").is_dir());
+
+    app.save_project_sidebar(&[first], &[second, first], visibility(false))
+        .unwrap();
+    assert_eq!(app.list_projects().unwrap()[1].pin_position, Some(0));
+    assert!(app.require_registered_checkout(&another, false).is_ok());
+
+    app.save_project_sidebar(&[second, first], &[first], visibility(true))
+        .unwrap();
+    let added_back = app.register_project(&another).unwrap().project;
+    assert_eq!(added_back.id, second);
+    assert_eq!(added_back.pin_position, None);
+}
+
+#[test]
+fn a_removed_project_keeps_its_saved_comparison_during_startup_cleanup() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    git(
+        &checkout,
+        &["commit", "--allow-empty", "-m", "Initial commit"],
+    );
+    git(&checkout, &["switch", "-c", "topic"]);
+    fs::write(checkout.join("review.txt"), "Review me\n").unwrap();
+    git(&checkout, &["add", "review.txt"]);
+    git(&checkout, &["commit", "-m", "Create file"]);
+    let topic = git(&checkout, &["rev-parse", "HEAD"]);
+    git(&checkout, &["switch", "main"]);
+    let database = temp.path().join("diffest.sqlite3");
+    let app = Application::new(database.clone());
+    let project_id = app.register_project(&checkout).unwrap().project.id;
+    let open = |app: &Application| {
+        app.open_comparison(&checkout, "main", "topic", ComparisonMode::Between, false)
+            .unwrap()
+    };
+    let comparison = open(&app);
+    app.start_comparison_review(
+        &checkout,
+        &comparison.selection,
+        &comparison.comparison,
+        None,
+        0,
+    )
+    .unwrap();
+    app.leave_comparison_review().unwrap();
+    app.save_project_sidebar(
+        &[],
+        &[],
+        Some(ProjectVisibility {
+            project_id,
+            removed: true,
+        }),
+    )
+    .unwrap();
+    git(&checkout, &["branch", "-D", "topic"]);
+
+    let reopened = Application::new(database);
+    reopened.clean_comparison_reviews().unwrap();
+    git(&checkout, &["branch", "topic", &topic]);
+    reopened.register_project(&checkout).unwrap();
+    assert_eq!(open(&reopened).progress.unwrap().reviewed_files, [0]);
 }
 
 #[test]

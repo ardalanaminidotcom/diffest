@@ -33,6 +33,7 @@ function render(onback = vi.fn()): HTMLDivElement {
           mainCheckout : "/repos/main",
           worktrees    : [],
           worktreeError: null,
+          pinPosition  : null,
         },
         {
           id           : 2,
@@ -40,6 +41,7 @@ function render(onback = vi.fn()): HTMLDivElement {
           mainCheckout : "/repos/other",
           worktrees    : [],
           worktreeError: null,
+          pinPosition  : null,
         },
       ],
       drafts          : {},

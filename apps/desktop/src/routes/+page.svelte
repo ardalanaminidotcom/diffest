@@ -46,6 +46,7 @@ import FileSizeChange from "../lib/file-size-change.svelte";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { parseReviewPatch } from "../lib/patch.js";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
+import ProjectList from "../lib/project-list.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
@@ -91,6 +92,17 @@ interface CategorizedFiles {
   categories: FileCategory[];
 }
 
+interface RemovedProject {
+  project: Project;
+  pinnedIndex: number;
+  wasActive: boolean;
+}
+
+interface ProjectVisibility {
+  projectId: number;
+  removed: boolean;
+}
+
 interface ParsedFile {
   file: ChangedFile;
   patch: ReturnType<typeof parseReviewPatch>;
@@ -102,11 +114,16 @@ function samePaths(first: string[], second: string[]): boolean {
 }
 
 let projects = $state<Project[]>([]);
+let pinnedProjectIds = $state<number[]>([]);
+let projectAnnouncement = $state("");
+let projectUndo = $state.raw<RemovedProject | null>(null);
+let projectList = $state<ReturnType<typeof ProjectList>>();
+let undoProjectButton = $state<HTMLButtonElement>();
 let checkoutHomePrefix = $state<string | null>(null);
 let activeCheckout = $state("");
-let activeProjectId = $state<number>();
+let activeProjectId = $state<number | null>(null);
 const lastCheckouts = new Map<number, string>();
-let revisions = $state<Revisions>();
+let revisions = $state<Revisions | null>(null);
 let reviewTab = $state<ReviewTab>("worktree");
 let selectedCommit = $state("");
 let commitHistory = $state.raw<CommitHistoryWindow | null>(null);
@@ -591,6 +608,17 @@ onMount(() => {
       invoke<string | null>("checkout_home_prefix").catch(() => null),
       loadGitFetchSettings(),
     ]);
+    pinnedProjectIds = projects.flatMap(({ id, pinPosition }) => {
+      if (typeof pinPosition !== "number") return [];
+      return [
+        {
+          id,
+          pinPosition,
+        },
+      ];
+    })
+      .toSorted((first, second) => first.pinPosition - second.pinPosition)
+      .map(({ id }) => id);
   });
   const timer = globalThis.setInterval(() => void checkComparisonUpdate(), comparisonUpdateInterval);
   const localTimer = globalThis.setInterval(() => {
@@ -850,28 +878,117 @@ async function openWorktree(checkout: string, projectId: number): Promise<void> 
   await showCheckout(checkout, projectId, await readOpeningCheckout(checkout, projectId));
 }
 
-function openProject(project: Project): void {
-  if (project.id === activeProjectId || project.worktrees.length === 0) return;
-
-  const remembered = project.worktrees.find(item => item.path === lastCheckouts.get(project.id));
-  const candidates = new Set([remembered?.path, project.mainCheckout, ...project.worktrees.map(item => item.path)]);
-  void run(async () => {
-    let openError: unknown;
-    for (const checkout of candidates) {
-      if (!checkout) continue;
-
-      let opening: OpeningCheckout;
-      try {
-        // eslint-disable-next-line no-await-in-loop -- Stop after the first checkout that opens.
-        opening = await readOpeningCheckout(checkout, project.id, !!openError);
-      } catch (checkoutError) {
-        openError = checkoutError;
-        continue;
-      }
-      return showCheckout(checkout, project.id, opening);
-    }
-    throw openError;
+async function selectProject(...choices: Project[]): Promise<void> {
+  const candidates = choices.flatMap((project) => {
+    const remembered = project.worktrees.find(item => item.path === lastCheckouts.get(project.id));
+    const checkouts = new Set([remembered?.path, project.mainCheckout, ...project.worktrees.map(item => item.path)]);
+    return [...checkouts].map(checkout => ({
+      checkout,
+      projectId: project.id,
+    }));
   });
+  let openError: unknown;
+  let failedProjectId: number | null = null;
+  for (const { checkout, projectId } of candidates) {
+    if (!checkout) continue;
+
+    let opening: OpeningCheckout;
+    try {
+      // eslint-disable-next-line no-await-in-loop -- Stop after the first checkout that opens.
+      opening = await readOpeningCheckout(checkout, projectId, failedProjectId === projectId);
+    } catch (checkoutError) {
+      openError = checkoutError;
+      failedProjectId = projectId;
+      continue;
+    }
+    return showCheckout(checkout, projectId, opening);
+  }
+  throw openError;
+}
+
+function openProject(project: Project): void {
+  if (project.id !== activeProjectId && project.worktrees.length > 0) void run(() => selectProject(project));
+}
+
+async function saveProjectSidebar(ids: number[], visibility: ProjectVisibility | null): Promise<void> {
+  await invoke("save_project_sidebar", {
+    previousPinnedProjectIds: pinnedProjectIds,
+    pinnedProjectIds        : ids,
+    visibility,
+  });
+  pinnedProjectIds = ids;
+}
+
+async function saveProjectPins(ids: number[], announcement: string): Promise<void> {
+  await run(async () => {
+    await saveProjectSidebar(ids, null);
+    projectAnnouncement = announcement;
+  });
+}
+
+async function removeProject(project: Project): Promise<void> {
+  await run(async () => {
+    const pinnedIndex = pinnedProjectIds.indexOf(project.id);
+    const wasActive = activeProjectId === project.id;
+    await saveProjectSidebar(pinnedProjectIds.filter(id => id !== project.id), {
+      projectId: project.id,
+      removed  : true,
+    });
+    projects = projects.filter(item => item.id !== project.id);
+    projectUndo = {
+      project,
+      pinnedIndex,
+      wasActive,
+    };
+    projectAnnouncement = `${ project.name } removed from Diffest.`;
+    if (!wasActive) return;
+
+    try {
+      await leaveReview();
+    } finally {
+      activeProjectId = null;
+      activeCheckout = "";
+      revisions = null;
+      openReviewState = null;
+      gitActionStatus = "";
+    }
+    const ordered = new Set([...pinnedProjectIds, ...projects.map(item => item.id)]);
+    const remaining = [...ordered].flatMap((id) => {
+      const item = projects.find(candidate => candidate.id === id);
+      return item?.worktrees.length ? [item] : [];
+    });
+    if (remaining.length > 0) await selectProject(...remaining);
+  });
+  await tick();
+  if (projectUndo?.project.id === project.id) undoProjectButton?.focus();
+  else projectList?.focusActions(project.id);
+}
+
+function upsertProject(project: Project): void {
+  projects = [...projects.filter(item => item.id !== project.id), project]
+    .toSorted((first, second) => first.id - second.id);
+}
+
+async function undoProjectRemoval(): Promise<void> {
+  const removal = projectUndo;
+  if (!removal) return;
+
+  const { project, pinnedIndex, wasActive } = removal;
+  await run(async () => {
+    const ids = [...pinnedProjectIds];
+    if (pinnedIndex >= 0) ids.splice(pinnedIndex, 0, project.id);
+    await saveProjectSidebar(ids, {
+      projectId: project.id,
+      removed  : false,
+    });
+    upsertProject(project);
+    projectUndo = null;
+    projectAnnouncement = `${ project.name } restored.`;
+    if ((wasActive || activeProjectId === null) && project.worktrees.length > 0) await selectProject(project);
+  });
+  await tick();
+  if (projectUndo === removal) undoProjectButton?.focus();
+  else projectList?.focusActions(project.id);
 }
 
 function addProject(): void {
@@ -879,8 +996,8 @@ function addProject(): void {
     const registration = await invoke<Registration | null>("register_project");
     if (registration === null) return;
     const { project } = registration;
-    projects = [...projects.filter(item => item.id !== project.id), project]
-      .toSorted((first, second) => first.id - second.id);
+    upsertProject(project);
+    if (projectUndo?.project.id === project.id) projectUndo = null;
     await openWorktree(registration.checkout, project.id);
   });
 }
@@ -1150,7 +1267,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   </div>
 
   <div class="col-start-1 row-[1/-1] min-h-0 min-w-0 overflow-clip">
-    <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface"
+    <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] border-e border-divider bg-surface"
       aria-label="Projects" inert={projectsCollapsed}>
       <header class="workspace-sidebar-header font-bold">
         <span>Projects</span>
@@ -1159,19 +1276,18 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           <Icon icon={plus} class="ui-icon" aria-hidden="true" />
         </Button>
       </header>
-      <div class="project-list overflow-auto px-[0.65rem] py-[0.35rem]">
-        {#each projects as project (project.id)}
-          <Button variant="row" class="not-first:mt-0.5 block w-full py-1.5" title={project.mainCheckout ?? project.name} aria-current={activeProjectId === project.id ? "true" : undefined}
-            onclick={() => openProject(project)} disabled={busy || !project.worktrees.length}>
-            <strong class="block truncate">{project.name}</strong>
-            {#if project.mainCheckout}
-              <small class="block truncate text-[0.85rem] text-muted">{checkoutLabel(project.mainCheckout)}</small>
-            {/if}
-          </Button>
-          {#if project.worktreeError}
-            <p class="m-0 px-[0.52rem] text-[0.85rem] wrap-anywhere text-muted">{project.worktreeError}</p>
-          {/if}
-        {/each}
+      <ProjectList bind:this={projectList} {projects} {pinnedProjectIds} {activeProjectId} {busy} {checkoutLabel}
+        onopen={openProject} onpins={saveProjectPins}
+        onremove={project => void removeProject(project)} />
+      <div>
+        <span class="sr-only" role="status">{projectAnnouncement}</span>
+        {#if projectUndo}
+          <div class="flex min-w-0 flex-wrap items-center justify-between gap-1 border-bs border-divider px-2 py-1">
+            <span class="min-w-0 wrap-anywhere text-[0.85rem] text-muted">{projectUndo.project.name} removed</span>
+            <Button bind:element={undoProjectButton} variant="text" aria-label="Undo project removal" disabled={busy}
+              onclick={() => void undoProjectRemoval()}>Undo</Button>
+          </div>
+        {/if}
       </div>
       <footer class="workspace-sidebar-footer relative z-2">
         <div class="flex min-w-0 items-center gap-[0.3rem]">
