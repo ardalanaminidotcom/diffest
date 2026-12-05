@@ -162,7 +162,7 @@ impl Project {
             .to_string_lossy()
             .into_owned();
         let worktree_error = main_checkout.is_none().then(|| {
-            "Git did not identify a main checkout. Add the main checkout to enable project settings."
+            "Git did not identify a main checkout. Add the main checkout to enable project review settings."
                 .into()
         });
         Self {

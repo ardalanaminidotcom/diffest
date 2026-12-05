@@ -756,13 +756,15 @@ async function updateFetchedBranches(project: number, fetching: Promise<Revision
 interface OpeningCheckout {
   next: Revisions;
   fetching: Promise<Revisions> | null;
+  retryFetch: boolean;
   startedAt: number;
 }
 /* eslint-enable @stylistic/key-spacing */
 
-async function readOpeningCheckout(checkout: string, projectId: number): Promise<OpeningCheckout> {
+async function readOpeningCheckout(checkout: string, projectId: number, fallback = false): Promise<OpeningCheckout> {
   const startedAt = Date.now();
   const opening = invoke<Revisions>("open_worktree", { checkout });
+  const retryFetch = fallback && !!fetches.pending(projectId);
   const fetching = fetches.onOpen(projectId, checkout, fetchInterval(gitFetchSettings, projectId));
 
   // Opening can outlast a failed fetch. The active checkout reports the failure once opened.
@@ -771,8 +773,20 @@ async function readOpeningCheckout(checkout: string, projectId: number): Promise
   return {
     next,
     fetching,
+    retryFetch,
     startedAt,
   };
+}
+
+async function retryOpenFetch(checkout: string, projectId: number, fetching: Promise<Revisions>): Promise<Revisions> {
+  try {
+    return await fetching;
+  } catch (error_) {
+    // The checkout that started the shared fetch could not be opened.
+    if (activeCheckout !== checkout || projectFetchSeconds === 0 || syncing) throw error_;
+
+    return fetches.start(projectId, checkout, true);
+  }
 }
 
 $effect(() => {
@@ -784,7 +798,7 @@ $effect(() => {
   }
 
   return scheduleProjectFetch(seconds, () => {
-    if (busy || fetches.pending(project)) return;
+    if (syncing || fetches.pending(project)) return;
 
     void updateFetchedBranches(project, fetches.start(project, activeCheckout, true));
   }, fetchScheduleStart);
@@ -802,7 +816,10 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
     backgroundFetchError = "";
   }
   activeProjectId = projectId;
-  if (fetching) void updateFetchedBranches(projectId, fetching);
+  if (fetching) {
+    const result = opening.retryFetch ? retryOpenFetch(checkout, projectId, fetching) : fetching;
+    void updateFetchedBranches(projectId, result);
+  }
   lastCheckouts.set(projectId, checkout);
   const { defaultBranch, currentBranch } = nextRevisions;
   const base = defaultBranch === currentBranch ? "" : defaultBranch ?? "";
@@ -846,7 +863,7 @@ function openProject(project: Project): void {
       let opening: OpeningCheckout;
       try {
         // eslint-disable-next-line no-await-in-loop -- Stop after the first checkout that opens.
-        opening = await readOpeningCheckout(checkout, project.id);
+        opening = await readOpeningCheckout(checkout, project.id, !!openError);
       } catch (checkoutError) {
         openError = checkoutError;
         continue;
@@ -941,8 +958,10 @@ function synchronize(action: GitAction): void {
     try {
       const pending = fetches.pending(project);
       if (fetching) {
-        const next = await fetches.start(project, checkout, false);
-        revisions = pending ? await invoke<Revisions>("open_worktree", { checkout }) : next;
+        const shared = await pending?.catch(() => null);
+        revisions = shared
+          ? await invoke<Revisions>("open_worktree", { checkout })
+          : await fetches.start(project, checkout, false);
       } else {
         await pending?.catch(() => null);
         revisions = await invoke<Revisions>("pull_revisions", {
@@ -950,6 +969,7 @@ function synchronize(action: GitAction): void {
           rebase: action === "rebase",
         });
       }
+      backgroundFetchError = "";
       gitActionStatus = fetching ? "Branches updated." : "Branch updated.";
     } catch (error_) {
       gitActionFailed = true;

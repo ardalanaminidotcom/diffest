@@ -16,11 +16,13 @@ const override = $derived(projectId === null ? null : settings.projectSeconds[pr
 const effective = $derived(override ?? settings.globalSeconds);
 let seconds = $state<number>();
 let error = $state("");
+let edited = false;
 const validPositive = $derived(typeof seconds === "number" && Number.isInteger(seconds)
   && seconds >= minFetchSeconds && seconds <= maxFetchSeconds);
 const valid = $derived(seconds === 0 || validPositive);
 $effect(() => {
   seconds = effective;
+  edited = false;
 });
 
 async function save(interval: number | null): Promise<void> {
@@ -30,6 +32,7 @@ async function save(interval: number | null): Promise<void> {
   try {
     await onsave(projectId, interval);
     seconds = effective;
+    edited = false;
   } catch (error_) {
     error = String(error_);
   }
@@ -41,7 +44,8 @@ function saveInput(): void {
     error = `Enter 0 or a whole number from ${ minFetchSeconds } to ${ maxFetchSeconds.toLocaleString() } seconds.`;
     return;
   }
-  if (seconds !== effective) void save(seconds);
+  const pinsInheritedValue = projectId !== null && override === null && edited;
+  if (seconds !== effective || pinsInheritedValue) void save(seconds);
 }
 </script>
 
@@ -66,7 +70,10 @@ function saveInput(): void {
       <input id="git-fetch-interval" type="number" class="ui-input inline-20" min="0" max={maxFetchSeconds} step="1"
         bind:value={seconds} readonly={saving} required aria-invalid={!!error && !valid}
         aria-describedby={error ? "git-fetch-help git-fetch-error" : "git-fetch-help"}
-        oninput={() => error = ""} onblur={saveInput} />
+        oninput={() => {
+          edited = true;
+          error = "";
+        }} onblur={saveInput} />
       <span class="text-muted">seconds</span>
     </div>
     {#if override !== null}

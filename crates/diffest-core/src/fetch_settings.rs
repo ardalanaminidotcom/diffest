@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::Application;
@@ -23,18 +23,7 @@ pub struct GitFetchSettings {
 
 impl Application {
     pub fn git_fetch_settings(&self) -> Result<GitFetchSettings, String> {
-        let db = self.connect()?;
-        let read = || {
-            let mut query = db.prepare("SELECT scope, seconds FROM git_fetch_intervals")?;
-            let mut intervals = query
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<rusqlite::Result<BTreeMap<i64, u32>>>()?;
-            Ok(GitFetchSettings {
-                global_seconds: intervals.remove(&0).unwrap_or(DEFAULT_SECONDS),
-                project_seconds: intervals,
-            })
-        };
-        read().map_err(settings_error)
+        read_settings(&self.connect()?).map_err(settings_error)
     }
 
     pub fn save_git_fetch_interval(
@@ -46,7 +35,10 @@ impl Application {
             return Err("Enter 0 or a whole number of at least 30 seconds.".into());
         }
 
-        let db = self.connect()?;
+        let mut db = self.connect()?;
+        let db = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(settings_error)?;
         if let Some(id) = project_id {
             let exists = db
                 .query_row("SELECT 1 FROM projects WHERE id = ?1", [id], |row| {
@@ -71,8 +63,21 @@ impl Application {
             db.execute("DELETE FROM git_fetch_intervals WHERE scope = ?1", [scope])
                 .map_err(settings_error)?;
         }
-        self.git_fetch_settings()
+        let saved = read_settings(&db).map_err(settings_error)?;
+        db.commit().map_err(settings_error)?;
+        Ok(saved)
     }
+}
+
+fn read_settings(db: &Connection) -> rusqlite::Result<GitFetchSettings> {
+    let mut query = db.prepare("SELECT scope, seconds FROM git_fetch_intervals")?;
+    let mut intervals = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<BTreeMap<i64, u32>>>()?;
+    Ok(GitFetchSettings {
+        global_seconds: intervals.remove(&0).unwrap_or(DEFAULT_SECONDS),
+        project_seconds: intervals,
+    })
 }
 
 fn settings_error(error: rusqlite::Error) -> String {

@@ -114,6 +114,8 @@ pub(crate) fn stream_git(
     run_git(directory, args, &[], None, None, read, |_| &[]).map(|_| ())
 }
 
+const NONINTERACTIVE_CREDENTIALS: &str = "credential.interactive=false";
+
 fn run_git<T>(
     directory: &Path,
     args: &[&str],
@@ -133,13 +135,13 @@ fn run_git<T>(
         .env("GIT_OPTIONAL_LOCKS", "0")
         // Keep index operations from using a checkout-configured fsmonitor hook.
         .args(["-c", "core.fsmonitor=false"]);
-    let fetch_options = args.chunks_exact(2).take_while(|pair| pair[0] == "-c");
+    let mut fetch_options = args.chunks_exact(2).take_while(|pair| pair[0] == "-c");
     let option_count = fetch_options.clone().count() * 2;
     if args.get(option_count) == Some(&"fetch") {
         command
             .env("GIT_TERMINAL_PROMPT", "0")
             .args(["-c", "protocol.ext.allow=never"]);
-        if fetch_options.into_iter().any(|pair| pair[1] == "credential.interactive=false") {
+        if fetch_options.any(|pair| pair[1] == NONINTERACTIVE_CREDENTIALS) {
             command
                 .env("GIT_ASKPASS", "")
                 .env("SSH_ASKPASS", "")
@@ -316,16 +318,19 @@ fn main_worktree(common_directory: &Path, reported: &Path, main_hint: &Path) -> 
 
 pub(crate) fn fetch_branches(checkout: &Path, background: bool) -> Result<(), String> {
     check_transport_config(checkout)?;
+    let default_ssh = background
+        && std::env::var_os("GIT_SSH_COMMAND").is_none()
+        && std::env::var_os("GIT_SSH").is_none()
+        && git(checkout, &["config", "--get", "core.sshCommand"]).is_err();
     without_hooks(checkout, |run| {
         let fetch = |args: &[&str]| {
             if !background {
                 return run(args);
             }
-            let mut options = vec![
-                "-c", "credential.interactive=false",
-                "-c", "core.askPass=",
-                "-c", "core.sshCommand=ssh -o BatchMode=yes",
-            ];
+            let mut options = vec!["-c", NONINTERACTIVE_CREDENTIALS, "-c", "core.askPass="];
+            if default_ssh {
+                options.extend_from_slice(&["-c", "core.sshCommand=ssh -o BatchMode=yes"]);
+            }
             options.extend_from_slice(args);
             run(&options)
         };

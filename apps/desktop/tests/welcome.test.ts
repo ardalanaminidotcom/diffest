@@ -342,7 +342,11 @@ it("opens a project during its background fetch and ignores results after switch
     ...mainRevisions,
     remoteBranches: ["origin/from-first-project"],
   });
-  await fetched.promise;
+
+  // The application chains multiple promises after invoke resolves.
+  await new Promise((resolve) => {
+    globalThis.setTimeout(resolve, 0);
+  });
   flushSync();
   expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "fetch_revisions")).toHaveLength(1);
   expect(target.querySelector("button[value='refs/remotes/origin/from-first-project']")).toBeNull();
@@ -390,6 +394,63 @@ it("reports a background fetch failure by the Git controls and clears it on the 
   expect(target.querySelector("button[value='refs/remotes/origin/recovered']")).toBeTruthy();
 });
 
+it("retries manually when a shared background fetch fails", async () => {
+  const interval = 60;
+  gitFetchSettings.mockResolvedValue({
+    globalSeconds : interval,
+    projectSeconds: {},
+  });
+  const background = Promise.withResolvers<typeof mainRevisions>();
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") return mainRevisions;
+    if (command === "fetch_revisions") return parameters.background ? background.promise : mainRevisions;
+    return null;
+  });
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  const fetch = await vi.waitFor(() => {
+    const button = element(target, "#fetch-branches");
+    expect(button).not.toHaveProperty("disabled", true);
+    return button;
+  });
+  fetch.click();
+  background.reject(new Error("An interactive credential is required"));
+  await vi.waitFor(() => expect(element(target, "#git-action-status").textContent).toContain("Branches updated."));
+  expect(revisionCommands).toHaveBeenCalledWith("fetch_revisions", { checkout: main.path });
+  expect(fetch.title).toBe("");
+});
+
+it("fetches from the working checkout when the preferred checkout is unavailable", async () => {
+  const interval = 60;
+  gitFetchSettings.mockResolvedValue({
+    globalSeconds : interval,
+    projectSeconds: {},
+  });
+  const unavailable = Promise.withResolvers<typeof mainRevisions>();
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") {
+      if (parameters.checkout === main.path) throw new Error("Checkout missing");
+      return mainRevisions;
+    }
+    if (command === "fetch_revisions") return parameters.checkout === main.path ? unavailable.promise : mainRevisions;
+    return null;
+  });
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  await vi.waitFor(() => element(target, "#fetch-branches"));
+  unavailable.reject(new Error("Checkout missing"));
+  await vi.waitFor(() => expect(revisionCommands).toHaveBeenCalledWith("fetch_revisions", {
+    checkout  : linked.path,
+    background: true,
+  }));
+});
+
 it("saves an interval override of zero and can restore inheritance", async () => {
   const interval = 60;
   const inherited = {
@@ -402,7 +463,13 @@ it("saves an interval override of zero and can restore inheritance", async () =>
       projectSeconds: { [project.id]: 0 },
     })
     .mockResolvedValueOnce(inherited);
-  revisionCommands.mockResolvedValueOnce([project]);
+  revisionCommands.mockResolvedValueOnce([
+    {
+      ...project,
+      mainCheckout: null,
+      worktrees   : [linked],
+    },
+  ]);
   const target = render();
   await vi.waitFor(() => element(target, projectRow));
   element(target, "#projects button[title=Settings]").click();
