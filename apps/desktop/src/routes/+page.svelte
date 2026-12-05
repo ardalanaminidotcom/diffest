@@ -1195,14 +1195,14 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   </div>
   <WindowTitleBar>
     {#snippet projects()}
-      <Button variant="quiet" aria-controls="projects"
+      <Button variant="quiet" class="sidebar-toggle" aria-controls="projects"
         aria-expanded={!projectsCollapsed} aria-label={projectsAction} title={projectsAction} disabled={settingsOpen} onclick={toggleProjects}>
         <Icon icon={panelLeft} class="ui-icon" aria-hidden="true" />
       </Button>
     {/snippet}
     {#snippet files()}
       {#if revisions}
-        <Button variant="quiet" bind:element={filesToggleButton} aria-controls="changed-files"
+        <Button variant="quiet" class="sidebar-toggle" bind:element={filesToggleButton} aria-controls="changed-files"
           aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
           disabled={settingsOpen} onclick={(event) => {
             event.currentTarget.focus();

@@ -275,6 +275,14 @@
     @apply bg-group;
   }
 
+  .ui-button.sidebar-toggle {
+    @apply border-transparent bg-transparent text-foreground;
+  }
+
+  .ui-button.sidebar-toggle:enabled:is(:hover, :active) {
+    @apply bg-group;
+  }
+
   .ui-picker-value {
     @apply min-w-0 flex-1 truncate;
   }
