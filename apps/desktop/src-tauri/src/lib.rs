@@ -350,6 +350,24 @@ fn show_after_failed_update(window: tauri::WebviewWindow) -> Result<(), String> 
     window.show().map_err(|error| error.to_string())
 }
 
+fn window_chrome() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => {
+            let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+            if desktop
+                .split(':')
+                .any(|name| name.eq_ignore_ascii_case("gnome"))
+            {
+                "gnome"
+            } else {
+                "linux"
+            }
+        }
+    }
+}
+
 #[tauri::command]
 fn restart_after_update(app: AppHandle) {
     app.request_restart();
@@ -381,6 +399,23 @@ pub fn run() {
             let database = app.path().app_data_dir()?.join("diffest.sqlite3");
             app.manage(Application::new(database));
             app.manage(CategorySettings::new(&app.path().home_dir()?));
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .expect("main window configuration");
+            let window = tauri::WebviewWindowBuilder::from_config(app, config)?.initialization_script(
+                format!("window.diffestWindowChrome = '{}';", window_chrome()),
+            );
+            #[cfg(target_os = "macos")]
+            let window = window
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
+            #[cfg(not(target_os = "macos"))]
+            let window = window.decorations(false);
+            window.build()?;
             Ok(())
         })
         .on_window_event(|window, event| {

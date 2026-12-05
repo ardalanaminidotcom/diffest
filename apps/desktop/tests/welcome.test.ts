@@ -36,6 +36,13 @@ it("keeps the target diff for a symlink with an image extension", () => {
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const windowControls = vi.hoisted(() => ({
+  minimize      : vi.fn(),
+  toggleMaximize: vi.fn(),
+  close         : vi.fn(),
+  isMaximized   : vi.fn().mockResolvedValue(false),
+}));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => windowControls }));
 const checkUpdate = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: checkUpdate }));
 
@@ -198,6 +205,63 @@ function element(target: HTMLElement, selector: string): HTMLElement {
 
   return item;
 }
+
+it("keeps the window title and Projects toggle together when the sidebar closes and reopens", () => {
+  revisionCommands.mockResolvedValue([]);
+  const target = render();
+  const titleBar = element(target, "[aria-label='Window title bar']");
+  const toggle = element(titleBar, "[aria-controls='projects']");
+  const projects = element(target, "#projects");
+
+  expect(toggle.nextElementSibling?.textContent).toBe("Diffest");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+  toggle.click();
+  flushSync();
+  expect(projects.inert).toBe(true);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(titleBar.contains(toggle)).toBe(true);
+
+  toggle.click();
+  flushSync();
+  expect(projects.inert).toBe(false);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+});
+
+it("uses native traffic lights on macOS and delegates custom window buttons to Tauri", async () => {
+  revisionCommands.mockResolvedValue([]);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+
+  vi.stubGlobal("diffestWindowChrome", "macos");
+  const macTitleBar = element(render(), "[aria-label='Window title bar']");
+  expect(macTitleBar.querySelector("[aria-label='Close window']")).toBeNull();
+
+  vi.stubGlobal("diffestWindowChrome", "gnome");
+  const gnomeTitleBar = element(render(), "[aria-label='Window title bar']");
+  expect(gnomeTitleBar.querySelector("[aria-label='Minimize window']")).toBeNull();
+  expect(gnomeTitleBar.querySelector("[aria-label='Close window']")).not.toBeNull();
+
+  vi.stubGlobal("diffestWindowChrome", "windows");
+  const titleBar = element(render(), "[aria-label='Window title bar']");
+  element(titleBar, "[aria-label='Minimize window']").click();
+  element(titleBar, "[aria-label='Maximize window']").click();
+  expect(windowControls.minimize).toHaveBeenCalledOnce();
+  expect(windowControls.toggleMaximize).toHaveBeenCalledOnce();
+  windowControls.isMaximized.mockResolvedValueOnce(true);
+  globalThis.dispatchEvent(new Event("resize"));
+  await vi.waitFor(() => expect(titleBar.querySelector("[aria-label='Restore window']")).not.toBeNull());
+
+  vi.stubGlobal("diffestWindowChrome", "linux");
+  const linuxTitleBar = element(render(), "[aria-label='Window title bar']");
+  windowControls.close.mockRejectedValueOnce(new Error("Close failed"));
+  element(linuxTitleBar, "[aria-label='Close window']").click();
+  expect(windowControls.close).toHaveBeenCalledOnce();
+  await vi.waitFor(() => {
+    expect(element(linuxTitleBar, "[role='alert']").textContent).toBe("Could not change the window state.");
+  });
+});
 
 function diffPanes(target: HTMLElement, selector = "pre"): Element[] {
   const files = target.matches("diffs-container") ? [target] : [...target.querySelectorAll("diffs-container")];
@@ -1026,7 +1090,7 @@ it("resizes and resets each sidebar independently of the other sidebar's visibil
     const divider = handle(id);
     const width = divider.getAttribute("aria-valuenow");
     const property = id === "projects" ? "--projects-width" : "--files-width";
-    expect(divider.parentElement?.style.getPropertyValue(property)).toBe(`${ width }px`);
+    expect(divider.closest<HTMLElement>(`[style*="${ property }"]`)?.style.getPropertyValue(property)).toBe(`${ width }px`);
     return width;
   };
   const toggle = (id: string): void => {
@@ -1894,7 +1958,7 @@ it("shows detached HEAD, switches branches, and pulls the checked-out branch", a
   flushSync();
   element(target, "#git-actions").click();
   flushSync();
-  const filesToggle = element(target, ".app-bar [aria-controls=changed-files]");
+  const filesToggle = element(target, "[aria-label='Window title bar'] [aria-controls=changed-files]");
   filesToggle.click();
   selectPickerOption(target, "#branch-picker", "refs/remotes/origin/topic");
   await vi.waitFor(() => {
@@ -2203,7 +2267,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
     expect(target.querySelector("#worktree-review")).toBeNull();
   });
   expect(element(target, "#projects").hidden).toBe(false);
-  element(target, ".app-bar [aria-controls=changed-files]").click();
+  element(target, "[aria-label='Window title bar'] [aria-controls=changed-files]").click();
   flushSync();
   expect(element(target, "#changed-files").inert).toBe(true);
   await chooseWorktree(target, linked.path);
@@ -2313,7 +2377,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   await vi.waitFor(() => expect(split()).toBeTruthy());
   expect(element(target, `${ sharedFile } [aria-label='File mode change']`).textContent)
     .toBe("old mode 100644\nnew mode 100755");
-  const projectsToggle = ".app-bar button[aria-controls=projects]";
+  const projectsToggle = "[aria-label='Window title bar'] button[aria-controls=projects]";
   element(target, projectsToggle).click();
   flushSync();
   expect(element(target, projectsToggle).getAttribute("aria-expanded")).toBe("false");
@@ -2329,7 +2393,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   expect(split()?.textContent).toContain("No newline at end of file");
   expect(target.querySelector<HTMLInputElement>(`${ sharedFile } input[type=checkbox]`)?.checked).toBe(true);
   expect(element(target, "[aria-label='Changed files'] [aria-pressed=true]").title).toBe(file.path);
-  const filesToggle = ".app-bar [aria-controls=changed-files]";
+  const filesToggle = "[aria-label='Window title bar'] [aria-controls=changed-files]";
   const filesButton = element(target, filesToggle);
   filesButton.click();
   flushSync();
@@ -2630,7 +2694,7 @@ it("shows Refresh only while the pinned comparison has an update", async () => {
   expect(refresh.hasAttribute("disabled")).toBe(true);
   await vi.waitFor(() => expect(displayedPatch(target)).toContain("latest"));
   expect(target.querySelector("#worktree-review")).toBeNull();
-  expect(document.activeElement).toBe(element(target, ".app-bar [aria-controls=changed-files]"));
+  expect(document.activeElement).toBe(element(target, "[aria-label='Window title bar'] [aria-controls=changed-files]"));
   expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
     checkout: main.path,
     base    : selection.base,
