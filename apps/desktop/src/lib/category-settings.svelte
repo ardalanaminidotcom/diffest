@@ -260,7 +260,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
 <main class="fixed inset-x-0 top-(--ui-title-bar-height) bottom-0 z-5 grid grid-cols-[min(var(--projects-width),40vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas"
   style:--projects-width={`${ sidebarWidth }px`} aria-label="Settings">
   <aside class="grid min-w-0 grid-rows-[minmax(0,1fr)_auto] border-e border-divider bg-surface" aria-label="Settings sidebar">
-    <nav class="grid content-start gap-[0.2rem] overflow-auto px-[0.65rem] py-[0.35rem] compact:px-1" aria-label="Settings sections">
+    <nav class="grid content-start gap-[0.2rem] overflow-auto overscroll-none px-[0.65rem] py-[0.35rem] compact:px-1" aria-label="Settings sections">
       <Button variant="row" class={navButton} bind:element={generalButton} aria-current={showGeneral ? "page" : undefined}
         disabled={saving} onclick={() => section = "general"}>
         <Icon icon={slidersHorizontal} class="ui-icon" aria-hidden="true" />
@@ -295,7 +295,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
         {/snippet}
       </Picker>
     </header>
-    <div class="min-w-0 overflow-auto [scrollbar-gutter:stable]">
+    <div class="min-w-0 overflow-auto overscroll-none [scrollbar-gutter:stable]">
       <section class="mx-auto box-border max-w-[54rem] px-6 py-[1.7rem] compact:px-[0.7rem]" aria-labelledby="settings-section-title">
         {#if showGeneral}
           <h1 id="settings-section-title" class="m-0 mbe-[1.3rem] text-[1.6rem] tracking-tight">General</h1>

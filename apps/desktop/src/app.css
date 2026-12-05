@@ -74,7 +74,7 @@
   }
 
   html {
-    @apply scheme-light-dark bg-canvas font-sans text-[13px]/[1.45] text-foreground accent-accent;
+    @apply overscroll-none scheme-light-dark bg-canvas font-sans text-[13px]/[1.45] text-foreground accent-accent;
   }
 
   body {
