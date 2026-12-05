@@ -10,7 +10,7 @@ import folder from "@iconify-icons/lucide/folder";
 import globe from "@iconify-icons/lucide/globe";
 import slidersHorizontal from "@iconify-icons/lucide/sliders-horizontal";
 import { invoke } from "@tauri-apps/api/core";
-import { onMount } from "svelte";
+import { onMount, untrack } from "svelte";
 import CategoryRuleForm from "./category-rule-form.svelte";
 import Button from "./ui/button.svelte";
 import DiffLayoutControl from "./ui/diff-layout-control.svelte";
@@ -37,6 +37,7 @@ let error = $state("");
 let retention = $state<ReviewRetention>();
 let retentionDays = $state<number>();
 let retentionError = $state("");
+let retentionWrite = $state<Promise<ReviewRetention> | null>(null);
 const maxRetentionDays = 4_294_967_295;
 const validDays = $derived(typeof retentionDays === "number" && Number.isInteger(retentionDays)
   && retentionDays >= 1 && retentionDays <= maxRetentionDays);
@@ -53,6 +54,9 @@ onMount(() => generalButton?.focus({ preventScroll: true }));
 async function load(mainCheckout: string | null): Promise<void> {
   const request = ++pendingRead;
   try {
+    if (retentionWrite) await retentionWrite.catch(() => null);
+    if (request !== pendingRead) return;
+
     const [response, reviewRetention] = await Promise.all([
       invoke<Categorization>("read_category_settings", {
         mainCheckout,
@@ -81,7 +85,7 @@ $effect(() => {
   const mainCheckout = checkout;
   error = "";
   retentionError = "";
-  void load(mainCheckout);
+  untrack(() => void load(mainCheckout));
 });
 
 async function persist(action: Promise<unknown>): Promise<void> {
@@ -104,22 +108,52 @@ function saveRules(version: string, rules: CategoryRule[] | null, groups: FileCa
 }
 
 async function changeRetention(days: number | null): Promise<void> {
-  if (saving) return;
+  if (saving || retentionWrite) return;
 
-  saving = true;
+  const mainCheckout = checkout;
   pendingRead++;
   retentionError = "";
   try {
-    retention = await invoke<ReviewRetention>("save_review_retention", {
-      mainCheckout: checkout,
+    retentionWrite = invoke<ReviewRetention>("save_review_retention", {
+      mainCheckout,
       days,
     });
-    retentionDays = retention.days;
+    const saved = await retentionWrite;
+    if (mainCheckout === checkout) {
+      retention = saved;
+      retentionDays = saved.days;
+    }
   } catch (error_) {
-    retentionError = String(error_);
+    if (mainCheckout === checkout) retentionError = String(error_);
   } finally {
-    saving = false;
+    retentionWrite = null;
   }
+}
+
+function saveRetention(): void {
+  if (saving || retentionWrite || !retention) return;
+
+  const days = retentionDays;
+  if (!validDays || typeof days !== "number") {
+    retentionError = `Enter a whole number from 1 to ${ maxRetentionDays.toLocaleString() }.`;
+    return;
+  }
+  if (days !== retention.days) void changeRetention(days);
+}
+
+async function useGlobalRetention(): Promise<void> {
+  const mainCheckout = checkout;
+  if (retentionWrite) await retentionWrite.catch(() => null);
+  if (mainCheckout === checkout && retention?.overrideDays != null) await changeRetention(null);
+}
+
+async function afterRetentionSave(action: () => void): Promise<void> {
+  try {
+    if (retentionWrite) await retentionWrite;
+  } catch {
+    return;
+  }
+  action();
 }
 
 async function changeLayout(layout: DiffLayout): Promise<void> {
@@ -197,7 +231,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
   if (saving || event.defaultPrevented || event.key !== "Escape") return;
 
   if (event.target instanceof HTMLInputElement) event.target.blur();
-  onback();
+  void afterRetentionSave(onback);
 }} />
 
 <main class="fixed inset-0 z-5 grid grid-cols-[min(var(--projects-width),40vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas"
@@ -210,7 +244,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
         General
       </Button>
       <Button variant="row" class={navButton} aria-current={!showGeneral ? "page" : undefined}
-        disabled={saving} onclick={() => section = "categories"}>
+        disabled={saving} onclick={() => afterRetentionSave(() => section = "categories")}>
         <Icon icon={folder} class="ui-icon" aria-hidden="true" />
         File categories
       </Button>
@@ -218,7 +252,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
     <footer class="workspace-sidebar-footer">
       <WorkspaceBrand />
       <Button variant="quiet" aria-label="Back to Review" title="Back to Review"
-        disabled={saving} onclick={onback}>
+        disabled={saving} onclick={() => afterRetentionSave(onback)}>
         <Icon icon={arrowLeft} class="ui-icon" aria-hidden="true" />
       </Button>
     </footer>
@@ -229,7 +263,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
       <strong class="text-[0.95rem]">Settings</strong>
       <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350}
         class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
-        onselect={value => scope = value}>
+        onselect={value => void afterRetentionSave(() => scope = value)}>
         {#snippet icon()}
           {@render scopeIcon(checkout !== null)}
         {/snippet}
@@ -262,9 +296,9 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
             </div>
           {/if}
           {#if currentSettings && retention}
-            <form class={setting} onsubmit={(event) => {
+            <form class={setting} novalidate onsubmit={(event) => {
               event.preventDefault();
-              if (validDays) void changeRetention(retentionDays ?? null);
+              saveRetention();
             }}>
               <div>
                 <h2 class="m-0 text-[0.95rem]"><label for="review-retention-days">Review inactivity limit</label></h2>
@@ -272,16 +306,18 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
                 {#if checkout !== null && retention.overrideDays === null}
                   <p class={description}>Using the global setting.</p>
                 {/if}
-                {#if retentionError}<p class={description} role="alert">{retentionError}</p>{/if}
+                {#if retentionError}<p id="retention-error" class={description} role="alert">{retentionError}</p>{/if}
               </div>
               <div class="flex flex-wrap items-center gap-[0.35rem]">
                 <input id="review-retention-days" class="ui-input inline-20" type="number" min="1" max={maxRetentionDays} step="1"
-                  bind:value={retentionDays} aria-label="Review inactivity limit in days" required disabled={saving} />
+                  bind:value={retentionDays} aria-label="Review inactivity limit in days" required disabled={saving}
+                  readonly={retentionWrite !== null} aria-invalid={!!retentionError && !validDays}
+                  aria-describedby={retentionError ? "retention-error" : undefined}
+                  oninput={() => retentionError = ""}
+                  onblur={saveRetention} />
                 <span class="text-muted">days</span>
-                <Button variant="primary" type="submit" disabled={saving || !validDays
-                  || (retentionDays === retention.days && (checkout === null || retention.overrideDays !== null))}>Save</Button>
                 {#if checkout !== null && retention.overrideDays !== null}
-                  <Button disabled={saving} onclick={() => changeRetention(null)}>Use global setting</Button>
+                  <Button disabled={saving} onclick={useGlobalRetention}>Use global setting</Button>
                 {/if}
               </div>
             </form>
