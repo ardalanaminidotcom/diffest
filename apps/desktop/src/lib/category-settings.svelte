@@ -1,6 +1,8 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { Categorization, CategoryRule, CategoryRuleDraft, FileSidebarLayout } from "./category-settings.js";
+import type {
+  Categorization, CategoryRule, CategoryRuleDraft, FileCategory, FileSidebarLayout,
+} from "./category-settings.js";
 import type { DiffLayout, Project, ReviewRetention } from "./revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowLeft from "@iconify-icons/lucide/arrow-left";
@@ -8,7 +10,7 @@ import folder from "@iconify-icons/lucide/folder";
 import globe from "@iconify-icons/lucide/globe";
 import slidersHorizontal from "@iconify-icons/lucide/sliders-horizontal";
 import { invoke } from "@tauri-apps/api/core";
-import { type Snippet, onMount } from "svelte";
+import { type Snippet, onMount, untrack } from "svelte";
 import CategoryRuleForm from "./category-rule-form.svelte";
 import Button from "./ui/button.svelte";
 import DiffLayoutControl from "./ui/diff-layout-control.svelte";
@@ -36,6 +38,7 @@ let error = $state("");
 let retention = $state<ReviewRetention>();
 let retentionDays = $state<number>();
 let retentionError = $state("");
+let retentionWrite = $state<Promise<ReviewRetention> | null>(null);
 const maxRetentionDays = 4_294_967_295;
 const validDays = $derived(typeof retentionDays === "number" && Number.isInteger(retentionDays)
   && retentionDays >= 1 && retentionDays <= maxRetentionDays);
@@ -52,6 +55,9 @@ onMount(() => generalButton?.focus({ preventScroll: true }));
 async function load(mainCheckout: string | null): Promise<void> {
   const request = ++pendingRead;
   try {
+    if (retentionWrite) await retentionWrite.catch(() => null);
+    if (request !== pendingRead) return;
+
     const [response, reviewRetention] = await Promise.all([
       invoke<Categorization>("read_category_settings", {
         mainCheckout,
@@ -80,7 +86,7 @@ $effect(() => {
   const mainCheckout = checkout;
   error = "";
   retentionError = "";
-  void load(mainCheckout);
+  untrack(() => void load(mainCheckout));
 });
 
 async function persist(action: Promise<unknown>): Promise<void> {
@@ -93,31 +99,62 @@ async function persist(action: Promise<unknown>): Promise<void> {
   }
 }
 
-function saveRules(version: string, rules: CategoryRule[] | null): Promise<void> {
+function saveRules(version: string, rules: CategoryRule[] | null, groups: FileCategory[] | null): Promise<void> {
   return persist(invoke("save_category_settings", {
     mainCheckout: checkout,
     version,
     rules,
+    groups,
   }));
 }
 
 async function changeRetention(days: number | null): Promise<void> {
-  if (saving) return;
+  if (saving || retentionWrite) return;
 
-  saving = true;
+  const mainCheckout = checkout;
   pendingRead++;
   retentionError = "";
   try {
-    retention = await invoke<ReviewRetention>("save_review_retention", {
-      mainCheckout: checkout,
+    retentionWrite = invoke<ReviewRetention>("save_review_retention", {
+      mainCheckout,
       days,
     });
-    retentionDays = retention.days;
+    const saved = await retentionWrite;
+    if (mainCheckout === checkout) {
+      retention = saved;
+      retentionDays = saved.days;
+    }
   } catch (error_) {
-    retentionError = String(error_);
+    if (mainCheckout === checkout) retentionError = String(error_);
   } finally {
-    saving = false;
+    retentionWrite = null;
   }
+}
+
+function saveRetention(): void {
+  if (saving || retentionWrite || !retention) return;
+
+  const days = retentionDays;
+  if (!validDays || typeof days !== "number") {
+    retentionError = `Enter a whole number from 1 to ${ maxRetentionDays.toLocaleString() }.`;
+    return;
+  }
+  if (days !== retention.days) void changeRetention(days);
+}
+
+async function useGlobalRetention(): Promise<void> {
+  const mainCheckout = checkout;
+  if (retentionWrite) await retentionWrite.catch(() => null);
+  if (mainCheckout === checkout && retention?.overrideDays != null) await changeRetention(null);
+}
+
+async function afterRetentionSave(action: () => void): Promise<void> {
+  try {
+    if (retentionWrite) await retentionWrite;
+  } catch {
+    return;
+  }
+  action();
 }
 
 async function changeLayout(layout: DiffLayout): Promise<void> {
@@ -182,8 +219,7 @@ const scopeGroups = $derived.by(() => {
   });
   return groups;
 });
-const setting = `mbs-[1.3rem] flex flex-wrap items-center justify-between gap-[0.65rem]
-  border-bs border-be border-divider py-3`;
+const setting = "mbs-6 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-5 gap-y-2 compact:grid-cols-1";
 const description = "m-0 mbs-1 text-muted";
 const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
 </script>
@@ -196,7 +232,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
   if (saving || event.defaultPrevented || event.key !== "Escape") return;
 
   if (event.target instanceof HTMLInputElement) event.target.blur();
-  onback();
+  void afterRetentionSave(onback);
 }} />
 
 <main class="fixed inset-0 z-5 grid grid-cols-[min(var(--projects-width),40vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas"
@@ -209,7 +245,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
         General
       </Button>
       <Button variant="row" class={navButton} aria-current={!showGeneral ? "page" : undefined}
-        disabled={saving} onclick={() => section = "categories"}>
+        disabled={saving} onclick={() => afterRetentionSave(() => section = "categories")}>
         <Icon icon={folder} class="ui-icon" aria-hidden="true" />
         File categories
       </Button>
@@ -217,23 +253,18 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
     <footer class="workspace-sidebar-footer">
       <WorkspaceBrand />
       <Button variant="quiet" aria-label="Back to Review" title="Back to Review"
-        disabled={saving} onclick={onback}>
+        disabled={saving} onclick={() => afterRetentionSave(onback)}>
         <Icon icon={arrowLeft} class="ui-icon" aria-hidden="true" />
       </Button>
     </footer>
   </aside>
 
   <div class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)]">
-    <header class="box-border flex min-h-(--ui-toolbar-height) items-center justify-between gap-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
+    <header class="box-border flex min-h-(--ui-toolbar-height) items-center justify-between gap-[0.45rem] bg-toolbar px-[0.9rem] py-[0.35rem]">
       <strong class="text-[0.95rem]">Settings</strong>
       <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350}
         class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
-        onselect={value => {
-          if (value === scope) return;
-
-          scope = value;
-          section = "categories";
-        }}>
+        onselect={value => void afterRetentionSave(() => scope = value)}>
         {#snippet icon()}
           {@render scopeIcon(checkout !== null)}
         {/snippet}
@@ -245,7 +276,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
     <div class="min-w-0 overflow-auto [scrollbar-gutter:stable]">
       <section class="mx-auto box-border max-w-[54rem] px-6 py-[1.7rem] compact:px-[0.7rem]" aria-labelledby="settings-section-title">
         {#if showGeneral}
-          <h1 id="settings-section-title" class="m-0 text-[1.45rem] tracking-tight">General</h1>
+          <h1 id="settings-section-title" class="m-0 mbe-[1.3rem] text-[1.6rem] tracking-tight">General</h1>
           {#if checkout === null && currentSettings}
             <div class={setting}>
               <div>
@@ -266,9 +297,9 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
             </div>
           {/if}
           {#if currentSettings && retention}
-            <form class={setting} onsubmit={(event) => {
+            <form class={setting} novalidate onsubmit={(event) => {
               event.preventDefault();
-              if (validDays) void changeRetention(retentionDays ?? null);
+              saveRetention();
             }}>
               <div>
                 <h2 class="m-0 text-[0.95rem]"><label for="review-retention-days">Review inactivity limit</label></h2>
@@ -276,23 +307,26 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
                 {#if checkout !== null && retention.overrideDays === null}
                   <p class={description}>Using the global setting.</p>
                 {/if}
-                {#if retentionError}<p class={description} role="alert">{retentionError}</p>{/if}
+                {#if retentionError}<p id="retention-error" class={description} role="alert">{retentionError}</p>{/if}
               </div>
               <div class="flex flex-wrap items-center gap-[0.35rem]">
                 <input id="review-retention-days" class="ui-input inline-20" type="number" min="1" max={maxRetentionDays} step="1"
-                  bind:value={retentionDays} required disabled={saving} />
-                <Button variant="primary" type="submit" disabled={saving || !validDays
-                  || (retentionDays === retention.days && (checkout === null || retention.overrideDays !== null))}>Save</Button>
+                  bind:value={retentionDays} aria-label="Review inactivity limit in days" required disabled={saving}
+                  readonly={retentionWrite !== null} aria-invalid={!!retentionError && !validDays}
+                  aria-describedby={retentionError ? "retention-error" : undefined}
+                  oninput={() => retentionError = ""}
+                  onblur={saveRetention} />
+                <span class="text-muted">days</span>
                 {#if checkout !== null && retention.overrideDays !== null}
-                  <Button disabled={saving} onclick={() => changeRetention(null)}>Use global setting</Button>
+                  <Button disabled={saving} onclick={useGlobalRetention}>Use global setting</Button>
                 {/if}
               </div>
             </form>
           {/if}
           {#if checkout === null}{@render updates?.()}{/if}
         {:else}
-          <h1 id="settings-section-title" class="m-0 text-[1.45rem] tracking-tight">File categories</h1>
-          <p class={description}>The first matching glob wins. Unmatched files go to Source.</p>
+          <h1 id="settings-section-title" class="m-0 text-[1.6rem] tracking-tight">File categories</h1>
+          <p class={description}>Assign changed files to categories using glob patterns.</p>
           {#if tier}
             {#key checkout}
               {@const draftKey = scope}

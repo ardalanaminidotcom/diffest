@@ -2074,28 +2074,47 @@ it("scopes the dedicated settings screen and returns to the same review position
   element(screen, "nav button:first-child").click();
   await vi.waitFor(() => expect(screen.textContent).toContain("Default diff layout"));
   selectPickerOption(screen, "#settings-scope", String(otherProject.id));
-  expect(screen.querySelector("h1")?.textContent).toBe("File categories");
-  expect(screen.textContent).toContain("File categories");
+  expect(screen.querySelector("h1")?.textContent).toBe("General");
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("read_category_settings", {
     mainCheckout: otherProject.mainCheckout,
     paths       : [],
   }));
 
-  element(screen, "nav button:first-child").click();
   const days = "#review-retention-days";
   await vi.waitFor(() => expect(screen.querySelector<HTMLInputElement>(days)?.value).toBe("7"));
   expect(screen.textContent).not.toContain("Default diff layout");
   const limit = screen.querySelector<HTMLInputElement>(days);
   if (!limit) throw new Error("Missing review inactivity limit");
-  limit.value = "14";
+  limit.focus();
+  limit.value = "0";
   limit.dispatchEvent(new Event("input", { bubbles: true }));
   flushSync();
+  limit.blur();
+  await vi.waitFor(() => expect(screen.querySelector("[role='alert']")?.textContent).toContain("Enter a whole number"));
+  expect(invoke).not.toHaveBeenCalledWith("save_review_retention", expect.anything());
+
+  limit.focus();
+  limit.value = "14";
+  limit.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(invoke).not.toHaveBeenCalledWith("save_review_retention", expect.anything());
+  limit.blur();
+  await vi.waitFor(() => expect(screen.textContent).toContain("Use global setting"));
+  limit.focus();
+  limit.value = "21";
+  limit.dispatchEvent(new Event("input", { bubbles: true }));
   element(screen, `form:has(${ days })`).dispatchEvent(new SubmitEvent("submit", {
     bubbles   : true,
     cancelable: true,
   }));
-  await vi.waitFor(() => expect(screen.textContent).toContain("Use global setting"));
-  element(screen, "form button[type=button]").click();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("save_review_retention", {
+    mainCheckout: otherProject.mainCheckout,
+    days        : 21,
+  }));
+  const reset = [...screen.querySelectorAll("button")]
+    .find(button => button.textContent.trim() === "Use global setting");
+  if (!reset) throw new Error("Missing use global setting button");
+  await vi.waitFor(() => expect(reset.disabled).toBe(false));
+  reset.click();
   await vi.waitFor(() => expect(limit.value).toBe("7"));
 
   back.click();

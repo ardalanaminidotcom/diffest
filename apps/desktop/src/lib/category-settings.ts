@@ -13,6 +13,7 @@ interface CategoryRule extends FileCategory {
 
 interface CategoryRuleDraft {
   rules: CategoryRule[];
+  groups: FileCategory[];
   version: string | null;
 }
 
@@ -22,6 +23,7 @@ interface RuleSettings {
   error: string | null;
   custom: boolean;
   rules: CategoryRule[];
+  groups: FileCategory[];
 }
 
 type FileSidebarLayout = "hierarchy" | "flat";

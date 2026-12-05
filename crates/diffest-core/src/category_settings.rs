@@ -16,6 +16,7 @@ const SETTINGS_LIMIT: u64 = 256 * 1024;
 const SETTINGS_SIZE_ERROR: &str = "Settings exceed 256 KiB";
 const SETTINGS_PATH: &str = ".diffest/settings.json";
 const RULES_KEY: &str = "categoryRules";
+const GROUPS_KEY: &str = "categoryGroups";
 const LAYOUT_KEY: &str = "defaultDiffLayout";
 const FILE_SIDEBAR_KEY: &str = "fileSidebarLayout";
 
@@ -35,7 +36,8 @@ pub struct CategoryRule {
     pub subcategory: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileCategory {
     pub category: String,
     pub subcategory: Option<String>,
@@ -48,6 +50,7 @@ pub struct RuleSettings {
     pub error: Option<String>,
     pub custom: bool,
     pub rules: Vec<CategoryRule>,
+    pub groups: Vec<FileCategory>,
 }
 
 #[derive(Serialize)]
@@ -63,6 +66,11 @@ pub struct Categorization {
 
 type CompiledRules = Vec<(CategoryRule, GlobSet)>;
 
+struct CustomRules {
+    rules: CompiledRules,
+    groups: Vec<FileCategory>,
+}
+
 pub struct CategorySettings {
     global_path: PathBuf,
     last_valid: Mutex<SettingsCache>,
@@ -70,7 +78,7 @@ pub struct CategorySettings {
 
 #[derive(Default)]
 struct SettingsCache {
-    rules: HashMap<PathBuf, CompiledRules>,
+    rules: HashMap<PathBuf, CustomRules>,
     preferences: Preferences,
 }
 
@@ -97,14 +105,19 @@ impl CategorySettings {
         let global = read_tier(rules, self.global_path.clone(), Some(preferences));
         let project =
             main_checkout.map(|checkout| read_tier(rules, checkout.join(SETTINGS_PATH), None));
-        let global_rules = rules.get(&global.path).unwrap_or(&BUILT_INS);
-        let project_rules = project.as_ref().and_then(|tier| rules.get(&tier.path));
-        let rules = project_rules.unwrap_or(global_rules);
+        let global_rules = rules.get(&global.path);
+        let project_rules = project
+            .as_ref()
+            .and_then(|tier| rules.get(&tier.path))
+            .or(global_rules);
 
+        let matching_rules = effective_rules(project_rules);
         let categories = paths
             .iter()
             .map(|path| {
-                let rule = rules.iter().find(|(_, pattern)| pattern.is_match(path));
+                let rule = matching_rules
+                    .iter()
+                    .find(|(_, pattern)| pattern.is_match(path));
                 match rule {
                     Some((rule, _)) => FileCategory {
                         category: rule.category.clone(),
@@ -117,19 +130,11 @@ impl CategorySettings {
                 }
             })
             .collect();
-        let global = RuleSettings {
-            rules: global_rules.iter().map(|(rule, _)| rule.clone()).collect(),
-            ..global
-        };
-        let project = project.map(|tier| RuleSettings {
-            rules: rules.iter().map(|(rule, _)| rule.clone()).collect(),
-            ..tier
-        });
         Categorization {
             default_diff_layout: preferences.default_layout,
             file_sidebar_layout: preferences.file_sidebar_layout,
-            global,
-            project,
+            global: populate_rules(global, global_rules),
+            project: project.map(|tier| populate_rules(tier, project_rules)),
             categories,
         }
     }
@@ -140,21 +145,37 @@ impl CategorySettings {
         expected_version: &str,
         rules: Option<Vec<CategoryRule>>,
     ) -> Result<(), String> {
+        self.save_with_groups(main_checkout, expected_version, rules, Vec::new())
+    }
+
+    pub fn save_with_groups(
+        &self,
+        main_checkout: Option<&Path>,
+        expected_version: &str,
+        rules: Option<Vec<CategoryRule>>,
+        groups: Vec<FileCategory>,
+    ) -> Result<(), String> {
         let path = main_checkout
             .map(|checkout| checkout.join(SETTINGS_PATH))
             .unwrap_or_else(|| self.global_path.clone());
         let describe = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
         let compiled = rules
-            .map(compile)
+            .map(|rules| compile_custom(rules, groups))
             .transpose()
             .map_err(|error| describe(&error))?;
         let mut cache = self.last_valid.lock().unwrap();
         edit_settings(&path, expected_version, |json| {
-            if let Some(rules) = &compiled {
-                let rules = rules.iter().map(|(rule, _)| rule).collect::<Vec<_>>();
+            if let Some(custom) = &compiled {
+                let rules = custom.rules.iter().map(|(rule, _)| rule).collect::<Vec<_>>();
                 json.insert(RULES_KEY.into(), serde_json::to_value(rules)?);
+                if !custom.groups.is_empty() {
+                    json.insert(GROUPS_KEY.into(), serde_json::to_value(&custom.groups)?);
+                } else {
+                    json.remove(GROUPS_KEY);
+                }
             } else {
                 json.remove(RULES_KEY);
+                json.remove(GROUPS_KEY);
             }
             Ok(())
         })?;
@@ -191,6 +212,18 @@ impl CategorySettings {
     }
 }
 
+fn effective_rules(custom: Option<&CustomRules>) -> &CompiledRules {
+    custom.map_or(&*BUILT_INS, |custom| &custom.rules)
+}
+
+fn populate_rules(tier: RuleSettings, custom: Option<&CustomRules>) -> RuleSettings {
+    RuleSettings {
+        rules: effective_rules(custom).iter().map(|(rule, _)| rule.clone()).collect(),
+        groups: custom.map_or_else(Vec::new, |custom| custom.groups.clone()),
+        ..tier
+    }
+}
+
 fn edit_settings(
     path: &Path,
     expected_version: &str,
@@ -224,7 +257,7 @@ fn edit_settings(
 }
 
 fn read_tier(
-    cache: &mut HashMap<PathBuf, CompiledRules>,
+    cache: &mut HashMap<PathBuf, CustomRules>,
     path: PathBuf,
     preferences: Option<&mut Preferences>,
 ) -> RuleSettings {
@@ -242,7 +275,13 @@ fn read_tier(
             .map(|value| {
                 let rules = serde_json::from_value(value)
                     .map_err(|error| format!("Invalid {RULES_KEY}: {error}"))?;
-                compile(rules)
+                let groups = json
+                    .remove(GROUPS_KEY)
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|error| format!("Invalid {GROUPS_KEY}: {error}"))?
+                    .unwrap_or_default();
+                compile_custom(rules, groups)
             })
             .transpose()
     });
@@ -259,6 +298,7 @@ fn read_tier(
         version: version_on_disk,
         error: error.or(layout_error),
         rules: Vec::new(),
+        groups: Vec::new(),
     }
 }
 
@@ -277,15 +317,25 @@ fn read_preference<T: serde::de::DeserializeOwned + Default>(
 }
 
 fn cache_rules(
-    cache: &mut HashMap<PathBuf, CompiledRules>,
+    cache: &mut HashMap<PathBuf, CustomRules>,
     path: &Path,
-    rules: Option<CompiledRules>,
+    rules: Option<CustomRules>,
 ) {
     if let Some(rules) = rules {
         cache.insert(path.to_path_buf(), rules);
     } else {
         cache.remove(path);
     }
+}
+
+fn compile_custom(rules: Vec<CategoryRule>, groups: Vec<FileCategory>) -> Result<CustomRules, String> {
+    if groups.iter().any(|group| {
+        group.category.trim().is_empty()
+            || group.subcategory.as_ref().is_some_and(|name| name.trim().is_empty())
+    }) {
+        return Err("Category and subcategory names must not be empty".into());
+    }
+    Ok(CustomRules { rules: compile(rules)?, groups })
 }
 
 fn read_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {

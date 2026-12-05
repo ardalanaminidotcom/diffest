@@ -314,6 +314,47 @@ fn saving_settings_that_exceed_the_read_limit_preserves_the_original_file() {
 }
 
 #[test]
+fn empty_category_groups_persist_and_inherit_until_reset() {
+    use diffest_core::category_settings::FileSidebarLayout;
+
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    let settings = CategorySettings::new(temp.path());
+    let initial = settings.read(None, &[]).global;
+    settings
+        .save_with_groups(
+            None,
+            initial.version.as_deref().unwrap(),
+            Some(initial.rules),
+            vec![diffest_core::category_settings::FileCategory {
+                category: "Config".into(),
+                subcategory: Some("CI".into()),
+            }],
+        )
+        .unwrap();
+    let version = settings.read(None, &[]).global.version.unwrap();
+    settings
+        .save_file_sidebar_layout(&version, FileSidebarLayout::Flat)
+        .unwrap();
+
+    let settings = CategorySettings::new(temp.path());
+    let saved = settings.read(Some(&main), &["README.md".into()]);
+    let project = saved.project.unwrap();
+    assert!(!project.custom);
+    assert_eq!(project.groups[0].category, "Config");
+    assert_eq!(project.groups[0].subcategory.as_deref(), Some("CI"));
+    assert_eq!(saved.categories[0].category, "Docs");
+    assert_eq!(saved.file_sidebar_layout, FileSidebarLayout::Flat);
+
+    settings
+        .save(None, saved.global.version.as_deref().unwrap(), None)
+        .unwrap();
+    let reset = settings.read(Some(&main), &[]);
+    assert!(reset.project.unwrap().groups.is_empty());
+    assert_eq!(reset.file_sidebar_layout, FileSidebarLayout::Flat);
+}
+
+#[test]
 fn file_sidebar_layout_defaults_to_hierarchy_and_round_trips() {
     use diffest_core::category_settings::FileSidebarLayout;
 
