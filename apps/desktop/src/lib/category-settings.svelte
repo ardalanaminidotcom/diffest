@@ -5,6 +5,7 @@ import type {
 } from "./category-settings.js";
 import type { GitFetchSettings } from "./project-fetch.js";
 import type { DiffLayout, Project, ReviewRetention } from "./revisions.js";
+import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowLeft from "@iconify-icons/lucide/arrow-left";
 import folder from "@iconify-icons/lucide/folder";
@@ -29,12 +30,16 @@ interface Properties {
   gitFetchSettingsError: string;
   savingGitFetchInterval: boolean;
   onsavefetchinterval(projectId: number | null, seconds: number | null): Promise<void>;
+  theme: Theme;
+  themeError: string;
+  onchangetheme(theme: Theme): void;
   updates?: Snippet;
 }
 
 let {
   projects, drafts, sidebarWidth, onback, onsaved, updates,
   gitFetchSettings, gitFetchSettingsError, savingGitFetchInterval, onsavefetchinterval,
+  theme, themeError, onchangetheme,
 }: Properties = $props();
 let scope = $state("");
 let section = $state<"general" | "categories">("general");
@@ -244,6 +249,7 @@ const scopeGroups = $derived.by(() => {
 const setting = "mbs-6 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-5 gap-y-2 compact:grid-cols-1";
 const description = "m-0 mbs-1 text-muted";
 const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
+const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as const;
 </script>
 
 {#snippet scopeIcon(project: boolean)}
@@ -299,6 +305,20 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
       <section class="mx-auto box-border max-w-[54rem] px-6 py-[1.7rem] compact:px-[0.7rem]" aria-labelledby="settings-section-title">
         {#if showGeneral}
           <h1 id="settings-section-title" class="m-0 mbe-[1.3rem] text-[1.6rem] tracking-tight">General</h1>
+          {#if scope === ""}
+            <div class={setting}>
+              <div>
+                <h2 class="m-0 text-[0.95rem]">Theme</h2>
+                <p class={description}>System follows your device appearance.</p>
+                {#if themeError}<p class={errorMessage} role="alert">{themeError}</p>{/if}
+              </div>
+              <div class="ui-segmented grid-cols-3 justify-self-start" role="group" aria-label="Theme">
+                {#each themes as [option, label] (option)}
+                  <Button variant="segment" aria-pressed={theme === option} onclick={() => onchangetheme(option)}>{label}</Button>
+                {/each}
+              </div>
+            </div>
+          {/if}
           {#if checkout === null && currentSettings}
             <div class={setting}>
               <div>

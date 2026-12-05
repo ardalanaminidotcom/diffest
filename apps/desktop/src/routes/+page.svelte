@@ -50,6 +50,7 @@ import ProjectList from "../lib/project-list.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
+import { type Theme, readTheme, saveTheme } from "../lib/theme.js";
 import Button from "../lib/ui/button.svelte";
 import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
 import Picker from "../lib/ui/picker.svelte";
@@ -274,6 +275,8 @@ let preferredFilesWidth = $state(filesDefaultWidth);
 const projectsWidth = $derived(Math.min(preferredProjectsWidth, projectsMaxWidth));
 const filesWidth = $derived(Math.min(preferredFilesWidth, filesMaxWidth));
 let settingsOpen = $state(false);
+let theme = $state(readTheme());
+let themeError = $state("");
 let settingsFileIndex: number | null = null;
 const drafts: Record<string, CategoryRuleDraft | null> = {};
 let settingsAnnouncement = $state("");
@@ -432,6 +435,30 @@ async function closeSettings(): Promise<void> {
   settingsFileIndex = null;
   settingsButton?.focus({ preventScroll: true });
 }
+
+function changeTheme(next: Theme): void {
+  try {
+    saveTheme(next);
+    theme = next;
+    themeError = "";
+  } catch {
+    themeError = "Could not save the theme. Try again.";
+  }
+}
+
+$effect(() => {
+  const preference = theme;
+  const root = globalThis.document.documentElement;
+  const system = globalThis.matchMedia("(prefers-color-scheme: dark)");
+  function applyTheme(): void {
+    const systemTheme = system.matches ? "dark" : "light";
+    root.dataset.theme = preference === "system" ? systemTheme : preference;
+  }
+
+  applyTheme();
+  if (preference === "system") system.addEventListener("change", applyTheme);
+  return () => system.removeEventListener("change", applyTheme);
+});
 
 function startFileStream(): void {
   activeFileIndex = null;
@@ -1361,7 +1388,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       ]} style:--files-width={`${ filesWidth }px`}>
         {#if files.length}
           {#key reviewSession}
-            <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout}
+            <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout} {theme}
               {layout} patches={patchSummaries} {sizeChange} busy={busy || comparisonUpdate === "branch_deleted"}
               onactivefile={index => { activeFileIndex = index; }}
               onreview={toggleFileReviewed} onstage={stageWorktreePatch} bind:this={reviewStream} />
@@ -1485,7 +1512,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 </div>
 {#if settingsOpen}
   <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings}
-    {gitFetchSettings} {gitFetchSettingsError} {savingGitFetchInterval} onsavefetchinterval={saveGitFetchInterval}>
+    {gitFetchSettings} {gitFetchSettingsError} {savingGitFetchInterval} onsavefetchinterval={saveGitFetchInterval}
+    {theme} {themeError} onchangetheme={changeTheme}>
     {#snippet updates()}
       {#if updatesEnabled}
         <div class="mt-5 flex flex-wrap items-center gap-3 border-t border-divider pt-4">

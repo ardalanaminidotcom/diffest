@@ -1,6 +1,7 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { ChangedFile, Comparison, DiffLayout, WorktreePatch } from "./revisions.js";
+import type { Theme } from "./theme.js";
 import {
   type CodeViewItem,
   type CodeViewOptions,
@@ -24,6 +25,7 @@ interface Properties {
   comparison: Comparison | null;
   checkout: string;
   layout: DiffLayout;
+  theme: Theme;
   patches: ReviewPatch[];
   sizeChange(index: number): number | null;
   busy: boolean;
@@ -45,7 +47,7 @@ interface MountedFile {
 }
 
 const {
-  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, patches, sizeChange, busy,
+  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, theme, patches, sizeChange, busy,
   onactivefile, onreview, onstage,
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
@@ -369,6 +371,7 @@ onMount(() => {
       view.setOptions({
         ...options,
         diffStyle: layout,
+        themeType: theme,
       });
     });
     $effect(() => {

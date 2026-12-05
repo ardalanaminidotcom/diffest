@@ -9,7 +9,7 @@ Keep the review workspace organized around Projects on the left, the review tool
 
 ## Colors
 
-The semantic `--ui-*` properties in [app.css](apps/desktop/src/app.css) are the source for both themes. Light mode uses white and slate-tinted gray. Dark mode uses graphite panels with lighter slate group headers. System appearance chooses the default colors. A future theme can override the same properties at the app root.
+The semantic `--ui-*` properties in [app.css](apps/desktop/src/app.css) are the source for both themes. Light mode uses white and slate-tinted gray. Dark mode uses graphite panels with lighter slate group headers. The global Theme setting offers System, Light, and Dark. System follows changes to the device appearance.
 
 Use the accent for focus, active tabs, and review progress. Use the selection fill and border for the active project or file. Viewed checkboxes indicate file or group progress independently of selection. A dash marks a partially viewed group. Added and removed counts pair their colors with explicit signs.
 
