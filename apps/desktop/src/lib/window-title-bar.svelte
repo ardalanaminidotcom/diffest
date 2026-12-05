@@ -1,13 +1,13 @@
 <script lang="ts">
+import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import chevronDown from "@iconify-icons/lucide/chevron-down";
 import chevronUp from "@iconify-icons/lucide/chevron-up";
 import copy from "@iconify-icons/lucide/copy";
 import minus from "@iconify-icons/lucide/minus";
 import square from "@iconify-icons/lucide/square";
 import x from "@iconify-icons/lucide/x";
-import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { onMount, type Snippet } from "svelte";
+import { type Snippet, onMount } from "svelte";
 import Button from "./ui/button.svelte";
 
 type Chrome = "macos" | "windows" | "gnome" | "linux";
@@ -24,7 +24,8 @@ const chrome = (globalThis as typeof globalThis & { diffestWindowChrome?: Chrome
 const controls = chrome && chrome !== "macos";
 let maximized = $state(false);
 const maximizeAction = $derived(maximized ? "Restore window" : "Maximize window");
-const maximizeIcon = $derived(chrome === "linux" ? (maximized ? chevronDown : chevronUp) : (maximized ? copy : square));
+const maximizeIcon = chrome === "linux" ? chevronUp : square;
+const restoreIcon = chrome === "linux" ? chevronDown : copy;
 let error = $state("");
 
 async function refreshMaximized(): Promise<void> {
@@ -32,8 +33,7 @@ async function refreshMaximized(): Promise<void> {
 
   try {
     maximized = await getCurrentWindow().isMaximized();
-  }
-  catch {
+  } catch {
     // Window state can become unavailable while its webview is closing.
   }
 }
@@ -46,8 +46,7 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
   try {
     await getCurrentWindow()[action]();
     error = "";
-  }
-  catch {
+  } catch {
     error = "Could not change the window state.";
   }
 }
@@ -69,7 +68,7 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
           <Icon icon={chrome === "linux" ? chevronDown : minus} class="caption-icon" aria-hidden="true" />
         </Button>
         <Button variant="quiet" aria-label={maximizeAction} title={maximizeAction} onclick={() => controlWindow("toggleMaximize")}>
-          <Icon icon={maximizeIcon} class="caption-icon" aria-hidden="true" />
+          <Icon icon={maximized ? restoreIcon : maximizeIcon} class="caption-icon" aria-hidden="true" />
         </Button>
       {/if}
       <Button variant="quiet" class="close-window" aria-label="Close window" title="Close window" onclick={() => controlWindow("close")}>
