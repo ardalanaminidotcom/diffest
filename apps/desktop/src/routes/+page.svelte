@@ -45,6 +45,7 @@ import { fileIcon } from "../lib/file-icons.js";
 import FileSizeChange from "../lib/file-size-change.svelte";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { parseReviewPatch } from "../lib/patch.js";
+import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
 import ProjectList from "../lib/project-list.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
@@ -154,6 +155,22 @@ const branchLabel = $derived(revisions?.currentBranch?.replace(/^refs\/heads\//u
 let gitActionStatus = $state("");
 let gitActionFailed = $state(false);
 let syncing = $state(false);
+let backgroundFetchError = $state("");
+let fetchScheduleStart = $state(0);
+let gitFetchSettings = $state.raw<GitFetchSettings>();
+let gitFetchSettingsError = $state("");
+let savingGitFetchInterval = $state(false);
+const fetches = new ProjectFetches((checkout, background) => {
+  const parameters = {
+    checkout,
+    ...background && { background },
+  };
+  return invoke<Revisions>("fetch_revisions", parameters);
+});
+const projectFetchSeconds = $derived.by(() => {
+  if (typeof activeProjectId !== "number") return 0;
+  return fetchInterval(gitFetchSettings, activeProjectId);
+});
 
 $effect(() => {
   if (!gitActionStatus || gitActionFailed) return;
@@ -379,9 +396,31 @@ $effect(() => {
   void loadReviewSettings(checkout, filePaths);
 });
 
+async function loadGitFetchSettings(): Promise<void> {
+  try {
+    gitFetchSettings = await invoke<GitFetchSettings>("read_git_fetch_settings");
+    gitFetchSettingsError = "";
+  } catch (error_) {
+    gitFetchSettingsError = String(error_);
+  }
+}
+
 function openSettings(): void {
+  if (!gitFetchSettings && gitFetchSettingsError) void loadGitFetchSettings();
   settingsFileIndex = files.length > 0 ? selectedIndex : null;
   settingsOpen = true;
+}
+
+async function saveGitFetchInterval(projectId: number | null, seconds: number | null): Promise<void> {
+  savingGitFetchInterval = true;
+  try {
+    gitFetchSettings = await invoke<GitFetchSettings>("save_git_fetch_interval", {
+      projectId,
+      seconds,
+    });
+  } finally {
+    savingGitFetchInterval = false;
+  }
 }
 
 async function closeSettings(): Promise<void> {
@@ -568,6 +607,7 @@ onMount(() => {
     [projects, checkoutHomePrefix] = await Promise.all([
       invoke<Project[]>("list_projects"),
       invoke<string | null>("checkout_home_prefix").catch(() => null),
+      loadGitFetchSettings(),
     ]);
     pinnedProjectIds = projects.flatMap(({ id, pinPosition }) => {
       if (typeof pinPosition !== "number") return [];
@@ -720,13 +760,95 @@ function chooseCommit(commit: string): void {
   if (commit !== selectedCommit || !comparison) void run(() => displayCommit(commit));
 }
 
-async function showCheckout(checkout: string, projectId: number, nextRevisions: Revisions): Promise<void> {
+async function updateFetchedBranches(project: number, fetching: Promise<Revisions>): Promise<void> {
+  try {
+    const { branches, remoteBranches, syncedRemoteBranches, tags, defaultBranch } = await fetching;
+    if (activeProjectId !== project || !revisions) return;
+
+    // These refs are shared across linked worktrees; HEAD and currentBranch are not.
+    revisions = {
+      ...revisions,
+      branches,
+      remoteBranches,
+      syncedRemoteBranches,
+      tags,
+      defaultBranch,
+    };
+    backgroundFetchError = "";
+    await checkComparisonUpdate();
+  } catch (error_) {
+    if (activeProjectId === project && projectFetchSeconds > 0) backgroundFetchError = String(error_);
+  }
+}
+
+/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+interface OpeningCheckout {
+  next: Revisions;
+  fetching: Promise<Revisions> | null;
+  retryFetch: boolean;
+  startedAt: number;
+}
+/* eslint-enable @stylistic/key-spacing */
+
+async function readOpeningCheckout(checkout: string, projectId: number, fallback = false): Promise<OpeningCheckout> {
+  const startedAt = Date.now();
+  const opening = invoke<Revisions>("open_worktree", { checkout });
+  const retryFetch = fallback && !!fetches.pending(projectId);
+  const fetching = fetches.onOpen(projectId, checkout, fetchInterval(gitFetchSettings, projectId));
+
+  // Opening can outlast a failed fetch. The active checkout reports the failure once opened.
+  void fetching?.catch(() => null);
+  const next = await opening;
+  return {
+    next,
+    fetching,
+    retryFetch,
+    startedAt,
+  };
+}
+
+async function retryOpenFetch(checkout: string, projectId: number, fetching: Promise<Revisions>): Promise<Revisions> {
+  try {
+    return await fetching;
+  } catch (error_) {
+    // The checkout that started the shared fetch could not be opened.
+    if (activeCheckout !== checkout || projectFetchSeconds === 0 || syncing) throw error_;
+
+    return fetches.start(projectId, checkout, true);
+  }
+}
+
+$effect(() => {
+  const project = activeProjectId;
+  const seconds = projectFetchSeconds;
+  if (typeof project !== "number" || seconds === 0) {
+    backgroundFetchError = "";
+    return;
+  }
+
+  return scheduleProjectFetch(seconds, () => {
+    if (syncing || fetches.pending(project)) return;
+
+    void updateFetchedBranches(project, fetches.start(project, activeCheckout, true));
+  }, fetchScheduleStart);
+});
+
+async function showCheckout(checkout: string, projectId: number, opening: OpeningCheckout): Promise<void> {
+  const { next: nextRevisions, fetching } = opening;
   await leaveReview();
   filesCollapsed = false;
   revisions = nextRevisions;
   activeCheckout = checkout;
   gitActionStatus = "";
+  if (activeProjectId !== projectId) {
+    fetchScheduleStart = opening.startedAt;
+    backgroundFetchError = "";
+  }
   activeProjectId = projectId;
+  if (fetching) {
+    const result = opening.retryFetch ? retryOpenFetch(checkout, projectId, fetching) : fetching;
+    void updateFetchedBranches(projectId, result);
+  }
   lastCheckouts.set(projectId, checkout);
   const { defaultBranch, currentBranch } = nextRevisions;
   const base = defaultBranch === currentBranch ? "" : defaultBranch ?? "";
@@ -754,8 +876,7 @@ async function showCheckout(checkout: string, projectId: number, nextRevisions: 
 }
 
 async function openWorktree(checkout: string, projectId: number): Promise<void> {
-  const nextRevisions = await invoke<Revisions>("open_worktree", { checkout });
-  await showCheckout(checkout, projectId, nextRevisions);
+  await showCheckout(checkout, projectId, await readOpeningCheckout(checkout, projectId));
 }
 
 async function selectProject(...choices: Project[]): Promise<void> {
@@ -768,18 +889,20 @@ async function selectProject(...choices: Project[]): Promise<void> {
     }));
   });
   let openError: unknown;
+  let failedProjectId: number | null = null;
   for (const { checkout, projectId } of candidates) {
     if (!checkout) continue;
 
-    let nextRevisions: Revisions;
+    let opening: OpeningCheckout;
     try {
       // eslint-disable-next-line no-await-in-loop -- Stop after the first checkout that opens.
-      nextRevisions = await invoke<Revisions>("open_worktree", { checkout });
+      opening = await readOpeningCheckout(checkout, projectId, failedProjectId === projectId);
     } catch (checkoutError) {
       openError = checkoutError;
+      failedProjectId = projectId;
       continue;
     }
-    return showCheckout(checkout, projectId, nextRevisions);
+    return showCheckout(checkout, projectId, opening);
   }
   throw openError;
 }
@@ -938,21 +1061,33 @@ function switchBranch(reference: string): void {
 }
 
 function synchronize(action: GitAction): void {
+  const project = activeProjectId;
+  if (typeof project !== "number") return;
+
   const fetching = action === "fetch";
   if (!fetching && (!revisions?.currentBranch || !revisions.hasHead)) return;
 
   void run(async () => {
     gitActionStatus = "";
     gitActionFailed = false;
+    backgroundFetchError = "";
     syncing = true;
     const checkout = activeCheckout;
     try {
-      revisions = fetching
-        ? await invoke<Revisions>("fetch_revisions", { checkout })
-        : await invoke<Revisions>("pull_revisions", {
-            checkout,
-            rebase: action === "rebase",
-          });
+      const pending = fetches.pending(project);
+      if (fetching) {
+        const shared = await pending?.catch(() => null);
+        revisions = shared
+          ? await invoke<Revisions>("open_worktree", { checkout })
+          : await fetches.start(project, checkout, false);
+      } else {
+        await pending?.catch(() => null);
+        revisions = await invoke<Revisions>("pull_revisions", {
+          checkout,
+          rebase: action === "rebase",
+        });
+      }
+      backgroundFetchError = "";
       gitActionStatus = fetching ? "Branches updated." : "Branch updated.";
     } catch (error_) {
       gitActionFailed = true;
@@ -1125,7 +1260,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     </div>
     {#if revisions}
       <div class="flex items-center gap-[0.45rem]">
-        <GitActions {busy} {syncing} canPull={!!revisions.currentBranch && revisions.hasHead} onaction={synchronize} />
+        <GitActions {busy} {syncing} {backgroundFetchError}
+          canPull={!!revisions.currentBranch && revisions.hasHead} onaction={synchronize} />
       </div>
     {/if}
   </header>
@@ -1348,7 +1484,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   </main>
 </div>
 {#if settingsOpen}
-  <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings}>
+  <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings}
+    {gitFetchSettings} {gitFetchSettingsError} {savingGitFetchInterval} onsavefetchinterval={saveGitFetchInterval}>
     {#snippet updates()}
       {#if updatesEnabled}
         <div class="mt-5 flex flex-wrap items-center gap-3 border-t border-divider pt-4">

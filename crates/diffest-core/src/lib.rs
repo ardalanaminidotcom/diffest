@@ -2,6 +2,7 @@ pub mod category_settings;
 mod commit_history;
 mod comparison_reviews;
 mod diff_layout;
+mod fetch_settings;
 mod file_details;
 mod git;
 mod reviews;
@@ -10,6 +11,7 @@ mod worktree_review;
 pub use commit_history::CommitHistoryPage;
 pub use comparison_reviews::{ComparisonUpdate, ReviewRetention, ReviewSelection};
 pub use diff_layout::DiffLayout;
+pub use fetch_settings::GitFetchSettings;
 pub use file_details::{FileDetails, FileDetailsSource};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
 pub use worktree_review::{PatchSide, PatchVersion, StageWorktreePatchResult, WorktreePatch};
@@ -168,7 +170,7 @@ impl Project {
             .to_string_lossy()
             .into_owned();
         let worktree_error = main_checkout.is_none().then(|| {
-            "Git did not identify a main checkout. Add the main checkout to enable project settings."
+            "Git did not identify a main checkout. Add the main checkout to enable project review settings."
                 .into()
         });
         Self {
@@ -388,8 +390,16 @@ impl Application {
     }
 
     pub fn fetch_revisions(&self, checkout: &Path) -> Result<Revisions, String> {
+        self.fetch(checkout, false)
+    }
+
+    pub fn fetch_background_revisions(&self, checkout: &Path) -> Result<Revisions, String> {
+        self.fetch(checkout, true)
+    }
+
+    fn fetch(&self, checkout: &Path, background: bool) -> Result<Revisions, String> {
         let checkout = self.require_registered_checkout(checkout, false)?;
-        git::fetch_branches(&checkout)?;
+        git::fetch_branches(&checkout, background)?;
         self.check_deleted_reviews(&checkout)?;
         git::revisions(&checkout)
     }
@@ -514,6 +524,7 @@ impl Application {
             connection.execute_batch(diff_layout::SCHEMA)?;
             connection.execute_batch(comparison_reviews::SCHEMA)?;
             connection.execute_batch(worktree_review::SCHEMA)?;
+            connection.execute_batch(fetch_settings::SCHEMA)?;
             Ok::<_, rusqlite::Error>(connection)
         };
         open_database().map_err(|error| format!("Cannot open {}: {error}", self.database.display()))

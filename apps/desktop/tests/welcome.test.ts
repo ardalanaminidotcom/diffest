@@ -58,6 +58,7 @@ const worktreeStatus = vi.fn();
 let loadWorktreePatches = false;
 let updatesEnabled = false;
 let checkoutHomePrefix: string | null;
+const gitFetchSettings = vi.fn();
 const defaultViewportHeight = 700;
 let viewportHeight = defaultViewportHeight;
 beforeEach(() => {
@@ -84,10 +85,17 @@ beforeEach(() => {
   updatesEnabled = false;
   checkUpdate.mockReset();
   checkoutHomePrefix = null;
+  gitFetchSettings.mockReset().mockResolvedValue({
+    globalSeconds : 0,
+    projectSeconds: {},
+  });
   vi.mocked(invoke).mockImplementation(async (command, parameters) => {
     if (command === "desktop_updates_enabled") return updatesEnabled;
     if (command === "restart_after_update" || command === "show_after_failed_update") return null;
     if (command === "checkout_home_prefix") return checkoutHomePrefix;
+    const readsFetchSettings = command === "read_git_fetch_settings";
+    if (readsFetchSettings || command === "save_git_fetch_interval") return gitFetchSettings(command, parameters);
+
     if (command === "read_review_layout" || command === "set_review_layout") return layoutCommands(command, parameters);
 
     if (command === "save_default_diff_layout") {
@@ -343,7 +351,7 @@ const project = {
 const revisions = {
   defaultBranch : null,
   currentBranch : null,
-  remoteBranches: [],
+  remoteBranches: [] as string[],
   branches      : ["main", "topic"],
   hasHead       : true,
 };
@@ -352,6 +360,212 @@ const mainRevisions = {
   defaultBranch: "refs/heads/main",
   currentBranch: "refs/heads/main",
 };
+
+it("opens a project during its background fetch and ignores results after switching projects", async () => {
+  const otherPath = "/tmp/another";
+  const other = {
+    ...project,
+    id          : 2,
+    name        : "another",
+    mainCheckout: otherPath,
+    worktrees   : [
+      {
+        path  : otherPath,
+        branch: "main",
+      },
+    ],
+  };
+  const interval = 60;
+  gitFetchSettings.mockResolvedValue({
+    globalSeconds : interval,
+    projectSeconds: { [other.id]: 0 },
+  });
+  const opening = Promise.withResolvers<typeof mainRevisions>();
+  const fetched = Promise.withResolvers<typeof mainRevisions>();
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project, other];
+    if (command === "fetch_revisions") return fetched.promise;
+    if (command === "open_worktree") return parameters.checkout === main.path ? opening.promise : mainRevisions;
+    return null;
+  });
+
+  const target = render();
+  const first = await vi.waitFor(() => element(target, `${ projectRow }[title="${ main.path }"]`));
+  const second = element(target, `${ projectRow }[title="${ otherPath }"]`);
+  first.click();
+  await vi.waitFor(() => expect(revisionCommands).toHaveBeenCalledWith("fetch_revisions", {
+    checkout  : main.path,
+    background: true,
+  }));
+  opening.resolve(mainRevisions);
+  await vi.waitFor(() => expect(element(target, "#fetch-branches")).not.toHaveProperty("disabled", true));
+  second.click();
+  await vi.waitFor(() => expect(second.getAttribute("aria-current")).toBe("true"));
+
+  fetched.resolve({
+    ...mainRevisions,
+    remoteBranches: ["origin/from-first-project"],
+  });
+
+  // The application chains multiple promises after invoke resolves.
+  await new Promise((resolve) => {
+    globalThis.setTimeout(resolve, 0);
+  });
+  flushSync();
+  expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "fetch_revisions")).toHaveLength(1);
+  expect(target.querySelector("button[value='refs/remotes/origin/from-first-project']")).toBeNull();
+});
+
+it("reports a background fetch failure by the Git controls and clears it on the next tick", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const interval = 60;
+  gitFetchSettings.mockResolvedValue({
+    globalSeconds : interval,
+    projectSeconds: {},
+  });
+  const result = {
+    ...mainRevisions,
+    remoteBranches: ["origin/recovered"],
+  };
+  const fetch = vi.fn()
+    .mockRejectedValueOnce("Credentials unavailable")
+    .mockResolvedValue(result);
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") return mainRevisions;
+    if (command === "fetch_revisions") return fetch();
+    return null;
+  });
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  const button = await vi.waitFor(() => {
+    const control = element(target, "#fetch-branches");
+    expect(control.title).toContain("Credentials unavailable");
+    return control;
+  });
+  expect(element(target, "#git-action-status").textContent).toBe("");
+  expect(fetch).toHaveBeenCalledOnce();
+
+  const tickMilliseconds = 60_000;
+  await vi.advanceTimersByTimeAsync(tickMilliseconds);
+  await vi.waitFor(() => expect(button.title).toBe(""));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(target.querySelector("button[value='refs/remotes/origin/recovered']")).toBeTruthy();
+});
+
+it("retries manually when a shared background fetch fails", async () => {
+  const interval = 60;
+  gitFetchSettings.mockResolvedValue({
+    globalSeconds : interval,
+    projectSeconds: {},
+  });
+  const background = Promise.withResolvers<typeof mainRevisions>();
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") return mainRevisions;
+    if (command === "fetch_revisions") return parameters.background ? background.promise : mainRevisions;
+    return null;
+  });
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  const fetch = await vi.waitFor(() => {
+    const button = element(target, "#fetch-branches");
+    expect(button).not.toHaveProperty("disabled", true);
+    return button;
+  });
+  fetch.click();
+  background.reject(new Error("An interactive credential is required"));
+  await vi.waitFor(() => expect(element(target, "#git-action-status").textContent).toContain("Branches updated."));
+  expect(revisionCommands).toHaveBeenCalledWith("fetch_revisions", { checkout: main.path });
+  expect(fetch.title).toBe("");
+});
+
+it("fetches from the working checkout when the preferred checkout is unavailable", async () => {
+  const interval = 60;
+  gitFetchSettings.mockResolvedValue({
+    globalSeconds : interval,
+    projectSeconds: {},
+  });
+  const unavailable = Promise.withResolvers<typeof mainRevisions>();
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") {
+      if (parameters.checkout === main.path) throw new Error("Checkout missing");
+      return mainRevisions;
+    }
+    if (command === "fetch_revisions") return parameters.checkout === main.path ? unavailable.promise : mainRevisions;
+    return null;
+  });
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  await vi.waitFor(() => element(target, "#fetch-branches"));
+  unavailable.reject(new Error("Checkout missing"));
+  await vi.waitFor(() => expect(revisionCommands).toHaveBeenCalledWith("fetch_revisions", {
+    checkout  : linked.path,
+    background: true,
+  }));
+});
+
+it("saves an interval override of zero and can restore inheritance", async () => {
+  const interval = 60;
+  const inherited = {
+    globalSeconds : interval,
+    projectSeconds: {},
+  };
+  gitFetchSettings.mockResolvedValueOnce(inherited)
+    .mockResolvedValueOnce({
+      ...inherited,
+      projectSeconds: { [project.id]: 0 },
+    })
+    .mockResolvedValueOnce(inherited);
+  revisionCommands.mockResolvedValueOnce([
+    {
+      ...project,
+      mainCheckout: null,
+      worktrees   : [linked],
+    },
+  ]);
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow));
+  element(target, "#projects button[title=Settings]").click();
+  const screen = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
+  selectPickerOption(screen, "#settings-scope", String(project.id));
+  const field = await vi.waitFor(() => {
+    const input = screen.querySelector<HTMLInputElement>("#git-fetch-interval");
+    expect(input?.value).toBe(String(interval));
+    if (!input) throw new Error("Missing Git fetch interval");
+    return input;
+  });
+  field.value = "29";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.dispatchEvent(new FocusEvent("blur"));
+  await vi.waitFor(() => expect(screen.textContent).toContain("Enter 0 or a whole number"));
+  expect(gitFetchSettings).toHaveBeenCalledTimes(1);
+
+  field.value = "0";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.dispatchEvent(new FocusEvent("blur"));
+  await vi.waitFor(() => expect(screen.textContent).toContain("Auto-fetch is off for this project."));
+  expect(gitFetchSettings).toHaveBeenCalledWith("save_git_fetch_interval", {
+    projectId: project.id,
+    seconds  : 0,
+  });
+  element(screen, "form:has(#git-fetch-interval) button").click();
+  await vi.waitFor(() => expect(field.value).toBe(String(interval)));
+  expect(gitFetchSettings).toHaveBeenLastCalledWith("save_git_fetch_interval", {
+    projectId: project.id,
+    seconds  : null,
+  });
+});
 
 const websiteProject = {
   ...project,

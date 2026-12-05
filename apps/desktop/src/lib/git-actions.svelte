@@ -4,6 +4,7 @@ export type GitAction = "fetch" | "pull" | "rebase";
 
 <script lang="ts">
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import circleAlert from "@iconify-icons/lucide/circle-alert";
 import download from "@iconify-icons/lucide/download";
 import rotateCw from "@iconify-icons/lucide/rotate-cw";
 import Button from "./ui/button.svelte";
@@ -13,12 +14,13 @@ import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
 interface Properties {
   busy: boolean;
   syncing: boolean;
+  backgroundFetchError: string;
   canPull: boolean;
   onaction(action: GitAction): void;
 }
 /* eslint-enable @stylistic/key-spacing */
 
-const { busy, syncing, canPull, onaction }: Properties = $props();
+const { busy, syncing, backgroundFetchError, canPull, onaction }: Properties = $props();
 const groups: ChoiceGroup[] = $derived([
   {
     choices: [
@@ -49,9 +51,14 @@ function select(value: string): void {
 </script>
 
 <div class="ui-split-button flex shrink-0" role="group" aria-label="Synchronize repository">
-  <Button id="fetch-branches" class="ui-split-button-main inline-flex items-center gap-1.5" disabled={busy} aria-busy={syncing} onclick={() => onaction("fetch")}>
+  <Button id="fetch-branches" class="ui-split-button-main inline-flex items-center gap-1.5" disabled={busy} aria-busy={syncing}
+    title={backgroundFetchError ? `Automatic fetch failed: ${ backgroundFetchError }` : undefined}
+    aria-describedby={backgroundFetchError ? "background-fetch-error" : undefined} onclick={() => onaction("fetch")}>
     <Icon icon={rotateCw} class={["ui-icon", syncing && "motion-safe:animate-spin"]} aria-hidden="true" />
     Fetch
+    {#if backgroundFetchError}
+      <Icon icon={circleAlert} class="ui-icon text-removed-ink" aria-hidden="true" />
+    {/if}
   </Button>
   <Picker id="git-actions" label="Git actions" value="" {groups} disabled={busy} iconOnly actionMenu minMenuWidth={152} onselect={select}>
     {#snippet optionIcon(choice)}
@@ -59,3 +66,4 @@ function select(value: string): void {
     {/snippet}
   </Picker>
 </div>
+<span id="background-fetch-error" class="sr-only" role="status">{backgroundFetchError ? `Automatic fetch failed: ${ backgroundFetchError }` : ""}</span>

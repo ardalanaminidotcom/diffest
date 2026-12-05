@@ -3,6 +3,7 @@
 import type {
   Categorization, CategoryRule, CategoryRuleDraft, FileCategory, FileSidebarLayout,
 } from "./category-settings.js";
+import type { GitFetchSettings } from "./project-fetch.js";
 import type { DiffLayout, Project, ReviewRetention } from "./revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowLeft from "@iconify-icons/lucide/arrow-left";
@@ -12,6 +13,7 @@ import slidersHorizontal from "@iconify-icons/lucide/sliders-horizontal";
 import { invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, untrack } from "svelte";
 import CategoryRuleForm from "./category-rule-form.svelte";
+import GitFetchInterval from "./git-fetch-interval.svelte";
 import Button from "./ui/button.svelte";
 import DiffLayoutControl from "./ui/diff-layout-control.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
@@ -23,14 +25,21 @@ interface Properties {
   sidebarWidth: number;
   onback(): void;
   onsaved(): Promise<void>;
+  gitFetchSettings: GitFetchSettings | undefined;
+  gitFetchSettingsError: string;
+  savingGitFetchInterval: boolean;
+  onsavefetchinterval(projectId: number | null, seconds: number | null): Promise<void>;
   updates?: Snippet;
 }
 
-let { projects, drafts, sidebarWidth, onback, onsaved, updates }: Properties = $props();
-const configurableProjects = $derived(projects.filter(project => project.mainCheckout !== null));
+let {
+  projects, drafts, sidebarWidth, onback, onsaved, updates,
+  gitFetchSettings, gitFetchSettingsError, savingGitFetchInterval, onsavefetchinterval,
+}: Properties = $props();
 let scope = $state("");
 let section = $state<"general" | "categories">("general");
-const checkout = $derived(configurableProjects.find(project => project.id.toString() === scope)?.mainCheckout ?? null);
+const checkout = $derived(projects.find(project => project.id.toString() === scope)?.mainCheckout ?? null);
+const canConfigureReview = $derived(scope === "" || checkout !== null);
 
 let loadedCheckout = $state<string | null>();
 let settings = $state<Categorization>();
@@ -39,6 +48,7 @@ let retention = $state<ReviewRetention>();
 let retentionDays = $state<number>();
 let retentionError = $state("");
 let retentionWrite = $state<Promise<ReviewRetention> | null>(null);
+let fetchIntervalWrite: Promise<void> | null = null;
 const maxRetentionDays = 4_294_967_295;
 const validDays = $derived(typeof retentionDays === "number" && Number.isInteger(retentionDays)
   && retentionDays >= 1 && retentionDays <= maxRetentionDays);
@@ -46,7 +56,7 @@ let pendingRead = 0;
 let saving = $state(false);
 let generalButton: HTMLButtonElement | undefined = $state();
 let scopePicker: HTMLButtonElement | undefined = $state();
-const currentSettings = $derived(loadedCheckout === checkout ? settings : null);
+const currentSettings = $derived(canConfigureReview && loadedCheckout === checkout ? settings : null);
 const tier = $derived(checkout === null ? currentSettings?.global : currentSettings?.project);
 const showGeneral = $derived(section === "general");
 
@@ -79,14 +89,15 @@ async function load(mainCheckout: string | null): Promise<void> {
 }
 
 function refresh(): void {
-  if (!saving) void load(checkout);
+  if (!saving && canConfigureReview) void load(checkout);
 }
 
 $effect(() => {
   const mainCheckout = checkout;
   error = "";
   retentionError = "";
-  untrack(() => void load(mainCheckout));
+  if (canConfigureReview) untrack(() => void load(mainCheckout));
+  else pendingRead++;
 });
 
 async function persist(action: Promise<unknown>): Promise<void> {
@@ -148,9 +159,19 @@ async function useGlobalRetention(): Promise<void> {
   if (mainCheckout === checkout && retention?.overrideDays != null) await changeRetention(null);
 }
 
-async function afterRetentionSave(action: () => void): Promise<void> {
+async function saveFetchInterval(projectId: number | null, seconds: number | null): Promise<void> {
+  fetchIntervalWrite = onsavefetchinterval(projectId, seconds);
+  try {
+    await fetchIntervalWrite;
+  } finally {
+    fetchIntervalWrite = null;
+  }
+}
+
+async function afterSettingsSave(action: () => void): Promise<void> {
   try {
     if (retentionWrite) await retentionWrite;
+    if (fetchIntervalWrite) await fetchIntervalWrite;
   } catch {
     return;
   }
@@ -198,7 +219,7 @@ const scopeGroups = $derived.by(() => {
       ],
     },
   ];
-  if (configurableProjects.length === 0) return groups;
+  if (projects.length === 0) return groups;
 
   groups.push({
     label : "Projects",
@@ -206,14 +227,15 @@ const scopeGroups = $derived.by(() => {
       label       : "Find a project",
       emptyMessage: "No matching projects.",
     },
-    choices: configurableProjects.map((project) => {
-      const duplicate = configurableProjects.some(other => other.id !== project.id && other.name === project.name);
+    choices: projects.map((project) => {
+      const duplicate = projects.some(other => other.id !== project.id && other.name === project.name);
+      const path = project.mainCheckout ?? project.worktrees[0]?.path;
       return {
         value     : String(project.id),
         label     : project.name,
-        title     : `${ project.name } (${ project.mainCheckout })`,
-        searchText: project.mainCheckout ?? "",
-        ...duplicate && project.mainCheckout && { detail: project.mainCheckout },
+        title     : path ? `${ project.name } (${ path })` : project.name,
+        searchText: path ?? "",
+        ...duplicate && path && { detail: path },
       };
     }),
   });
@@ -232,7 +254,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
   if (saving || event.defaultPrevented || event.key !== "Escape") return;
 
   if (event.target instanceof HTMLInputElement) event.target.blur();
-  void afterRetentionSave(onback);
+  void afterSettingsSave(onback);
 }} />
 
 <main class="fixed inset-x-0 top-(--ui-title-bar-height) bottom-0 z-5 grid grid-cols-[min(var(--projects-width),40vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas"
@@ -245,7 +267,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
         General
       </Button>
       <Button variant="row" class={navButton} aria-current={!showGeneral ? "page" : undefined}
-        disabled={saving} onclick={() => afterRetentionSave(() => section = "categories")}>
+        disabled={saving} onclick={() => afterSettingsSave(() => section = "categories")}>
         <Icon icon={folder} class="ui-icon" aria-hidden="true" />
         File categories
       </Button>
@@ -253,7 +275,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
     <footer class="workspace-sidebar-footer">
       <WorkspaceBrand />
       <Button variant="quiet" aria-label="Back to Review" title="Back to Review"
-        disabled={saving} onclick={() => afterRetentionSave(onback)}>
+        disabled={saving} onclick={() => afterSettingsSave(onback)}>
         <Icon icon={arrowLeft} class="ui-icon" aria-hidden="true" />
       </Button>
     </footer>
@@ -264,9 +286,9 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
       <strong class="text-[0.95rem]">Settings</strong>
       <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350}
         class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
-        onselect={value => void afterRetentionSave(() => scope = value)}>
+        onselect={value => void afterSettingsSave(() => scope = value)}>
         {#snippet icon()}
-          {@render scopeIcon(checkout !== null)}
+          {@render scopeIcon(scope !== "")}
         {/snippet}
         {#snippet optionIcon(choice)}
           {@render scopeIcon(choice.value !== "")}
@@ -323,7 +345,15 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
               </div>
             </form>
           {/if}
-          {#if checkout === null}{@render updates?.()}{/if}
+          {#if gitFetchSettings}
+            {#key scope}
+              <GitFetchInterval settings={gitFetchSettings} projectId={scope === "" ? null : Number(scope)}
+                saving={savingGitFetchInterval} onsave={saveFetchInterval} />
+            {/key}
+          {:else if gitFetchSettingsError}
+            <p class={errorMessage} role="alert">Could not load the Git fetch interval. {gitFetchSettingsError}</p>
+          {/if}
+          {#if scope === ""}{@render updates?.()}{/if}
         {:else}
           <h1 id="settings-section-title" class="m-0 text-[1.6rem] tracking-tight">File categories</h1>
           <p class={description}>Assign changed files to categories using glob patterns.</p>
@@ -342,6 +372,8 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
         {/if}
         {#if error}
           <p class={errorMessage} role="alert">{error}</p>
+        {:else if !canConfigureReview}
+          <p class={description}>Add the main checkout to configure review settings for this project.</p>
         {:else if !currentSettings}
           <p class={description} role="status">Loading settings…</p>
         {/if}
