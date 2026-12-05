@@ -1,7 +1,7 @@
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { ChangedFile } from "./revisions.js";
-import { type CodeViewItem, type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
-import { fileName } from "./file-details.js";
+import { type CodeViewItem, type FileDiffMetadata, hydratePartialDiff, parsePatchFiles } from "@pierre/diffs";
+import { type FileDetails, fileName } from "./file-details.js";
 
 interface PatchSummary {
   added: number;
@@ -109,5 +109,30 @@ function parseReviewPatch(file: ChangedFile): ReviewPatch {
   };
 }
 
-export { parseReviewPatch };
+function hydrateReviewDiff(diff: FileDiffMetadata, { before, after }: FileDetails): FileDiffMetadata | null {
+  if (typeof before?.text !== "string" || typeof after?.text !== "string") return null;
+  const hydrated = hydratePartialDiff("clone", diff, {
+    oldFile: {
+      name    : fileName(before.path),
+      contents: before.text,
+    },
+    newFile: {
+      name    : fileName(after.path),
+      contents: after.text,
+    },
+  });
+
+  // Worktree filters can make the bytes on disk differ from the Git patch.
+  const matches = diff.hunks.every((hunk, index) => {
+    const full = hydrated.hunks.at(index);
+    if (!full) return false;
+    return diff.additionLines.slice(hunk.additionLineIndex, hunk.additionLineIndex + hunk.additionCount)
+      .every((line, offset) => line === hydrated.additionLines[full.additionLineIndex + offset])
+      && diff.deletionLines.slice(hunk.deletionLineIndex, hunk.deletionLineIndex + hunk.deletionCount)
+        .every((line, offset) => line === hydrated.deletionLines[full.deletionLineIndex + offset]);
+  });
+  return matches ? hydrated : null;
+}
+
+export { hydrateReviewDiff, parseReviewPatch };
 export type { PatchSummary, ReviewPatch };

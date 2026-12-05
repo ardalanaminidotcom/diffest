@@ -10,7 +10,7 @@ import folder from "@iconify-icons/lucide/folder";
 import globe from "@iconify-icons/lucide/globe";
 import slidersHorizontal from "@iconify-icons/lucide/sliders-horizontal";
 import { invoke } from "@tauri-apps/api/core";
-import { onMount, untrack } from "svelte";
+import { type Snippet, onMount, untrack } from "svelte";
 import CategoryRuleForm from "./category-rule-form.svelte";
 import Button from "./ui/button.svelte";
 import DiffLayoutControl from "./ui/diff-layout-control.svelte";
@@ -23,9 +23,10 @@ interface Properties {
   sidebarWidth: number;
   onback(): void;
   onsaved(): Promise<void>;
+  updates?: Snippet;
 }
 
-let { projects, drafts, sidebarWidth, onback, onsaved }: Properties = $props();
+let { projects, drafts, sidebarWidth, onback, onsaved, updates }: Properties = $props();
 const configurableProjects = $derived(projects.filter(project => project.mainCheckout !== null));
 let scope = $state("");
 let section = $state<"general" | "categories">("general");
@@ -322,6 +323,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
               </div>
             </form>
           {/if}
+          {#if checkout === null}{@render updates?.()}{/if}
         {:else}
           <h1 id="settings-section-title" class="m-0 text-[1.6rem] tracking-tight">File categories</h1>
           <p class={description}>Assign changed files to categories using glob patterns.</p>

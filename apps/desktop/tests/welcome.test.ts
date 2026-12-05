@@ -36,6 +36,8 @@ it("keeps the target diff for a symlink with an image extension", () => {
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const checkUpdate = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-updater", () => ({ check: checkUpdate }));
 
 const revisionCommands = vi.fn();
 const fixtureCategories = new Map<unknown, string>([["after.txt", "Tests"], ["pnpm-lock.yaml", "Generated"]]);
@@ -44,7 +46,10 @@ let defaultDiffLayout = "unified";
 let fileSidebarLayout = "hierarchy";
 let pendingCategorization = Promise.resolve(null);
 const comparisonStatus = vi.fn();
+const diffContext = vi.fn();
+const worktreeStatus = vi.fn();
 let loadWorktreePatches = false;
+let updatesEnabled = false;
 let checkoutHomePrefix: string | null;
 const defaultViewportHeight = 700;
 let viewportHeight = defaultViewportHeight;
@@ -65,10 +70,16 @@ beforeEach(() => {
   fileSidebarLayout = "hierarchy";
   pendingCategorization = Promise.resolve(null);
   comparisonStatus.mockReset().mockResolvedValue("current");
+  diffContext.mockReset().mockResolvedValue(null);
+  worktreeStatus.mockReset().mockResolvedValue(false);
   const retention = new Map<unknown, number>([[null, 7]]);
   loadWorktreePatches = false;
+  updatesEnabled = false;
+  checkUpdate.mockReset();
   checkoutHomePrefix = null;
   vi.mocked(invoke).mockImplementation(async (command, parameters) => {
+    if (command === "desktop_updates_enabled") return updatesEnabled;
+    if (command === "restart_after_update" || command === "show_after_failed_update") return null;
     if (command === "checkout_home_prefix") return checkoutHomePrefix;
     if (command === "read_review_layout" || command === "set_review_layout") return layoutCommands(command, parameters);
 
@@ -80,6 +91,7 @@ beforeEach(() => {
       if (parameters && "layout" in parameters) fileSidebarLayout = String(parameters.layout);
       return null;
     }
+    if (command === "read_diff_context") return diffContext(parameters);
     if (command === "read_file_details") {
       const source = parameters && "source" in parameters ? parameters.source : null;
       if (source && typeof source === "object" && "path" in source) {
@@ -122,6 +134,7 @@ beforeEach(() => {
     if (command === "open_worktree_review" && !loadWorktreePatches) return [];
     if (command === "leave_comparison_review") return null;
     if (command === "comparison_update") return comparisonStatus(parameters);
+    if (command === "worktree_update") return worktreeStatus(parameters);
     if (command === "read_review_retention" || command === "save_review_retention") {
       const mainCheckout = parameters && "mainCheckout" in parameters ? parameters.mainCheckout : null;
       const days = parameters && "days" in parameters ? parameters.days : null;
@@ -276,6 +289,123 @@ const mainRevisions = {
   currentBranch: "refs/heads/main",
 };
 
+it("downloads an offered update and waits for a separate install and restart action", async () => {
+  updatesEnabled = true;
+  revisionCommands.mockResolvedValueOnce([]);
+  const download = Promise.withResolvers<null>();
+  const update = {
+    version : "0.2.0",
+    download: vi.fn(async () => download.promise),
+    install : vi.fn().mockResolvedValue(null),
+  };
+  checkUpdate.mockResolvedValue(update);
+
+  const target = render();
+  const downloadButton = await vi.waitFor(() => element(target, 'button[aria-label="Download Diffest 0.2.0"]'));
+  downloadButton.click();
+  await vi.waitFor(() => element(target, 'button[aria-label="Downloading update"]'));
+  expect(update.install).not.toHaveBeenCalled();
+  download.resolve(null);
+  const installButton = await vi.waitFor(() => element(target, 'button[aria-label="Install and Restart"]'));
+  expect(update.install).not.toHaveBeenCalled();
+  installButton.click();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("restart_after_update"));
+  expect(update.install).toHaveBeenCalledOnce();
+});
+
+it("recovers the window and offers a fresh check after an installer fails", async () => {
+  updatesEnabled = true;
+  revisionCommands.mockResolvedValueOnce([]);
+  const update = {
+    version : "0.2.0",
+    download: vi.fn().mockResolvedValue(null),
+    install : vi.fn().mockRejectedValue(new Error("Installer launch failed")),
+    close   : vi.fn().mockRejectedValue(new Error("Updater resource is gone")),
+  };
+  checkUpdate.mockResolvedValue(update);
+
+  const target = render();
+  const downloadButton = await vi.waitFor(() => element(target, 'button[aria-label="Download Diffest 0.2.0"]'));
+  downloadButton.click();
+  const installButton = await vi.waitFor(() => element(target, 'button[aria-label="Install and Restart"]'));
+  installButton.click();
+  const retryButton = await vi.waitFor(() => element(target, 'button[aria-label^="Check for Updates Again"]'));
+  expect(invoke).toHaveBeenCalledWith("show_after_failed_update");
+  expect(invoke).not.toHaveBeenCalledWith("restart_after_update");
+  retryButton.click();
+  await vi.waitFor(() => element(target, 'button[aria-label="Download Diffest 0.2.0"]'));
+});
+
+it("highlights a Svelte script and expands unchanged lines using Pierre’s separator", async () => {
+  const path = "src/+page.svelte";
+  const between = Array.from({ length: 8 }, (_, index) => `const context${ index } = 0;\n`).join("");
+  const before = `<script lang="ts">\nlet first = false;\n${ between }let second = false;\n</script>\n`;
+  const after = before.replaceAll("false", "true");
+  const patch = [
+    "diff --git a/src/+page.svelte b/src/+page.svelte",
+    "--- a/src/+page.svelte",
+    "+++ b/src/+page.svelte",
+    "@@ -2 +2 @@",
+    "-let first = false;",
+    "+let first = true;",
+    "@@ -11 +11 @@",
+    "-let second = false;",
+    "+let second = true;",
+    "",
+  ].join("\n");
+  revisionCommands
+    .mockResolvedValueOnce([project])
+    .mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce({
+      start: "abc123",
+      end  : "def456",
+      files: [
+        {
+          path,
+          status      : "M",
+          previousPath: null,
+          patch,
+        },
+      ],
+    });
+  diffContext.mockResolvedValueOnce({
+    before: {
+      path,
+      text: before,
+    },
+    after: {
+      path,
+      text: after,
+    },
+  });
+
+  const target = render();
+  await vi.waitFor(() => expect(element(target, projectRow).textContent).toContain(main.path));
+  element(target, projectRow).click();
+  await chooseBase(target, "refs/heads/main");
+  const expand = await vi.waitFor(() => {
+    const pane = diffPanes(target).at(0);
+    expect(pane?.textContent).toContain("8 unmodified lines");
+    expect(pane?.querySelectorAll("[data-line='2'][data-line-type='change-addition'] span").length)
+      .toBeGreaterThan(1);
+    const button = pane?.querySelector<HTMLElement>("[data-expand-index='1'] [data-expand-button]");
+    if (!button) throw new Error("Missing Pierre expansion button");
+    return button;
+  });
+  expect(diffContext).toHaveBeenCalledExactlyOnceWith({
+    checkout: main.path,
+    source  : expect.objectContaining({
+      kind : "comparison",
+      start: "abc123",
+      end  : "def456",
+      path,
+    }),
+  });
+  expect(displayedPatch(target)).not.toContain("const context0");
+  expand.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("const context0 = 0;"));
+});
+
 it("shortens home checkout labels and opens the worktree using its full path", async () => {
   checkoutHomePrefix = "/home/demo/";
   const homeCheckout = {
@@ -401,13 +531,13 @@ it("lists projects by main checkout and switches their worktrees from the header
   expect(element(target, "#worktree-picker").getAttribute("aria-expanded")).toBe("false");
 
   projectButton(otherCheckout).click();
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("Main checkout"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker-value").textContent).toBe("main"));
   const picker = await openWorktreePicker(target);
   const choices = element(target, "#worktree-picker-options");
   expect([...choices.querySelectorAll("button")].map(button => button.title)).toEqual([otherCheckout]);
   expect(choices.querySelector("[aria-selected=true]")?.textContent).toContain("stable");
 
-  expect(choices.textContent).toContain("Main checkout");
+  expect(choices.textContent).toContain("Main work tree");
   picker.dispatchEvent(new KeyboardEvent("keydown", {
     key    : "ArrowDown",
     bubbles: true,
@@ -425,7 +555,7 @@ it("lists projects by main checkout and switches their worktrees from the header
   await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("demo-worktree"));
 
   projectButton(otherCheckout).click();
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("Main checkout"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker-value").textContent).toBe("main"));
   revisionCommands.mockRejectedValueOnce("Remembered checkout is missing")
     .mockRejectedValueOnce("Main checkout is missing");
   first.click();
@@ -734,22 +864,22 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
     });
 
   const target = render();
-  const addCheckout = "#projects button[aria-label='Add checkout']";
+  const addProjectButton = "#projects button[aria-label='Add Project']";
   expect(element(target, "#projects footer h1").textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
   await vi.waitFor(() => {
-    expect(target.querySelector<HTMLButtonElement>(addCheckout)?.disabled).toBe(false);
+    expect(target.querySelector<HTMLButtonElement>(addProjectButton)?.disabled).toBe(false);
   });
 
-  element(target, addCheckout).click();
+  element(target, addProjectButton).click();
   flushSync();
   await vi.waitFor(() => {
     expect(commands).toHaveBeenCalledTimes(2);
-    expect(target.querySelector<HTMLButtonElement>(addCheckout)?.disabled).toBe(false);
+    expect(target.querySelector<HTMLButtonElement>(addProjectButton)?.disabled).toBe(false);
   });
   expect(invoke).toHaveBeenLastCalledWith("register_project");
   expect(target.querySelector(projectRow)).toBeNull();
   expect(target.querySelector("[role='alert']")).toBeNull();
-  element(target, addCheckout).click();
+  element(target, addProjectButton).click();
   await vi.waitFor(() => {
     expect(element(target, "#worktree-picker").textContent).toContain("demo-worktree");
   });
@@ -760,7 +890,7 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
   });
 
   await chooseWorktree(target, main.path);
-  await vi.waitFor(() => expect(element(target, "#worktree-picker").textContent).toContain("Main checkout"));
+  await vi.waitFor(() => expect(element(target, "#worktree-picker-value").textContent).toBe("main"));
   expect(commands).toHaveBeenCalledWith("open_worktree", { checkout: main.path });
 
   await chooseBase(target, "refs/heads/main");
@@ -845,7 +975,7 @@ it("reopens a registered project and reports a comparison error", async () => {
     expect(target.querySelector("#base")).toBeTruthy();
   });
   expect(target.textContent).toContain("Checkout is missing");
-  element(target, "#projects button[aria-label='Add checkout']").click();
+  element(target, "#projects button[aria-label='Add Project']").click();
   await vi.waitFor(() => {
     expect(element(target, "#branch-picker").textContent).toContain("Detached HEAD");
   });
@@ -857,6 +987,10 @@ it("reopens a registered project and reports a comparison error", async () => {
 });
 
 it("opens a clean default branch as the source of a divergence comparison", async () => {
+  const nextRevisions = {
+    ...mainRevisions,
+    branches: [...mainRevisions.branches, "external"],
+  };
   const selection = {
     base  : "HEAD",
     target: "refs/heads/topic",
@@ -865,7 +999,8 @@ it("opens a clean default branch as the source of a divergence comparison", asyn
   revisionCommands
     .mockResolvedValueOnce([project])
     .mockResolvedValueOnce(mainRevisions)
-    .mockResolvedValueOnce(mainRevisions)
+    .mockResolvedValueOnce(nextRevisions)
+    .mockResolvedValueOnce(nextRevisions)
     .mockResolvedValueOnce({
       selection,
       baseLabel  : selection.base,
@@ -891,14 +1026,18 @@ it("opens a clean default branch as the source of a divergence comparison", asyn
     expect(target.querySelector<HTMLInputElement>("#review-panel-range input[type=checkbox]")?.checked).toBe(true);
     expect(target.textContent).toContain("Choose a target branch to compare.");
   });
-  element(target, "#worktree-review").click();
-  flushSync();
-  await vi.waitFor(() => {
-    expect(revisionCommands).toHaveBeenLastCalledWith("open_worktree", { checkout: main.path });
-    expect(element(target, "#target").getAttribute("aria-disabled")).toBe("false");
-  });
+  expect(target.querySelector("#worktree-review")).toBeNull();
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(target, "#worktree-review"));
+  refresh.click();
+  await vi.waitFor(() => expect(target.querySelector("#worktree-review")).toBeNull());
   expect(revisionCommands).not.toHaveBeenCalledWith("compare_revisions", expect.anything());
 
+  element(target, "#target").click();
+  flushSync();
+  expect(target.querySelector("#target-options [value='refs/heads/external']")).toBeTruthy();
+  element(target, "#target").click();
+  flushSync();
   selectPickerOption(target, "#target", "refs/heads/topic");
   await vi.waitFor(() => {
     expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
@@ -1089,6 +1228,43 @@ it("switches from a clean worktree to a range and reviews a single commit", asyn
     commit  : "abc123",
   });
   expect(element(target, "#changed-files button[title='initial.txt']")).toBeTruthy();
+
+  expect(target.querySelector("#worktree-review")).toBeNull();
+  const newTip = "ghi789";
+  const newReferences = {
+    ...references,
+    headCommit: newTip,
+  };
+  revisionCommands
+    .mockResolvedValueOnce(newReferences)
+    .mockResolvedValueOnce(newReferences)
+    .mockResolvedValueOnce({
+      ...history,
+      tip          : newTip,
+      total        : 3,
+      selectedIndex: 2,
+      commits      : [
+        {
+          id       : newTip,
+          subject  : "New commit",
+          author   : "Sam Chen",
+          timestamp: null,
+        },
+        ...history.commits,
+      ],
+    })
+    .mockResolvedValueOnce({
+      ...comparison,
+      end: "abc123",
+    });
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(target, "#worktree-review"));
+  expect(target.querySelector("#review-panel-commit button[title='New commit']")).toBeNull();
+  refresh.click();
+  await vi.waitFor(() => expect(element(target, "#review-panel-commit button[title='New commit']")).toBeTruthy());
+  const selected = element(target, "#review-panel-commit button[title='Initial commit']");
+  expect(selected.getAttribute("aria-checked")).toBe("true");
+  expect(target.querySelector("#worktree-review")).toBeNull();
 
   element(target, "#review-tab-worktree").click();
   await vi.waitFor(() => expect(target.textContent).toContain("No uncommitted changes."));
@@ -1522,9 +1698,6 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
   expect(target.querySelector("#changed-files [aria-label='Changed files'] button")).toBeNull();
   element(target, projectRow).click();
   await vi.waitFor(() => {
-    expect(target.querySelector("#worktree-review")).toBeTruthy();
-  });
-  await vi.waitFor(() => {
     expect(displayedPatch(target)).toBe(staged.patch.trimEnd());
     expect(element(target, "#changed-files").inert).toBe(false);
   });
@@ -1576,10 +1749,16 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
   });
   expect(element(target, stage).hasAttribute("disabled")).toBe(true);
 
-  element(target, "#worktree-review").click();
+  expect(target.querySelector("#worktree-review")).toBeNull();
+  worktreeStatus.mockResolvedValueOnce(true);
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(target, "#worktree-review"));
+  expect(target.querySelector<HTMLInputElement>(mark)?.checked).toBe(true);
+  refresh.click();
   await vi.waitFor(() => {
     expect(commands).toHaveBeenLastCalledWith("open_worktree_review", { checkout: main.path });
     expect(displayedPatch(target, unstagedFile)).toBe(refreshedConflict.patch.trimEnd());
+    expect(target.querySelector("#worktree-review")).toBeNull();
   });
   expect(element(target, "#projects").hidden).toBe(false);
   element(target, ".app-bar [aria-controls=changed-files]").click();
@@ -1665,8 +1844,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   const target = render();
   await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
   element(target, projectRow).click();
-  await vi.waitFor(() => expect(target.querySelector("#worktree-review")).toBeTruthy());
-  expect(element(target, "#review-tab-worktree").getAttribute("aria-selected")).toBe("true");
+  await vi.waitFor(() => expect(element(target, "#review-tab-worktree").getAttribute("aria-selected")).toBe("true"));
   const sharedFile = "#file-review-0";
   await vi.waitFor(() => expect(element(target, `${ sharedFile } h2 button`).getAttribute("aria-expanded")).toBe("false"));
   element(target, `${ sharedFile } h2 button`).click();
@@ -1728,13 +1906,16 @@ it("shows numbered changes and file counts, and restores the chosen split layout
     layout  : "split",
   });
 
-  element(target, "#worktree-review").click();
+  worktreeStatus.mockResolvedValueOnce(true);
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(target, "#worktree-review"));
+  refresh.click();
   await vi.waitFor(() => {
     expect(layoutCommands).toHaveBeenLastCalledWith("read_review_layout", {
       checkout: main.path,
       id      : null,
     });
-    expect(target.querySelector<HTMLButtonElement>("#worktree-review")?.disabled).toBe(false);
+    expect(target.querySelector("#worktree-review")).toBeNull();
   });
   await vi.waitFor(() => expect(split()).toBeTruthy());
 
@@ -1944,7 +2125,7 @@ it("scopes the dedicated settings screen and returns to the same review position
   expect(document.activeElement).toBe(gear);
 });
 
-it("shows an update beside Refresh without moving the pinned comparison", async () => {
+it("shows Refresh only while the pinned comparison has an update", async () => {
   const selection = {
     base  : "refs/heads/main",
     target: "refs/heads/topic",
@@ -1994,12 +2175,20 @@ it("shows an update beside Refresh without moving the pinned comparison", async 
   const checkout = await vi.waitFor(() => element(target, projectRow));
   checkout.click();
   await vi.waitFor(() => expect(displayedPatch(target)).toContain("pinned"));
+  expect(target.querySelector("#worktree-review")).toBeNull();
   globalThis.dispatchEvent(new Event("focus"));
-  await vi.waitFor(() => expect(target.textContent).toContain("Update available"));
-  expect(displayedPatch(target)).toContain("pinned");
-  element(target, "#worktree-review").click();
-  await vi.waitFor(() => expect(displayedPatch(target)).toContain("latest"));
+  const refresh = await vi.waitFor(() => element(target, "#worktree-review"));
+  expect(refresh.textContent.trim()).toBe("Refresh");
   expect(target.textContent).not.toContain("Update available");
+  expect(displayedPatch(target)).toContain("pinned");
+  refresh.focus();
+  refresh.click();
+  flushSync();
+  expect(refresh.textContent.trim()).toBe("Refreshing…");
+  expect(refresh.hasAttribute("disabled")).toBe(true);
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("latest"));
+  expect(target.querySelector("#worktree-review")).toBeNull();
+  expect(document.activeElement).toBe(element(target, ".app-bar [aria-controls=changed-files]"));
   expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
     checkout: main.path,
     base    : selection.base,
@@ -2007,6 +2196,10 @@ it("shows an update beside Refresh without moving the pinned comparison", async 
     mode    : selection.mode,
     refresh : true,
   });
+  comparisonStatus.mockResolvedValueOnce("branch_deleted");
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(target.textContent).toContain("Branch deleted"));
+  expect(target.querySelector("#worktree-review")).toBeNull();
 });
 
 it("applies global layout changes to an inherited review and reopens an explicit saved choice", async () => {

@@ -20,7 +20,7 @@ const rules = [
   },
 ] as const;
 
-function render(): HTMLDivElement {
+function render(onback = vi.fn()): HTMLDivElement {
   const target = document.createElement("div");
   document.body.append(target);
   const settings = mount(CategorySettings, {
@@ -44,7 +44,7 @@ function render(): HTMLDivElement {
       ],
       drafts      : {},
       sidebarWidth: 256,
-      onback      : vi.fn(),
+      onback,
       onsaved     : vi.fn().mockResolvedValue(null),
     },
   });
@@ -207,6 +207,65 @@ it.each(["General", "File categories"])("keeps %s selected when changing scope",
       paths       : [],
     });
   }
+});
+
+it("keeps Settings open when an inactivity limit fails to save and allows retrying", async () => {
+  const failedSave = Promise.withResolvers<never>();
+  const save = vi.fn()
+    .mockReturnValueOnce(failedSave.promise)
+    .mockResolvedValueOnce({
+      days        : 14,
+      overrideDays: 14,
+    });
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "save_review_retention") return save();
+    if (command === "read_review_retention") {
+      return {
+        days        : 7,
+        overrideDays: null,
+      };
+    }
+    return {
+      global: {
+        path   : globalPath,
+        version: "global",
+        error  : null,
+        custom : false,
+        rules,
+      },
+      project   : null,
+      categories: [],
+    };
+  });
+
+  const onback = vi.fn();
+  const target = render(onback);
+  const input = await vi.waitFor(() => {
+    const field = target.querySelector<HTMLInputElement>("#review-retention-days");
+    if (!field) throw new Error("Missing review inactivity limit");
+
+    return field;
+  });
+  input.focus();
+  input.blur();
+  expect(save).not.toHaveBeenCalled();
+  input.focus();
+  fill(target, "Review inactivity limit in days", "14");
+  input.blur();
+  globalThis.dispatchEvent(new Event("focus"));
+  globalThis.dispatchEvent(new Event("focus"));
+  button(target, "Back to Review").click();
+  expect(onback).not.toHaveBeenCalled();
+  failedSave.reject(new Error("Unable to save the inactivity limit."));
+  await vi.waitFor(() => expect(target.textContent).toContain("Unable to save the inactivity limit."));
+  expect(onback).not.toHaveBeenCalled();
+  expect(input.value).toBe("14");
+
+  input.focus();
+  input.blur();
+  button(target, "Back to Review").click();
+  await vi.waitFor(() => expect(onback).toHaveBeenCalledOnce());
+  expect(save).toHaveBeenCalledTimes(2);
 });
 
 it("copies inherited rules, reorders them, and keeps the draft when a save conflicts", async () => {
