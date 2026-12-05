@@ -1293,7 +1293,7 @@ fn fetch_discovers_remote_targets_without_switching_the_checkout() {
     git(&upstream, &["switch", "main"]);
     git(&upstream, &["branch", "-D", "release"]);
     assert!(
-        app.fetch_revisions(&checkout)
+        app.fetch_background_revisions(&checkout)
             .unwrap()
             .remote_branches
             .is_empty()
@@ -1706,4 +1706,32 @@ fn pull_rebase_preserves_ignored_nested_repositories() {
     };
     assert!(error.contains("would overwrite ignored files"), "{error}");
     assert_eq!(fs::read_to_string(nested.join("notes.txt")).unwrap(), "local\n");
+}
+
+#[test]
+fn git_fetch_intervals_persist_global_and_project_disable_independently() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().join("reviews.sqlite3");
+    let main = init_project(temp.path());
+    let app = Application::new(database.clone());
+    let project = app.register_project(&main).unwrap().project.id;
+
+    assert_eq!(app.git_fetch_settings().unwrap().global_seconds, 60);
+    assert!(app.save_git_fetch_interval(Some(project), Some(29)).is_err());
+    assert!(app.save_git_fetch_interval(Some(project + 1), Some(60)).is_err());
+    assert!(app.save_git_fetch_interval(None, None).is_err());
+
+    app.save_git_fetch_interval(None, Some(0)).unwrap();
+    app.save_git_fetch_interval(Some(project), Some(30)).unwrap();
+    let app = Application::new(database);
+    let settings = app.git_fetch_settings().unwrap();
+    assert_eq!(settings.global_seconds, 0);
+    assert_eq!(settings.project_seconds.get(&project), Some(&30));
+
+    app.save_git_fetch_interval(Some(project), Some(0)).unwrap();
+    app.save_git_fetch_interval(None, Some(60)).unwrap();
+    assert_eq!(app.git_fetch_settings().unwrap().project_seconds.get(&project), Some(&0));
+    let settings = app.save_git_fetch_interval(Some(project), None).unwrap();
+    assert_eq!(settings.global_seconds, 60);
+    assert!(settings.project_seconds.is_empty());
 }

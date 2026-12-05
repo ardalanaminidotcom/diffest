@@ -44,10 +44,17 @@ function render(onback = vi.fn()): HTMLDivElement {
           pinPosition  : null,
         },
       ],
-      drafts      : {},
-      sidebarWidth: 256,
+      drafts          : {},
+      sidebarWidth    : 256,
       onback,
-      onsaved     : vi.fn().mockResolvedValue(null),
+      onsaved         : vi.fn().mockResolvedValue(null),
+      gitFetchSettings: {
+        globalSeconds : 60,
+        projectSeconds: {},
+      },
+      gitFetchSettingsError : "",
+      savingGitFetchInterval: false,
+      onsavefetchinterval   : vi.fn().mockResolvedValue(null),
     },
   });
   onTestFinished(async () => {

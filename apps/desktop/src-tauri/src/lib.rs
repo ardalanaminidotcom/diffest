@@ -3,8 +3,8 @@ mod category_settings;
 use diffest_core::category_settings::CategorySettings;
 use diffest_core::{
     Application, CommitHistoryPage, CommitReviewProgress, Comparison, ComparisonMode,
-    ComparisonSession, ComparisonUpdate, DiffLayout, FileDetails, FileDetailsSource, Project,
-    ProjectVisibility, Registration, ReviewRetention, ReviewSelection, Revisions,
+    ComparisonSession, ComparisonUpdate, DiffLayout, FileDetails, FileDetailsSource, GitFetchSettings,
+    Project, ProjectVisibility, Registration, ReviewRetention, ReviewSelection, Revisions,
     StageWorktreePatchResult, WorktreePatch,
 };
 use std::path::PathBuf;
@@ -72,12 +72,35 @@ async fn open_worktree(
 }
 
 #[tauri::command]
-async fn fetch_revisions(handle: AppHandle, checkout: PathBuf) -> Result<Revisions, String> {
+async fn fetch_revisions(
+    handle: AppHandle,
+    checkout: PathBuf,
+    background: Option<bool>,
+) -> Result<Revisions, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        handle.state::<Application>().fetch_revisions(&checkout)
+        let app = handle.state::<Application>();
+        if background.unwrap_or_default() {
+            app.fetch_background_revisions(&checkout)
+        } else {
+            app.fetch_revisions(&checkout)
+        }
     })
     .await
     .map_err(|error| format!("Cannot run fetch: {error}"))?
+}
+
+#[tauri::command]
+async fn read_git_fetch_settings(app: State<'_, Application>) -> Result<GitFetchSettings, String> {
+    app.git_fetch_settings()
+}
+
+#[tauri::command]
+async fn save_git_fetch_interval(
+    app: State<'_, Application>,
+    project_id: Option<i64>,
+    seconds: Option<u32>,
+) -> Result<GitFetchSettings, String> {
+    app.save_git_fetch_interval(project_id, seconds)
 }
 
 #[tauri::command]
@@ -375,6 +398,8 @@ pub fn run() {
             register_project,
             open_worktree,
             fetch_revisions,
+            read_git_fetch_settings,
+            save_git_fetch_interval,
             switch_branch,
             pull_revisions,
             open_commit_history,
