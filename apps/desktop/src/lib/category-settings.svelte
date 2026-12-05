@@ -3,6 +3,7 @@
 import type {
   Categorization, CategoryRule, CategoryRuleDraft, FileCategory, FileSidebarLayout,
 } from "./category-settings.js";
+import type { GitFetchSettings } from "./project-fetch.js";
 import type { DiffLayout, Project, ReviewRetention } from "./revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowLeft from "@iconify-icons/lucide/arrow-left";
@@ -12,6 +13,7 @@ import slidersHorizontal from "@iconify-icons/lucide/sliders-horizontal";
 import { invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, untrack } from "svelte";
 import CategoryRuleForm from "./category-rule-form.svelte";
+import GitFetchInterval from "./git-fetch-interval.svelte";
 import Button from "./ui/button.svelte";
 import DiffLayoutControl from "./ui/diff-layout-control.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
@@ -23,10 +25,17 @@ interface Properties {
   sidebarWidth: number;
   onback(): void;
   onsaved(): Promise<void>;
+  gitFetchSettings: GitFetchSettings | undefined;
+  gitFetchSettingsError: string;
+  savingGitFetchInterval: boolean;
+  onsavefetchinterval(projectId: number | null, seconds: number | null): Promise<void>;
   updates?: Snippet;
 }
 
-let { projects, drafts, sidebarWidth, onback, onsaved, updates }: Properties = $props();
+let {
+  projects, drafts, sidebarWidth, onback, onsaved, updates,
+  gitFetchSettings, gitFetchSettingsError, savingGitFetchInterval, onsavefetchinterval,
+}: Properties = $props();
 const configurableProjects = $derived(projects.filter(project => project.mainCheckout !== null));
 let scope = $state("");
 let section = $state<"general" | "categories">("general");
@@ -322,6 +331,14 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
                 {/if}
               </div>
             </form>
+          {/if}
+          {#if gitFetchSettings}
+            {#key scope}
+              <GitFetchInterval settings={gitFetchSettings} projectId={scope === "" ? null : Number(scope)}
+                saving={savingGitFetchInterval} onsave={onsavefetchinterval} />
+            {/key}
+          {:else if gitFetchSettingsError}
+            <p class={errorMessage} role="alert">Could not load the Git fetch interval. {gitFetchSettingsError}</p>
           {/if}
           {#if checkout === null}{@render updates?.()}{/if}
         {:else}

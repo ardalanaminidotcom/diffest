@@ -133,10 +133,19 @@ fn run_git<T>(
         .env("GIT_OPTIONAL_LOCKS", "0")
         // Keep index operations from using a checkout-configured fsmonitor hook.
         .args(["-c", "core.fsmonitor=false"]);
-    if matches!(args, ["fetch", ..] | ["-c", _, "fetch", ..]) {
+    let fetch_options = args.chunks_exact(2).take_while(|pair| pair[0] == "-c");
+    let option_count = fetch_options.clone().count() * 2;
+    if args.get(option_count) == Some(&"fetch") {
         command
             .env("GIT_TERMINAL_PROMPT", "0")
             .args(["-c", "protocol.ext.allow=never"]);
+        if fetch_options.into_iter().any(|pair| pair[1] == "credential.interactive=false") {
+            command
+                .env("GIT_ASKPASS", "")
+                .env("SSH_ASKPASS", "")
+                .env("SSH_ASKPASS_REQUIRE", "never")
+                .env("GCM_INTERACTIVE", "never");
+        }
     }
     if matches!(args, ["-c", _, "merge" | "rebase", ..]) {
         command
@@ -305,10 +314,22 @@ fn main_worktree(common_directory: &Path, reported: &Path, main_hint: &Path) -> 
     verify(&common_directory.join(path))
 }
 
-pub(crate) fn fetch_branches(checkout: &Path) -> Result<(), String> {
+pub(crate) fn fetch_branches(checkout: &Path, background: bool) -> Result<(), String> {
     check_transport_config(checkout)?;
     without_hooks(checkout, |run| {
-        run(&[
+        let fetch = |args: &[&str]| {
+            if !background {
+                return run(args);
+            }
+            let mut options = vec![
+                "-c", "credential.interactive=false",
+                "-c", "core.askPass=",
+                "-c", "core.sshCommand=ssh -o BatchMode=yes",
+            ];
+            options.extend_from_slice(args);
+            run(&options)
+        };
+        fetch(&[
             "fetch",
             "--all",
             "--no-recurse-submodules",
@@ -316,7 +337,7 @@ pub(crate) fn fetch_branches(checkout: &Path) -> Result<(), String> {
             "--no-prune",
         ])?;
         // Explicit fetch refspecs can cover local tags; restrict pruning to remote-tracking refs.
-        let stale = run(&[
+        let stale = fetch(&[
             "fetch",
             "--all",
             "--no-recurse-submodules",
