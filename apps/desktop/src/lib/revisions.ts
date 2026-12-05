@@ -11,6 +11,7 @@ interface Project {
   mainCheckout: string | null;
   worktrees: Worktree[];
   worktreeError: string | null;
+  pinPosition: number | null;
 }
 
 interface Registration {

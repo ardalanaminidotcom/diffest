@@ -2,9 +2,10 @@ mod category_settings;
 
 use diffest_core::category_settings::CategorySettings;
 use diffest_core::{
-    Application, CommitHistoryPage, CommitReviewProgress, Comparison, ComparisonMode, ComparisonSession,
-    ComparisonUpdate, DiffLayout, FileDetails, FileDetailsSource, Project, Registration,
-    ReviewRetention, ReviewSelection, Revisions, StageWorktreePatchResult, WorktreePatch,
+    Application, CommitHistoryPage, CommitReviewProgress, Comparison, ComparisonMode,
+    ComparisonSession, ComparisonUpdate, DiffLayout, FileDetails, FileDetailsSource, Project,
+    ProjectVisibility, Registration, ReviewRetention, ReviewSelection, Revisions,
+    StageWorktreePatchResult, WorktreePatch,
 };
 use std::path::PathBuf;
 use tauri::{
@@ -17,6 +18,16 @@ use tauri_plugin_dialog::DialogExt;
 async fn list_projects(app: State<'_, Application>) -> Result<Vec<Project>, String> {
     app.clean_comparison_reviews()?;
     app.list_projects()
+}
+
+#[tauri::command]
+async fn save_project_sidebar(
+    app: State<'_, Application>,
+    previous_pinned_project_ids: Vec<i64>,
+    pinned_project_ids: Vec<i64>,
+    visibility: Option<ProjectVisibility>,
+) -> Result<(), String> {
+    app.save_project_sidebar(&previous_pinned_project_ids, &pinned_project_ids, visibility)
 }
 
 #[tauri::command]
@@ -359,6 +370,7 @@ pub fn run() {
             restart_after_update,
             show_after_failed_update,
             list_projects,
+            save_project_sidebar,
             checkout_home_prefix,
             register_project,
             open_worktree,

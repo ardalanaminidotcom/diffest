@@ -14,7 +14,7 @@ pub use file_details::{FileDetails, FileDetailsSource};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
 pub use worktree_review::{PatchSide, PatchVersion, StageWorktreePatchResult, WorktreePatch};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -52,6 +52,14 @@ pub struct Project {
     pub main_checkout: Option<PathBuf>,
     pub worktrees: Vec<Worktree>,
     pub worktree_error: Option<String>,
+    pub pin_position: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectVisibility {
+    pub project_id: i64,
+    pub removed: bool,
 }
 
 #[derive(Serialize)]
@@ -169,6 +177,7 @@ impl Project {
             main_checkout,
             worktrees: Vec::new(),
             worktree_error,
+            pin_position: None,
         }
     }
 }
@@ -187,8 +196,11 @@ impl Application {
         let checkout = git::checkout_root(checkout)?;
         let common_directory = git::common_directory(&checkout)?;
         let (mut main_checkout, mut worktrees) = git::worktrees(&common_directory, &checkout)?;
-        let connection = self.connect()?;
-        let (id, registered_main): (i64, String) = connection.query_row(
+        let mut connection = self.connect()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("Cannot register project: {error}"))?;
+        let (id, registered_main): (i64, String) = transaction.query_row(
                 "INSERT INTO projects (common_directory, main_checkout) VALUES (?1, ?2)
                  ON CONFLICT (common_directory) DO UPDATE SET main_checkout = COALESCE(
                     NULLIF(excluded.main_checkout, excluded.common_directory), projects.main_checkout
@@ -207,29 +219,105 @@ impl Application {
         }
         let mut project = Project::new(id, &common_directory, main_checkout);
         project.worktrees = worktrees;
+        let restore_project = || {
+            transaction.execute(
+                "DELETE FROM project_sidebar WHERE project_id = ?1 AND removed",
+                [id],
+            )?;
+            project.pin_position = transaction
+                .query_row(
+                    "SELECT pin_position FROM project_sidebar WHERE project_id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            transaction.commit()
+        };
+        restore_project().map_err(|error| format!("Cannot register project: {error}"))?;
         Ok(Registration { project, checkout })
+    }
+
+    pub fn save_project_sidebar(
+        &self,
+        previous_pinned_project_ids: &[i64],
+        pinned_project_ids: &[i64],
+        visibility: Option<ProjectVisibility>,
+    ) -> Result<(), String> {
+        let mut connection = self.connect()?;
+        let save = || {
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let stored_pins = {
+                let mut query = transaction.prepare(
+                    "SELECT project_id FROM project_sidebar
+                     WHERE pin_position IS NOT NULL AND NOT removed ORDER BY pin_position",
+                )?;
+                query
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            if stored_pins != previous_pinned_project_ids {
+                return Ok(false);
+            }
+            transaction.execute("DELETE FROM project_sidebar WHERE NOT removed", [])?;
+            if let Some(visibility) = visibility {
+                if visibility.removed {
+                    transaction.execute(
+                        "INSERT INTO project_sidebar (project_id, removed) VALUES (?1, 1)
+                         ON CONFLICT (project_id) DO NOTHING",
+                        [visibility.project_id],
+                    )?;
+                } else {
+                    transaction.execute(
+                        "DELETE FROM project_sidebar WHERE project_id = ?1",
+                        [visibility.project_id],
+                    )?;
+                }
+            }
+            {
+                let mut insert_pin = transaction.prepare(
+                    "INSERT INTO project_sidebar (project_id, pin_position) VALUES (?1, ?2)
+                     ON CONFLICT (project_id) DO NOTHING",
+                )?;
+                for (position, id) in pinned_project_ids.iter().enumerate() {
+                    insert_pin.execute(params![id, position])?;
+                }
+            }
+            transaction.commit()?;
+            Ok(true)
+        };
+        let saved = save()
+            .map_err(|error: rusqlite::Error| format!("Cannot save project sidebar: {error}"))?;
+        saved.then_some(()).ok_or_else(|| {
+            "Pinned projects changed in another window. Reopen Diffest before editing your projects.".into()
+        })
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, String> {
         let connection = self.connect()?;
         let read_projects = || {
-            let mut query = connection
-                .prepare("SELECT id, common_directory, main_checkout FROM projects ORDER BY id")?;
+            let mut query = connection.prepare(
+                "SELECT id, common_directory, main_checkout, pin_position
+                 FROM projects LEFT JOIN project_sidebar ON project_id = id
+                 WHERE NOT COALESCE(removed, 0) ORDER BY id",
+            )?;
             query
                 .query_map([], |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
         };
         let rows = read_projects().map_err(|error| format!("Cannot list projects: {error}"))?;
         rows.into_iter()
-            .map(|(id, common_directory, main_checkout)| {
+            .map(|(id, common_directory, main_checkout, pin_position)| {
                 let common_directory = Path::new(&common_directory);
-                let project = match git::worktrees(common_directory, Path::new(&main_checkout)) {
+                let mut project = match git::worktrees(common_directory, Path::new(&main_checkout))
+                {
                     Ok((main_checkout, worktrees)) => {
                         let mut project = Project::new(id, common_directory, main_checkout);
                         project.worktrees = worktrees;
@@ -241,6 +329,7 @@ impl Application {
                         project
                     }
                 };
+                project.pin_position = pin_position;
                 Ok(project)
             })
             .collect()
@@ -261,7 +350,9 @@ impl Application {
         let main: String = self
             .connect()?
             .query_row(
-                "SELECT main_checkout FROM projects WHERE common_directory = ?1",
+                "SELECT main_checkout FROM projects
+                 LEFT JOIN project_sidebar ON project_id = id
+                 WHERE common_directory = ?1 AND NOT COALESCE(removed, 0)",
                 [path_text(&common)?],
                 |row| row.get(0),
             )
@@ -413,6 +504,13 @@ impl Application {
                 )",
             )?;
             connection.execute_batch(reviews::SCHEMA)?;
+            connection.execute_batch(
+                "CREATE TABLE IF NOT EXISTS project_sidebar (
+                    project_id INTEGER PRIMARY KEY REFERENCES projects(id),
+                    pin_position INTEGER,
+                    removed INTEGER NOT NULL DEFAULT 0
+                )",
+            )?;
             connection.execute_batch(diff_layout::SCHEMA)?;
             connection.execute_batch(comparison_reviews::SCHEMA)?;
             connection.execute_batch(worktree_review::SCHEMA)?;

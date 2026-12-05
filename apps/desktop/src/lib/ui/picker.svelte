@@ -41,7 +41,7 @@ interface Properties {
   title?: string;
   class?: string;
   minMenuWidth?: number;
-  iconOnly?: boolean;
+  iconOnly?: boolean | "quiet";
   actionMenu?: boolean;
   displayValue?: string;
   icon?: Snippet;
@@ -247,14 +247,14 @@ $effect(() => {
     // Some webviews blur a button without reporting the option being pressed.
     if (event.relatedTarget instanceof globalThis.Node && !root.contains(event.relatedTarget)) close();
   }}>
-  <Button {id} variant={iconOnly ? "icon" : "default"} class={iconOnly ? "" : "ui-picker-trigger"} aria-label={label}
+  <Button {id} variant={iconOnly === "quiet" ? "quiet" : iconOnly ? "icon" : "default"} class={iconOnly ? "" : "ui-picker-trigger"} aria-label={label}
     aria-haspopup={popupRole} aria-expanded={open} aria-controls={`${ id }-options`}
     tabindex={disabled ? -1 : 0} aria-describedby={iconOnly ? undefined : descriptionIds} aria-disabled={disabled}
     title={title ?? (searchGroup ? selected?.title : undefined)} bind:element={trigger}
     onkeydown={navigate} onclick={() => { if (open) close(true); else void show(); }}>
     {@render icon?.()}
     {#if !iconOnly}<span id={`${ id }-value`} class="ui-picker-value">{displayValue ?? selected?.label ?? placeholder}</span>{/if}
-    <Icon icon={chevronDown} class={["ui-icon ui-picker-chevron", open && "rotate-180"]} aria-hidden="true" />
+    {#if !iconOnly || !icon}<Icon icon={chevronDown} class={["ui-icon ui-picker-chevron", open && "rotate-180"]} aria-hidden="true" />{/if}
   </Button>
   {#if searchGroup && selected?.detail}<span id={`${ id }-detail`} hidden>{selected.detail}</span>{/if}
   <div id={`${ id }-options`} class={["ui-picker-menu", open && searchGroup && "flex flex-col"]}
