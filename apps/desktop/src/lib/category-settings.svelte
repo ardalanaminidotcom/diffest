@@ -235,7 +235,7 @@ const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
   void afterRetentionSave(onback);
 }} />
 
-<main class="fixed inset-0 z-5 grid grid-cols-[min(var(--projects-width),40vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas"
+<main class="fixed inset-x-0 top-(--ui-title-bar-height) bottom-0 z-5 grid grid-cols-[min(var(--projects-width),40vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas"
   style:--projects-width={`${ sidebarWidth }px`} aria-label="Settings">
   <aside class="grid min-w-0 grid-rows-[minmax(0,1fr)_auto] border-e border-divider bg-surface" aria-label="Settings sidebar">
     <nav class="grid content-start gap-[0.2rem] overflow-auto px-[0.65rem] py-[0.35rem] compact:px-1" aria-label="Settings sections">

@@ -52,6 +52,7 @@ import Button from "../lib/ui/button.svelte";
 import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
 import Picker from "../lib/ui/picker.svelte";
 import ViewedCheckbox from "../lib/ui/viewed-checkbox.svelte";
+import WindowTitleBar from "../lib/window-title-bar.svelte";
 import WorkspaceBrand from "../lib/workspace-brand.svelte";
 import WorktreePicker from "../lib/worktree-picker.svelte";
 
@@ -934,17 +935,39 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 }} />
 
 <main class={[
-  "grid h-dvh grid-rows-[auto_minmax(0,1fr)] transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
+  "grid h-dvh grid-rows-[var(--ui-title-bar-height)_auto_minmax(0,1fr)] transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
   "has-[[data-resizing]]:transition-none",
-  projectsCollapsed ? "grid-cols-[0px_minmax(0,1fr)]" : "grid-cols-[var(--projects-width)_minmax(0,1fr)]",
-]} style:--projects-width={`${ projectsWidth }px`} inert={settingsOpen}>
-  <header class="app-bar relative z-4 col-start-2 row-start-1 box-border grid min-h-(--ui-toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
-    content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
-    <div class="flex min-w-0 flex-wrap items-center gap-[0.45rem]">
+  projectsCollapsed && !settingsOpen ? "grid-cols-[0px_minmax(0,1fr)]" : "grid-cols-[var(--projects-width)_minmax(0,1fr)]",
+]} style:--projects-width={`${ projectsWidth }px`}>
+  <div class="col-span-full row-start-1 border-be border-divider bg-toolbar" aria-hidden="true"></div>
+  <div class="col-start-1 row-start-1 overflow-hidden" aria-hidden="true">
+    <div class="h-full border-e border-divider bg-surface"></div>
+  </div>
+  <WindowTitleBar>
+    {#snippet projects()}
       <Button variant="quiet" aria-controls="projects"
-        aria-expanded={!projectsCollapsed} aria-label={projectsAction} title={projectsAction} onclick={toggleProjects}>
+        aria-expanded={!projectsCollapsed} aria-label={projectsAction} title={projectsAction} disabled={settingsOpen} onclick={toggleProjects}>
         <Icon icon={panelLeft} class="ui-icon" aria-hidden="true" />
       </Button>
+    {/snippet}
+    {#snippet files()}
+      {#if revisions}
+        <Button variant="quiet" bind:element={filesToggleButton} aria-controls="changed-files"
+          aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
+          disabled={settingsOpen} onclick={(event) => {
+            event.currentTarget.focus();
+            filesCollapsed = !filesCollapsed;
+          }}>
+          <Icon icon={panelRight} class="ui-icon" aria-hidden="true" />
+        </Button>
+      {/if}
+    {/snippet}
+  </WindowTitleBar>
+
+  <div class="contents" inert={settingsOpen}>
+  <header class="app-bar relative z-4 col-start-2 row-start-2 box-border grid min-h-(--ui-toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
+    content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
+    <div class="flex min-w-0 flex-wrap items-center gap-[0.45rem]">
       {#if activeProject}
         {@const project = activeProject}
         <span class="max-w-[min(14rem,17vw)] truncate font-[650] text-foreground" title={project.name}>{project.name}</span>
@@ -988,14 +1011,6 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     {#if revisions}
       <div class="flex items-center gap-[0.45rem]">
         <GitActions {busy} {syncing} canPull={!!revisions.currentBranch && revisions.hasHead} onaction={synchronize} />
-        <Button variant="quiet" bind:element={filesToggleButton} aria-controls="changed-files"
-          aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
-          onclick={(event) => {
-            event.currentTarget.focus();
-            filesCollapsed = !filesCollapsed;
-          }}>
-          <Icon icon={panelRight} class="ui-icon" aria-hidden="true" />
-        </Button>
       </div>
     {/if}
   </header>
@@ -1016,7 +1031,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     </div>
   </div>
 
-  <div class="col-start-1 row-[1/-1] min-h-0 min-w-0 overflow-clip">
+  <div class="col-start-1 row-[2/-1] min-h-0 min-w-0 overflow-clip">
     <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] border-e border-divider bg-surface"
       aria-label="Projects" inert={projectsCollapsed}>
       <header class="workspace-sidebar-header font-bold">
@@ -1080,7 +1095,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   {/if}
 
   <section class={[
-    "relative col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col",
+    "relative col-start-2 row-start-3 flex min-h-0 min-w-0 flex-col",
     !files.length && "overflow-auto",
   ]} aria-label="Review workspace" aria-busy={busy}>
     <span class="sr-only" aria-live="polite">{settingsAnnouncement}</span>
@@ -1215,6 +1230,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       </div>
     {/if}
   </section>
+  </div>
 </main>
 {#if settingsOpen}
   <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings}>

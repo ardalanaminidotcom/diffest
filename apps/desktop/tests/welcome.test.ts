@@ -36,6 +36,12 @@ it("keeps the target diff for a symlink with an image extension", () => {
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const windowControls = vi.hoisted(() => ({
+  minimize      : vi.fn(),
+  toggleMaximize: vi.fn(),
+  close         : vi.fn(),
+}));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => windowControls }));
 const checkUpdate = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: checkUpdate }));
 
@@ -190,6 +196,60 @@ function element(target: HTMLElement, selector: string): HTMLElement {
 
   return item;
 }
+
+it("keeps the window title and Projects toggle together when the sidebar closes and reopens", () => {
+  revisionCommands.mockResolvedValue([]);
+  const target = render();
+  const titleBar = element(target, "[aria-label='Window title bar']");
+  const toggle = element(titleBar, "[aria-controls='projects']");
+  const projects = element(target, "#projects");
+
+  expect(toggle.nextElementSibling?.textContent).toBe("Diffest");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+  toggle.click();
+  flushSync();
+  expect(projects.inert).toBe(true);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(titleBar.contains(toggle)).toBe(true);
+
+  toggle.click();
+  flushSync();
+  expect(projects.inert).toBe(false);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+});
+
+it("uses native traffic lights on macOS and delegates custom window buttons to Tauri", async () => {
+  revisionCommands.mockResolvedValue([]);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+
+  vi.stubGlobal("diffestWindowChrome", "macos");
+  const macTitleBar = element(render(), "[aria-label='Window title bar']");
+  expect(macTitleBar.querySelector("[aria-label='Close window']")).toBeNull();
+
+  vi.stubGlobal("diffestWindowChrome", "gnome");
+  const gnomeTitleBar = element(render(), "[aria-label='Window title bar']");
+  expect(gnomeTitleBar.querySelector("[aria-label='Minimize window']")).toBeNull();
+  expect(gnomeTitleBar.querySelector("[aria-label='Close window']")).not.toBeNull();
+
+  vi.stubGlobal("diffestWindowChrome", "windows");
+  const titleBar = element(render(), "[aria-label='Window title bar']");
+  element(titleBar, "[aria-label='Minimize window']").click();
+  element(titleBar, "[aria-label='Maximize or restore window']").click();
+  expect(windowControls.minimize).toHaveBeenCalledOnce();
+  expect(windowControls.toggleMaximize).toHaveBeenCalledOnce();
+
+  vi.stubGlobal("diffestWindowChrome", "linux");
+  const linuxTitleBar = element(render(), "[aria-label='Window title bar']");
+  windowControls.close.mockRejectedValueOnce(new Error("Close failed"));
+  element(linuxTitleBar, "[aria-label='Close window']").click();
+  expect(windowControls.close).toHaveBeenCalledOnce();
+  await vi.waitFor(() => {
+    expect(element(linuxTitleBar, "[role='alert']").textContent).toBe("Could not change the window state.");
+  });
+});
 
 function diffPanes(target: HTMLElement, selector = "pre"): Element[] {
   const files = target.matches("diffs-container") ? [target] : [...target.querySelectorAll("diffs-container")];
