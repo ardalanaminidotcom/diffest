@@ -21,6 +21,15 @@ async fn list_projects(app: State<'_, Application>) -> Result<Vec<Project>, Stri
 }
 
 #[tauri::command]
+async fn rename_project(
+    app: State<'_, Application>,
+    project_id: i64,
+    name: String,
+) -> Result<String, String> {
+    app.rename_project(project_id, &name)
+}
+
+#[tauri::command]
 async fn save_project_sidebar(
     app: State<'_, Application>,
     previous_pinned_project_ids: Vec<i64>,
@@ -429,6 +438,7 @@ pub fn run() {
             show_after_failed_update,
             list_projects,
             save_project_sidebar,
+            rename_project,
             checkout_home_prefix,
             register_project,
             open_worktree,
