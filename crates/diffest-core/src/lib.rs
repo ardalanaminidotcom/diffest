@@ -52,6 +52,8 @@ pub struct Project {
     pub id: i64,
     pub name: String,
     pub main_checkout: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_known_checkout: Option<PathBuf>,
     pub worktrees: Vec<Worktree>,
     pub worktree_error: Option<String>,
     pub pin_position: Option<i64>,
@@ -177,6 +179,7 @@ impl Project {
             id,
             name,
             main_checkout,
+            last_known_checkout: None,
             worktrees: Vec::new(),
             worktree_error,
             pin_position: None,
@@ -220,23 +223,53 @@ impl Application {
                 git::worktrees(&common_directory, Path::new(&registered_main))?;
         }
         let mut project = Project::new(id, &common_directory, main_checkout);
+        if project.main_checkout.is_none() {
+            project.last_known_checkout = Some(PathBuf::from(registered_main));
+        }
         project.worktrees = worktrees;
         let restore_project = || {
             transaction.execute(
                 "DELETE FROM project_sidebar WHERE project_id = ?1 AND removed",
                 [id],
             )?;
-            project.pin_position = transaction
-                .query_row(
-                    "SELECT pin_position FROM project_sidebar WHERE project_id = ?1",
-                    [id],
-                    |row| row.get(0),
-                )
-                .optional()?;
+            let (pin_position, name): (Option<i64>, Option<String>) = transaction.query_row(
+                "SELECT pin_position, name FROM projects
+                 LEFT JOIN project_sidebar ON project_sidebar.project_id = id
+                 LEFT JOIN project_names ON project_names.project_id = id
+                 WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            project.pin_position = pin_position;
+            if let Some(name) = name {
+                project.name = name;
+            }
             transaction.commit()
         };
         restore_project().map_err(|error| format!("Cannot register project: {error}"))?;
         Ok(Registration { project, checkout })
+    }
+
+    pub fn rename_project(&self, id: i64, name: &str) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Enter a project display name.".into());
+        }
+        let saved = self
+            .connect()?
+            .execute(
+                "INSERT INTO project_names (project_id, name)
+                 SELECT id, ?2 FROM projects
+                 LEFT JOIN project_sidebar ON project_sidebar.project_id = id
+                 WHERE id = ?1 AND NOT COALESCE(removed, 0)
+                 ON CONFLICT (project_id) DO UPDATE SET name = excluded.name",
+                params![id, name],
+            )
+            .map_err(|error| format!("Cannot rename project: {error}"))?;
+        if saved == 0 {
+            return Err("This project is no longer in Diffest.".into());
+        }
+        Ok(name.into())
     }
 
     pub fn save_project_sidebar(
@@ -299,8 +332,9 @@ impl Application {
         let connection = self.connect()?;
         let read_projects = || {
             let mut query = connection.prepare(
-                "SELECT id, common_directory, main_checkout, pin_position
-                 FROM projects LEFT JOIN project_sidebar ON project_id = id
+                "SELECT id, common_directory, main_checkout, pin_position, name
+                 FROM projects LEFT JOIN project_sidebar ON project_sidebar.project_id = id
+                 LEFT JOIN project_names ON project_names.project_id = id
                  WHERE NOT COALESCE(removed, 0) ORDER BY id",
             )?;
             query
@@ -310,30 +344,39 @@ impl Application {
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<i64>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
         };
         let rows = read_projects().map_err(|error| format!("Cannot list projects: {error}"))?;
         rows.into_iter()
-            .map(|(id, common_directory, main_checkout, pin_position)| {
-                let common_directory = Path::new(&common_directory);
-                let mut project = match git::worktrees(common_directory, Path::new(&main_checkout))
-                {
-                    Ok((main_checkout, worktrees)) => {
-                        let mut project = Project::new(id, common_directory, main_checkout);
-                        project.worktrees = worktrees;
-                        project
+            .map(
+                |(id, common_directory, main_checkout, pin_position, name)| {
+                    let common_directory = Path::new(&common_directory);
+                    let mut project =
+                        match git::worktrees(common_directory, Path::new(&main_checkout)) {
+                            Ok((main_checkout, worktrees)) => {
+                                let mut project = Project::new(id, common_directory, main_checkout);
+                                project.worktrees = worktrees;
+                                project
+                            }
+                            Err(error) => {
+                                let mut project = Project::new(id, common_directory, None);
+                                project.worktree_error = Some(error);
+                                project
+                            }
+                        };
+                    project.pin_position = pin_position;
+                    if project.main_checkout.is_none() {
+                        project.last_known_checkout = Some(PathBuf::from(main_checkout));
                     }
-                    Err(error) => {
-                        let mut project = Project::new(id, common_directory, None);
-                        project.worktree_error = Some(error);
-                        project
+                    if let Some(name) = name {
+                        project.name = name;
                     }
-                };
-                project.pin_position = pin_position;
-                Ok(project)
-            })
+                    Ok(project)
+                },
+            )
             .collect()
     }
 
@@ -519,6 +562,12 @@ impl Application {
                     project_id INTEGER PRIMARY KEY REFERENCES projects(id),
                     pin_position INTEGER,
                     removed INTEGER NOT NULL DEFAULT 0
+                )",
+            )?;
+            connection.execute_batch(
+                "CREATE TABLE IF NOT EXISTS project_names (
+                    project_id INTEGER PRIMARY KEY REFERENCES projects(id),
+                    name TEXT NOT NULL
                 )",
             )?;
             connection.execute_batch(diff_layout::SCHEMA)?;

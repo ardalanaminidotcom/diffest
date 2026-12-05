@@ -592,6 +592,122 @@ function pinnedNames(target: HTMLElement): string[] {
     .map(row => row.textContent);
 }
 
+it("finds projects by display name or checkout path without filtering the pinned list", async () => {
+  checkoutHomePrefix = "/tmp/";
+  const pinned = {
+    ...project,
+    pinPosition: 0,
+    worktrees  : [
+      ...project.worktrees,
+      {
+        path  : "/tmp/worktrees/topic",
+        branch: "topic",
+      },
+    ],
+  };
+  const unavailable = {
+    ...websiteProject,
+    id               : 3,
+    name             : "Archive",
+    mainCheckout     : null,
+    lastKnownCheckout: "/media/removable/archive",
+    worktrees        : [],
+  };
+  revisionCommands.mockResolvedValueOnce([pinned, websiteProject, unavailable]).mockResolvedValue(null);
+  const target = render();
+  await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["demo"]));
+  const search = target.querySelector<HTMLInputElement>('input[aria-label="Search projects"]')!;
+  search.focus();
+  const press = (key: string): void => {
+    target.ownerDocument.activeElement?.dispatchEvent(new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+    }));
+    flushSync();
+  };
+  const query = (value: string): void => {
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+  };
+  const results = (): HTMLElement => element(target, '[aria-label="Project search results"]');
+
+  query(" WEBSITE ");
+  expect(results().textContent).toContain("website");
+  expect(results().textContent).not.toContain("demo");
+  query("~/worktrees/topic");
+  expect(results().textContent).toContain("demo");
+  expect(results().textContent).toContain("~/worktrees/topic");
+  expect(pinnedNames(target)).toEqual(["demo"]);
+  expect(element(target, '[aria-label="Other projects"]').textContent).toContain("website");
+  press("ArrowDown");
+  expect(document.activeElement?.textContent).toContain("demo");
+  press("ArrowUp");
+  expect(document.activeElement).toBe(search);
+  search.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  flushSync();
+  expect(results().textContent).toContain("demo");
+  query("/media/removable");
+  expect(results().textContent).toContain("Archive");
+  expect(results().querySelector("button")?.disabled).toBe(true);
+  query("nothing-here");
+  expect(results().textContent).toContain("No matching projects");
+  press("Escape");
+  expect(search.value).toBe("");
+  expect(target.querySelector('[aria-label="Project search results"]')).toBeNull();
+});
+
+it("renames an open project inline and keeps its checkout path searchable", async () => {
+  const saveName = vi.fn()
+    .mockRejectedValueOnce("Could not save the display name")
+    .mockResolvedValue("Demo Workspace");
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project, websiteProject];
+    if (command === "rename_project") return saveName();
+    if (command === "open_worktree") return revisions;
+    return null;
+  });
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  const search = target.querySelector<HTMLInputElement>('input[aria-label="Search projects"]')!;
+  search.value = "demo";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  element(target, '[aria-label="Project search results"] button').click();
+  await vi.waitFor(() => expect(document.activeElement?.id).toBe(row.id));
+  expect(target.querySelector("#worktree-picker")).toBeTruthy();
+
+  projectAction(target, "demo", "rename");
+  flushSync();
+  const field = target.querySelector<HTMLInputElement>("#project-display-name")!;
+  expect(field.value).toBe("demo");
+  await vi.waitFor(() => expect(document.activeElement?.id).toBe(field.id));
+  expect(field.form?.textContent).toContain(project.mainCheckout);
+  field.value = "  Demo Workspace  ";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  const submit = (): void => {
+    field.form?.dispatchEvent(new Event("submit", {
+      bubbles   : true,
+      cancelable: true,
+    }));
+  };
+  submit();
+  await vi.waitFor(() => expect(field.form?.querySelector('[role="alert"]')?.textContent).toContain("Could not save"));
+  expect(field.value).toBe("  Demo Workspace  ");
+  submit();
+  await vi.waitFor(() => expect(element(target, projectRow).textContent).toContain("Demo Workspace"));
+  expect(invoke).toHaveBeenCalledWith("rename_project", {
+    projectId: project.id,
+    name     : "Demo Workspace",
+  });
+  expect(element(target, ".app-bar").textContent).toContain("Demo Workspace");
+  expect(element(target, projectRow).getAttribute("title")).toBe(project.mainCheckout);
+  search.value = project.mainCheckout;
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  expect(element(target, '[aria-label="Project search results"]').textContent).toContain("Demo Workspace");
+});
+
 function dragProject(item: HTMLElement, type: string, dataTransfer: DataTransfer): void {
   // Happy DOM exposes DragEvent as Event without the drag coordinates or payload.
   const event = new MouseEvent(type, {
