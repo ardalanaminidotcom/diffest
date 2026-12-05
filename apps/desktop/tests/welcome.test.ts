@@ -206,6 +206,40 @@ function element(target: HTMLElement, selector: string): HTMLElement {
   return item;
 }
 
+it("restores the theme in General Settings after reopening Diffest", async () => {
+  revisionCommands.mockResolvedValue([]);
+  const target = document.createElement("div");
+  document.body.append(target);
+  const page = mount(Page, { target });
+  onTestFinished(() => {
+    target.remove();
+    globalThis.localStorage.clear();
+  });
+
+  function themeChoices(container: HTMLElement): HTMLElement {
+    element(container, "#projects button[title=Settings]").click();
+    flushSync();
+    return element(container, "main[aria-label=Settings] [role=group][aria-label=Theme]");
+  }
+
+  try {
+    flushSync();
+    const choices = themeChoices(target);
+    expect(element(choices, "[aria-pressed=true]").textContent).toBe("System");
+    const dark = [...choices.querySelectorAll("button")].find(button => button.textContent === "Dark");
+    expect(dark).toBeDefined();
+    dark?.click();
+    flushSync();
+    expect(element(choices, "[aria-pressed=true]").textContent).toBe("Dark");
+  } finally {
+    await unmount(page);
+  }
+
+  const restarted = render();
+  expect(element(themeChoices(restarted), "[aria-pressed=true]").textContent).toBe("Dark");
+  expect(document.documentElement.dataset.theme).toBe("dark");
+});
+
 it("keeps the window title and Projects toggle together when the sidebar closes and reopens", () => {
   revisionCommands.mockResolvedValue([]);
   const target = render();

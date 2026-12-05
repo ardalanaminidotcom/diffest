@@ -55,6 +55,9 @@ function render(onback = vi.fn()): HTMLDivElement {
       gitFetchSettingsError : "",
       savingGitFetchInterval: false,
       onsavefetchinterval   : vi.fn().mockResolvedValue(null),
+      theme                 : "system",
+      themeError            : "",
+      onchangetheme         : vi.fn(),
     },
   });
   onTestFinished(async () => {
