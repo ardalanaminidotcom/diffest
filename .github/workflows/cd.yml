@@ -70,11 +70,11 @@ jobs:
       matrix:
         include:
           - platform: macos-arm64
-            runner: macos-15
+            runner: blacksmith-6vcpu-macos-27
             target: aarch64-apple-darwin
             bundles: app,dmg
           - platform: macos-universal
-            runner: macos-15
+            runner: blacksmith-6vcpu-macos-27
             target: universal-apple-darwin
             bundles: app,dmg
           - platform: windows-arm64
@@ -82,15 +82,15 @@ jobs:
             target: aarch64-pc-windows-msvc
             bundles: nsis,msi
           - platform: windows-x64
-            runner: windows-2025
+            runner: blacksmith-2vcpu-windows-2025
             target: x86_64-pc-windows-msvc
             bundles: nsis,msi
           - platform: linux-arm64
-            runner: ubuntu-22.04-arm
+            runner: blacksmith-2vcpu-ubuntu-2604-arm
             target: aarch64-unknown-linux-gnu
             bundles: appimage,deb,rpm
           - platform: linux-x64
-            runner: ubuntu-22.04
+            runner: blacksmith-2vcpu-ubuntu-2604
             target: x86_64-unknown-linux-gnu
             bundles: appimage,deb,rpm
     steps:
