@@ -35,6 +35,7 @@ interface Properties {
   sizeChange(index: number): number | null;
   busy: boolean;
   onactivefile(index: number): void;
+  onscroll(): void;
   onreview(index: number): void;
   onstage(patch: WorktreePatch): void;
 }
@@ -51,9 +52,14 @@ interface MountedFile {
   controls?: Record<string, unknown>;
 }
 
+interface FilePosition {
+  offset: number;
+  collapsed: boolean | null;
+}
+
 const {
   files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, defaultDiffLayout, theme, patches,
-  sizeChange, busy, onactivefile, onreview, onstage,
+  sizeChange, busy, onactivefile, onscroll, onreview, onstage,
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
 const imageLayouts = new SvelteMap<string, ImageLayout>();
@@ -64,6 +70,7 @@ let viewer: CodeView | null = null;
 let pendingFocus: string | null = null;
 let retainedFocus: HTMLElement | null = null;
 let jumpedFile: string | null = null;
+let jumpedFileOffset = 0;
 let hasScrolled = false;
 let activeFileSyncQueued = false;
 const activeFileViewportFraction = 0.2;
@@ -282,7 +289,8 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
   const jumpTop = jumpedFile === null ? null : view.getTopForItem(jumpedFile);
 
   // Preserve a clicked file even when the jump is clamped at the end of the review.
-  if (typeof jumpTop === "number" && Math.abs(scrollTop - Math.min(maximum, jumpTop)) < 1) return;
+  if (typeof jumpTop === "number"
+    && Math.abs(scrollTop - Math.max(0, Math.min(maximum, jumpTop + jumpedFileOffset))) < 1) return;
   jumpedFile = null;
 
   if (maximum > 0 && scrollTop >= maximum - 1) {
@@ -393,6 +401,7 @@ onMount(() => {
   const unsubscribe = view.subscribeToScroll((scrollTop) => {
     hasScrolled = true;
     trackActiveFile(scrollTop, view);
+    onscroll();
     if (pendingFocus !== null) void tick().then(restoreFocus);
   });
 
@@ -434,16 +443,40 @@ onMount(() => {
   };
 });
 
+function scrollToFile(id: string, offset: number): void {
+  jumpedFile = id;
+  jumpedFileOffset = offset;
+  viewer?.scrollTo({
+    type  : "item",
+    id,
+    align : "start",
+    offset: -offset,
+  });
+}
+
+export function filePosition(index: number): FilePosition {
+  const id = fileId(index);
+  const top = viewer?.getTopForItem(id);
+  return {
+    offset   : viewer && typeof top === "number" ? viewer.getScrollTop() - top : 0,
+    collapsed: overrides.get(id) ?? null,
+  };
+}
+
+export async function restorePosition(index: number, offset: number, collapsed: boolean | null): Promise<void> {
+  const id = fileId(index);
+  if (collapsed !== null) {
+    overrides.set(id, collapsed);
+    await tick();
+  }
+  scrollToFile(id, offset);
+}
+
 export function jumpTo(index: number): void {
   const id = fileId(index);
   pendingFocus = id;
   retainedFocus = null;
-  jumpedFile = id;
-  viewer?.scrollTo({
-    type : "item",
-    id,
-    align: "start",
-  });
+  scrollToFile(id, 0);
   restoreFocus();
 }
 </script>

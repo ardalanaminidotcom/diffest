@@ -28,6 +28,76 @@ fn init_project(directory: &Path) -> PathBuf {
     main.canonicalize().unwrap()
 }
 
+#[test]
+fn review_sessions_and_the_last_opened_project_survive_a_database_reopen() {
+    let temp = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir_in(temp.path()).unwrap();
+    let second = tempfile::tempdir_in(temp.path()).unwrap();
+    let first_checkout = init_project(first.path());
+    let second_checkout = init_project(second.path());
+    let database = temp.path().join("diffest.sqlite3");
+    let app = Application::new(database.clone());
+    let first_id = app.register_project(&first_checkout).unwrap().project.id;
+    let second_id = app.register_project(&second_checkout).unwrap().project.id;
+    let first_review = serde_json::json!({
+        "checkout": first_checkout,
+        "tab": "range",
+        "commit": "",
+        "range": { "base": "HEAD", "target": "refs/remotes/origin/main", "mode": "divergence" },
+        "layout": "split",
+        "file": "src/main.rs",
+        "offset": 27.5,
+        "collapsed": false,
+    });
+    let second_review = serde_json::json!({
+        "checkout": second_checkout,
+        "tab": "commit",
+        "commit": "earlier",
+        "range": { "base": "", "target": "HEAD", "mode": "between" },
+        "layout": null,
+        "file": null,
+        "offset": 0.0,
+        "collapsed": null,
+    });
+
+    let initial = app.read_review_sessions().unwrap();
+    assert_eq!(initial.last_project_id, None);
+    assert!(initial.sessions.is_empty());
+    app.remember_review_project(first_id).unwrap();
+    app.remember_review_project(second_id).unwrap();
+    app.save_review_session(
+        second_id,
+        &serde_json::from_value(second_review.clone()).unwrap(),
+    )
+    .unwrap();
+    app.save_review_session(
+        first_id,
+        &serde_json::from_value(first_review.clone()).unwrap(),
+    )
+    .unwrap();
+    drop(app);
+
+    let app = Application::new(database);
+    let restored = app.read_review_sessions().unwrap();
+    assert_eq!(restored.last_project_id, Some(second_id));
+    assert_eq!(
+        serde_json::to_value(&restored.sessions[&first_id]).unwrap(),
+        first_review
+    );
+    assert_eq!(
+        serde_json::to_value(&restored.sessions[&second_id]).unwrap(),
+        second_review
+    );
+
+    app.remember_review_project(first_id).unwrap();
+    let restored = app.read_review_sessions().unwrap();
+    assert_eq!(restored.last_project_id, Some(first_id));
+    assert_eq!(
+        serde_json::to_value(&restored.sessions[&first_id]).unwrap(),
+        first_review
+    );
+}
+
 fn worktree_source(patch: &diffest_core::WorktreePatch) -> FileDetailsSource {
     FileDetailsSource::Worktree {
         fingerprint: patch.fingerprint.clone(),

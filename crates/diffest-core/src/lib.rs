@@ -4,6 +4,7 @@ mod comparison_reviews;
 mod diff_layout;
 mod file_details;
 mod git;
+mod review_sessions;
 mod reviews;
 mod settings;
 mod worktree_review;
@@ -12,6 +13,7 @@ pub use commit_history::CommitHistoryPage;
 pub use comparison_reviews::{ComparisonUpdate, ReviewRetention, ReviewSelection};
 pub use diff_layout::DiffLayout;
 pub use file_details::{FileDetails, FileDetailsSource};
+pub use review_sessions::{ReviewSession, ReviewTab, SavedReviewSessions};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
 pub use settings::GitFetchSettings;
 pub use worktree_review::{PatchSide, PatchVersion, StageWorktreePatchResult, WorktreePatch};
@@ -593,6 +595,7 @@ impl Application {
                 )",
             )?;
             connection.execute_batch(diff_layout::SCHEMA)?;
+            connection.execute_batch(review_sessions::SCHEMA)?;
             connection.execute_batch(comparison_reviews::SCHEMA)?;
             connection.execute_batch(worktree_review::SCHEMA)?;
             connection.execute_batch(settings::SCHEMA)?;
