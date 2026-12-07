@@ -55,7 +55,7 @@ function select(value: string): void {
 </script>
 
 <div class="ui-split-button flex shrink-0" role="group" aria-label="Synchronize repository">
-  <Button id={showPull ? "pull-branch" : "fetch-branches"} variant={showPull ? "primary" : "default"}
+  <Button id={showPull ? "pull-branch" : "fetch-branches"}
     class="ui-split-button-main inline-flex items-center gap-1.5 whitespace-nowrap" disabled={busy} aria-busy={syncing}
     title={backgroundFetchError ? `Automatic fetch failed: ${ backgroundFetchError }` : undefined}
     aria-describedby={backgroundFetchError ? "background-fetch-error" : undefined} onclick={() => onaction(showPull ? "pull" : "fetch")}>
