@@ -1,5 +1,6 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+import type { ImageLayout } from "./image-viewer.js";
 import type { ChangedFile, Comparison, DiffLayout, WorktreePatch } from "./revisions.js";
 import type { Theme } from "./theme.js";
 import {
@@ -28,6 +29,7 @@ interface Properties {
   comparison: Comparison | null;
   checkout: string;
   layout: DiffLayout;
+  defaultDiffLayout: DiffLayout;
   theme: Theme;
   patches: ReviewPatch[];
   sizeChange(index: number): number | null;
@@ -56,10 +58,11 @@ interface FilePosition {
 }
 
 const {
-  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, theme, patches, sizeChange, busy,
-  onactivefile, onscroll, onreview, onstage,
+  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, defaultDiffLayout, theme, patches,
+  sizeChange, busy, onactivefile, onscroll, onreview, onstage,
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
+const imageLayouts = new SvelteMap<string, ImageLayout>();
 const itemsById = new Map<string, VersionedItem>();
 const mounted = new Map<string, MountedFile>();
 let root: HTMLElement;
@@ -239,6 +242,18 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
         },
         get comparison() {
           return comparison;
+        },
+        get defaultDiffLayout() {
+          return defaultDiffLayout;
+        },
+        get imageLayoutOverride() {
+          return imageLayouts.get(id);
+        },
+        get theme() {
+          return theme;
+        },
+        onimagelayout(next: ImageLayout) {
+          imageLayouts.set(id, next);
         },
         get binary() {
           return patches[(entries.get(id) ?? initial).index]?.binary ?? false;

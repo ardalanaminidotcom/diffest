@@ -1,4 +1,5 @@
 mod category_settings;
+mod image_viewer;
 
 use diffest_core::category_settings::CategorySettings;
 use diffest_core::{
@@ -474,6 +475,7 @@ pub fn run() {
             let settings = CategorySettings::new(&app.path().home_dir()?);
             app.manage(Application::with_settings(database, settings));
             app.manage(WorktreeWatcher::default());
+            app.manage(image_viewer::ImageViewers::default());
             let config = app
                 .config()
                 .app
@@ -494,7 +496,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+            if !matches!(event, tauri::WindowEvent::Destroyed) {
+                return;
+            }
+            if window.label().starts_with("image-viewer-") {
+                window.state::<image_viewer::ImageViewers>().remove(window.label());
+            } else if window.label() == "main" {
                 if let Ok(mut watcher) = window.state::<WorktreeWatcher>().lock() {
                     *watcher = None;
                 }
@@ -537,6 +544,8 @@ pub fn run() {
             read_review_layout,
             set_review_layout,
             read_file_details,
+            image_viewer::open_image_viewer,
+            image_viewer::read_image_viewer,
             read_diff_context,
             category_settings::read_category_settings,
             category_settings::save_category_settings,
