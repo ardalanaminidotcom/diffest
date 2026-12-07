@@ -9,6 +9,7 @@ interface Project {
   id: number;
   name: string;
   mainCheckout: string | null;
+  lastKnownCheckout?: string;
   worktrees: Worktree[];
   worktreeError: string | null;
   pinPosition: number | null;

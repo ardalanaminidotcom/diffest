@@ -437,6 +437,45 @@ fn project_sidebar_persists_pin_order_removal_and_restoration() {
 }
 
 #[test]
+fn project_display_name_survives_reopening_and_reregistering_the_checkout() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    let database = temp.path().join("diffest.sqlite3");
+    let app = Application::new(database.clone());
+    let registered = app.register_project(&checkout).unwrap();
+    let id = registered.project.id;
+    let git_status = git(&checkout, &["status", "--porcelain"]);
+
+    assert!(app.rename_project(id, "  ").is_err());
+    assert!(app.rename_project(i64::MAX, "Unknown").is_err());
+    assert_eq!(
+        app.rename_project(id, "  My workspace  ").unwrap(),
+        "My workspace"
+    );
+
+    let app = Application::new(database);
+    let projects = app.list_projects().unwrap();
+    assert_eq!(projects[0].id, id);
+    assert_eq!(projects[0].name, "My workspace");
+    assert_eq!(projects[0].main_checkout.as_deref(), Some(checkout.as_path()));
+    assert_eq!(projects[0].worktrees[0].path, checkout);
+    assert_eq!(git(&checkout, &["status", "--porcelain"]), git_status);
+    assert_eq!(
+        app.register_project(&checkout).unwrap().project.name,
+        "My workspace"
+    );
+
+    fs::rename(&checkout, temp.path().join("moved")).unwrap();
+    let unavailable = app.list_projects().unwrap().remove(0);
+    assert_eq!(unavailable.name, "My workspace");
+    assert_eq!(unavailable.main_checkout, None);
+    assert_eq!(
+        unavailable.last_known_checkout.as_deref(),
+        Some(checkout.as_path())
+    );
+}
+
+#[test]
 fn a_removed_project_keeps_its_saved_comparison_during_startup_cleanup() {
     let temp = tempfile::tempdir().unwrap();
     let checkout = init_project(temp.path());
