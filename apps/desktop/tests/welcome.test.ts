@@ -47,10 +47,11 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 const windowControls = vi.hoisted(() => ({
-  minimize      : vi.fn(),
-  toggleMaximize: vi.fn(),
-  close         : vi.fn(),
-  isMaximized   : vi.fn().mockResolvedValue(false),
+  minimize        : vi.fn(),
+  toggleMaximize  : vi.fn(),
+  close           : vi.fn(),
+  isMaximized     : vi.fn().mockResolvedValue(false),
+  onCloseRequested: vi.fn<(handler: () => Promise<void>) => Promise<() => void>>().mockResolvedValue(vi.fn()),
 }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => windowControls }));
 const checkUpdate = vi.hoisted(() => vi.fn());
@@ -70,10 +71,16 @@ let loadWorktreePatches = false;
 let updatesEnabled = false;
 let checkoutHomePrefix: string | null;
 const gitFetchSettings = vi.fn();
+const reviewSessionWrites = vi.fn();
 const defaultViewportHeight = 700;
 let viewportHeight = defaultViewportHeight;
 let sidebarViewportHeight = defaultViewportHeight;
 beforeEach(() => {
+  windowControls.onCloseRequested.mockClear();
+  reviewSessionWrites.mockReset().mockResolvedValue(null);
+  const storedReviews = new Map<number, unknown>();
+  let lastReviewProject: number | null = null;
+
   // Happy DOM does not lay out the scroll viewport.
   const width = 900;
   const sidebarWidth = 272;
@@ -125,6 +132,26 @@ beforeEach(() => {
     if (command === "desktop_updates_enabled") return updatesEnabled;
     if (command === "restart_after_update" || command === "show_after_failed_update") return null;
     if (command === "checkout_home_prefix") return checkoutHomePrefix;
+    if (command === "read_review_sessions") {
+      return {
+        lastProjectId: lastReviewProject,
+        sessions     : Object.fromEntries(storedReviews),
+      };
+    }
+    if (command === "remember_review_project") {
+      if (!parameters || !("projectId" in parameters)) throw new Error("Missing review project ID");
+
+      lastReviewProject = Number(parameters.projectId);
+      return null;
+    }
+    if (command === "save_review_session") {
+      if (!parameters || !("projectId" in parameters)) throw new Error("Missing review project ID");
+      if (!("session" in parameters)) throw new Error("Missing review session");
+
+      await reviewSessionWrites(parameters);
+      storedReviews.set(Number(parameters.projectId), parameters.session);
+      return null;
+    }
     if (command === "list_projects") {
       const loaded = await revisionCommands(command, parameters);
       const registered = Array.isArray(loaded) ? loaded : [];
@@ -880,12 +907,424 @@ const websiteProject = {
   ],
 };
 
+it("reopens the last project and worktree in its previous review mode", async () => {
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project, websiteProject];
+    if (command === "open_worktree") return mainRevisions;
+    return null;
+  });
+  const first = render();
+  const row = await vi.waitFor(() => element(first, "#project-open-1"));
+  row.click();
+  await chooseWorktree(first, linked.path);
+  const worktreeTab = "#review-tab-worktree";
+  await vi.waitFor(() => expect(element(first, worktreeTab).getAttribute("aria-disabled")).toBe("false"));
+  element(first, worktreeTab).click();
+  await vi.waitFor(() => expect(element(first, worktreeTab).getAttribute("aria-selected")).toBe("true"));
+
+  const reopened = render();
+  await vi.waitFor(() => {
+    expect(element(reopened, "#project-open-1").getAttribute("aria-current")).toBe("true");
+    expect(element(reopened, "#worktree-picker").textContent).toContain("demo-worktree");
+    expect(element(reopened, worktreeTab).getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+it("waits for the SQLite review write before closing the window", async () => {
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") return mainRevisions;
+    return null;
+  });
+  const pending = Promise.withResolvers<null>();
+  reviewSessionWrites.mockReturnValueOnce(pending.promise);
+  const target = render();
+  const row = await vi.waitFor(() => element(target, "#project-open-1"));
+  row.click();
+  await vi.waitFor(() => expect(reviewSessionWrites).toHaveBeenCalledWith(expect.objectContaining({
+    projectId: project.id,
+    session  : expect.objectContaining({ checkout: main.path }),
+  })));
+
+  const closeRequested = windowControls.onCloseRequested.mock.calls.at(0)?.[0];
+  if (!closeRequested) throw new Error("Window close handler is missing");
+
+  let finished = false;
+  const closing = closeRequested().then(() => {
+    finished = true;
+  });
+  await Promise.resolve();
+  expect(finished).toBe(false);
+  pending.resolve(null);
+  await closing;
+  expect(finished).toBe(true);
+});
+
 function projectAction(target: HTMLElement, name: string, action: string): void {
   const trigger = element(target, `button[aria-label="Actions for ${ name }"]`);
   trigger.click();
   flushSync();
   element(target, `#${ trigger.getAttribute("aria-controls") } button[value="${ action }"]`).click();
 }
+
+it("keeps each project's Range review when switching, closing, and relaunching", async () => {
+  const second = "#project-open-2";
+  const targetBranch = "refs/heads/topic";
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project, websiteProject];
+    if (command === "open_worktree") return mainRevisions;
+    if (command === "compare_revisions") {
+      return {
+        baseLabel  : "HEAD",
+        targetLabel: parameters?.target,
+        base       : "current",
+        start      : "current",
+        end        : "topic",
+        files      : [],
+        update     : "current",
+      };
+    }
+    return null;
+  });
+  const target = render();
+  const first = await vi.waitFor(() => element(target, "#project-open-1"));
+  first.click();
+  await vi.waitFor(() => expect(element(target, "#target").getAttribute("aria-disabled")).toBe("false"));
+  selectPickerOption(target, "#target", targetBranch);
+  await vi.waitFor(() => expect(element(target, "#target").textContent).toContain("topic"));
+  element(target, second).click();
+  await vi.waitFor(() => {
+    expect(element(target, second).getAttribute("aria-current")).toBe("true");
+    expect(element(target, "#target").textContent).toContain("Choose a branch");
+  });
+  first.click();
+  await vi.waitFor(() => expect(element(target, "#target").textContent).toContain("topic"));
+
+  projectAction(target, "demo", "close");
+  await vi.waitFor(() => expect(target.querySelector("#worktree-picker")).toBeNull());
+  expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "save_project_sidebar")).toBe(false);
+  first.click();
+  await vi.waitFor(() => expect(element(target, "#target").textContent).toContain("topic"));
+
+  element(target, second).click();
+  await vi.waitFor(() => expect(element(target, second).getAttribute("aria-current")).toBe("true"));
+  projectAction(target, "website", "close");
+  await vi.waitFor(() => expect(target.querySelector("#worktree-picker")).toBeNull());
+  const reopened = render();
+  await vi.waitFor(() => {
+    expect(element(reopened, second).getAttribute("aria-current")).toBe("true");
+    expect(element(reopened, "#target").textContent).toContain("Choose a branch");
+  });
+});
+
+it("resumes saving the Work tree review after a successful refresh retry", async () => {
+  loadWorktreePatches = true;
+  let worktreeError: string | null = null;
+  const patches = ["first.txt", "second.txt"].map(path => ({
+    status      : "A",
+    path,
+    previousPath: null,
+    patch       : "@@ -0,0 +1 @@\n+new\n",
+    side        : "unstaged",
+    fingerprint : path,
+    reviewed    : false,
+  }));
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") return mainRevisions;
+    if (command === "open_worktree_review") {
+      if (worktreeError !== null) throw new Error(worktreeError);
+
+      return patches;
+    }
+    return null;
+  });
+  const first = render();
+  const row = await vi.waitFor(() => element(first, "#project-open-1"));
+  row.click();
+  const file = "[title='second.txt']";
+  const second = await vi.waitFor(() => sidebarRow(first, `${ file }:not(:disabled)`));
+  second.click();
+  await vi.waitFor(() => expect(reviewSessionWrites).toHaveBeenLastCalledWith(expect.objectContaining({
+    session: expect.objectContaining({ file: expect.stringContaining("second.txt") }),
+  })));
+  projectAction(first, "demo", "close");
+  await vi.waitFor(() => expect(sidebarTree(first)?.querySelector(file) ?? null).toBeNull());
+  const writesBeforeRetry = reviewSessionWrites.mock.calls.length;
+
+  worktreeError = "Could not restore Work tree";
+  const reopened = render();
+  const alert = "[role=alert]";
+  await vi.waitFor(() => expect(element(reopened, alert).textContent).toContain("Could not restore Work tree"));
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(reopened, "#worktree-review:not(:disabled)"));
+  worktreeError = "Git is still unavailable";
+  refresh.click();
+  await vi.waitFor(() => expect(element(reopened, alert).textContent).toContain("Git is still unavailable"));
+  expect(reviewSessionWrites).toHaveBeenCalledTimes(writesBeforeRetry);
+
+  worktreeError = null;
+  refresh.click();
+  const splitSelector = "[aria-label='Diff layout'] button:last-child:not(:disabled)";
+  const split = await vi.waitFor(() => element(reopened, splitSelector));
+  split.click();
+  await vi.waitFor(() => expect(reviewSessionWrites).toHaveBeenLastCalledWith(expect.objectContaining({
+    session: expect.objectContaining({
+      layout: "split",
+      file  : expect.stringContaining("second.txt"),
+    }),
+  })));
+  expect(sidebarRow(reopened, file).getAttribute("aria-selected")).toBe("true");
+});
+
+const comparisonReviewTabs = ["commit", "range"];
+it.each(comparisonReviewTabs)("resumes saving a %s review after a successful refresh retry", async (tab) => {
+  let gitError: string | null = "Git is temporarily unavailable";
+  let headCommit = "recent";
+  const older = {
+    id       : "older",
+    subject  : "Earlier changes",
+    author   : "Alex Rivera",
+    timestamp: null,
+  };
+  const file = {
+    status      : "A",
+    path        : "notes.txt",
+    previousPath: null,
+    patch       : "@@ -0,0 +1 @@\n+new\n",
+  };
+  const session = {
+    checkout: main.path,
+    tab,
+    commit  : tab === "commit" ? older.id : "",
+    range   : {
+      base  : "refs/heads/main",
+      target: "HEAD",
+      mode  : "between",
+    },
+    layout   : "split",
+    file     : null,
+    offset   : 0,
+    collapsed: null,
+  };
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") {
+      return {
+        ...revisions,
+        headCommit,
+      };
+    }
+    if (command === "open_commit_history") {
+      const latest = {
+        ...older,
+        id: headCommit,
+      };
+      return {
+        tip          : headCommit,
+        total        : 2,
+        offset       : 0,
+        pageSize     : 100,
+        selectedIndex: parameters?.selected === older.id ? 1 : null,
+        commits      : [latest, older],
+      };
+    }
+    if (command === "open_commit" || command === "compare_revisions") {
+      if (gitError !== null) throw new Error(gitError);
+
+      return {
+        files : [file],
+        update: "current",
+      };
+    }
+    return null;
+  });
+  await invoke("remember_review_project", { projectId: project.id });
+  await invoke("save_review_session", {
+    projectId: project.id,
+    session,
+  });
+  reviewSessionWrites.mockClear();
+  const target = render();
+  const alert = "[role=alert]";
+  await vi.waitFor(() => expect(element(target, alert).textContent).toContain("Git is temporarily unavailable"));
+  headCommit = "new-tip";
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(target, "#worktree-review:not(:disabled)"));
+  gitError = "Git is still unavailable";
+  refresh.click();
+  await vi.waitFor(() => expect(element(target, alert).textContent).toContain("Git is still unavailable"));
+  expect(reviewSessionWrites).not.toHaveBeenCalled();
+
+  gitError = null;
+  refresh.click();
+  const unifiedSelector = "[aria-label='Diff layout'] button:first-child:not(:disabled)";
+  const unified = await vi.waitFor(() => element(target, unifiedSelector));
+  unified.click();
+  await vi.waitFor(() => expect(reviewSessionWrites).toHaveBeenLastCalledWith(expect.objectContaining({
+    session: expect.objectContaining({
+      tab,
+      commit: session.commit,
+      range : session.range,
+      layout: "unified",
+    }),
+  })));
+});
+
+const branchDeletionScenarios = ["on disk", "during the startup fetch"];
+it.each(branchDeletionScenarios)("reopens Range when its saved target disappears %s", async (deletion) => {
+  let branchExists = true;
+  const remote = "origin/release";
+  const fetch = Promise.withResolvers<typeof mainRevisions>();
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") {
+      return {
+        ...mainRevisions,
+        remoteBranches: branchExists || deletion === "during the startup fetch" ? [remote] : [],
+      };
+    }
+    if (command === "fetch_revisions") return fetch.promise;
+    if (command === "compare_revisions") {
+      return {
+        baseLabel  : "HEAD",
+        targetLabel: remote,
+        files      : [],
+        update     : "current",
+      };
+    }
+    return null;
+  });
+  const target = render();
+  const row = await vi.waitFor(() => element(target, "#project-open-1"));
+  row.click();
+  await vi.waitFor(() => expect(element(target, "#target").getAttribute("aria-disabled")).toBe("false"));
+  selectPickerOption(target, "#target", `refs/remotes/${ remote }`);
+  await vi.waitFor(() => expect(element(target, "#target").textContent).toContain(remote));
+  projectAction(target, "demo", "close");
+  await vi.waitFor(() => expect(target.querySelector("#target")).toBeNull());
+
+  branchExists = false;
+  if (deletion === "during the startup fetch") {
+    const fetchSeconds = 60;
+    gitFetchSettings.mockResolvedValue({
+      globalSeconds : fetchSeconds,
+      projectSeconds: {},
+    });
+  }
+  const reopened = render();
+  if (deletion === "during the startup fetch") {
+    await vi.waitFor(() => expect(element(reopened, "#target").textContent).toContain(remote));
+    fetch.resolve(mainRevisions);
+  }
+  await vi.waitFor(() => {
+    expect(element(reopened, "#review-tab-range").getAttribute("aria-selected")).toBe("true");
+    expect(element(reopened, "#base").textContent).toContain("HEAD");
+    expect(element(reopened, "#target").textContent).toContain("Choose a branch");
+    expect(element(reopened, "[role=alert]").textContent).toContain("saved comparison branch is unavailable");
+  });
+  const comparisons = revisionCommands.mock.calls.filter(([command]) => command === "compare_revisions");
+  expect(comparisons).toHaveLength(deletion === "on disk" ? 1 : 2);
+});
+
+it("returns to the same commit, diff layout, file, and scroll position after reopening", async () => {
+  const shortViewport = 120;
+  viewportHeight = shortViewport;
+  const latest = {
+    id       : "recent",
+    subject  : "Recent changes",
+    author   : "Alex Rivera",
+    timestamp: null,
+  };
+  const older = {
+    ...latest,
+    id     : "older",
+    subject: "Older changes",
+  };
+  const lineCount = 60;
+  const added = Array.from({ length: lineCount }, (_, index) => `+ line ${ index }`).join("\n");
+  let canReadCommit = true;
+  const changedFiles = ["first.txt", "pnpm-lock.yaml"].map(path => ({
+    status      : "A",
+    path,
+    previousPath: null,
+    patch       : `@@ -0,0 +1,${ lineCount } @@\n${ added }\n`,
+  }));
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") return revisions;
+    if (command === "open_commit_history") {
+      return {
+        tip          : latest.id,
+        total        : 2,
+        offset       : 0,
+        pageSize     : 100,
+        selectedIndex: parameters?.selected === older.id ? 1 : null,
+        commits      : [latest, older],
+      };
+    }
+    if (command === "open_commit") {
+      if (!canReadCommit) throw new Error("Git is temporarily unavailable");
+
+      return {
+        baseLabel  : "Parent",
+        targetLabel: "Commit",
+        mode       : "between",
+        start      : "parent",
+        end        : parameters?.commit,
+        files      : changedFiles,
+        update     : "current",
+      };
+    }
+    return null;
+  });
+  const target = render();
+  const projectButton = await vi.waitFor(() => element(target, "#project-open-1"));
+  projectButton.click();
+  const commitTab = await vi.waitFor(() => element(target, "#review-tab-commit:not([aria-disabled=true])"));
+  commitTab.click();
+  const commit = await vi.waitFor(() => element(target, "#review-panel-commit button[title='Older changes']"));
+  commit.click();
+  await vi.waitFor(() => expect(commit.getAttribute("aria-checked")).toBe("true"));
+  const split = "[aria-label='Diff layout'] button:last-child";
+  const splitButton = await vi.waitFor(() => element(target, `${ split }:not(:disabled)`));
+  splitButton.click();
+  const file = "[title='pnpm-lock.yaml']";
+  const streamSelector = "[aria-label='File diffs']";
+  const stream = element(target, streamSelector);
+  const fileButton = await vi.waitFor(() => {
+    expect(diffPanes(target, "[data-diff-type=split]").length).toBeGreaterThan(0);
+    return sidebarRow(target, `${ file }:not(:disabled)`);
+  });
+  fileButton.click();
+  await vi.waitFor(() => expect(stream.scrollTop).toBeGreaterThan(0));
+  const disclosure = "#file-review-1 [data-review-disclosure]";
+  element(target, disclosure).click();
+  await vi.waitFor(() => expect(element(target, disclosure).getAttribute("aria-expanded")).toBe("true"));
+  const fileOffset = 45;
+  const scrollTop = stream.scrollTop + fileOffset;
+  stream.scrollTop = scrollTop;
+  stream.dispatchEvent(new Event("scroll"));
+  projectAction(target, "demo", "close");
+  await vi.waitFor(() => expect(target.querySelector(streamSelector)).toBeNull());
+
+  canReadCommit = false;
+  const unavailable = render();
+  await vi.waitFor(() => {
+    expect(element(unavailable, "[role=alert]").textContent).toContain("Git is temporarily unavailable");
+  });
+  canReadCommit = true;
+
+  const reopened = render();
+  await vi.waitFor(() => {
+    const reopenedCommit = element(reopened, "#review-panel-commit button[title='Older changes']");
+    expect(reopenedCommit.getAttribute("aria-checked")).toBe("true");
+    expect(element(reopened, split).getAttribute("aria-pressed")).toBe("true");
+    expect(sidebarRow(reopened, file).getAttribute("aria-selected")).toBe("true");
+    expect(element(reopened, streamSelector).scrollTop).toBe(scrollTop);
+    expect(element(reopened, disclosure).getAttribute("aria-expanded")).toBe("true");
+  });
+});
 
 function pinnedNames(target: HTMLElement): string[] {
   return [...target.querySelectorAll('[aria-label="Pinned projects"] .ui-button-row strong')]

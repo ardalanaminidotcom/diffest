@@ -121,6 +121,44 @@ type DiffLayout = "unified" | "split";
 
 type ComparisonMode = "between" | "divergence";
 
+interface RangeBranchGroup {
+  label?: string;
+  choices: Array<{
+    label: string;
+    value: string;
+  }>;
+}
+
+export function rangeBranchChoices(revisions: Revisions): RangeBranchGroup[] {
+  const remotes = [...revisions.remoteBranches, ...revisions.syncedRemoteBranches ?? []];
+  return [
+    {
+      choices: revisions.hasHead
+        ? [
+            {
+              value: "HEAD",
+              label: "HEAD",
+            },
+          ]
+        : [],
+    },
+    {
+      label  : "Local branches",
+      choices: revisions.branches.map(label => ({
+        value: `refs/heads/${ label }`,
+        label,
+      })),
+    },
+    {
+      label  : "Remote branches",
+      choices: remotes.map(label => ({
+        value: `refs/remotes/${ label }`,
+        label,
+      })),
+    },
+  ].filter(group => group.choices.length);
+}
+
 export type {
   ChangedFile,
   CommitHistoryPage,

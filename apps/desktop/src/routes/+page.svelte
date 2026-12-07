@@ -16,7 +16,6 @@ import type {
   StageWorktreePatchResult,
   WorktreePatch,
 } from "../lib/revisions.js";
-import type { Theme } from "../lib/theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import downloadIcon from "@iconify-icons/lucide/download";
 import gitBranch from "@iconify-icons/lucide/git-branch";
@@ -28,6 +27,7 @@ import rotateCw from "@iconify-icons/lucide/rotate-cw";
 import settingsIcon from "@iconify-icons/lucide/settings";
 import x from "@iconify-icons/lucide/x";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type Update, check as checkUpdate } from "@tauri-apps/plugin-updater";
 import { onMount, tick, untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -48,8 +48,10 @@ import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
 import ReviewFileTree from "../lib/review-file-tree.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
+import { type ReviewSession, ReviewSessions, availableReviewRange } from "../lib/review-session.js";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
+import { type Theme, watchTheme } from "../lib/theme.js";
 import Button from "../lib/ui/button.svelte";
 import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
 import Picker from "../lib/ui/picker.svelte";
@@ -91,6 +93,12 @@ interface ParsedFile {
   file: ChangedFile;
   patch: ReturnType<typeof parseReviewPatch>;
 }
+
+interface ReviewPosition {
+  index: number;
+  offset: number;
+  collapsed: boolean | null;
+}
 /* eslint-enable @stylistic/key-spacing */
 
 function samePaths(first: string[], second: string[]): boolean {
@@ -106,7 +114,10 @@ let undoProjectButton = $state<HTMLButtonElement>();
 let checkoutHomePrefix = $state<string | null>(null);
 let activeCheckout = $state("");
 let activeProjectId = $state<number | null>(null);
-const lastCheckouts = new Map<number, string>();
+const reviewSessions = new ReviewSessions();
+let reviewRestoreIncomplete = $state(false);
+let restoredRangeAfterFetch = $state.raw<ReviewSelection | null>(null);
+const unavailableRangeMessage = "A saved comparison branch is unavailable. Choose a branch to continue.";
 let revisions = $state<Revisions | null>(null);
 let worktreeWatch: Promise<void> | undefined;
 let headRefreshRequests = $state(0);
@@ -210,6 +221,7 @@ const selectedIndex = $derived(activeFileIndex ?? orderedIndices[0] ?? 0);
 const selectedWorktreePatch = $derived(worktreeReview?.[selectedIndex]);
 let error = $state("");
 let busy = $state(false);
+
 let updatesEnabled = $state(false);
 let pendingUpdate = $state<Update | null>(null);
 type UpdatePhase = "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "restart" | "retry";
@@ -272,6 +284,56 @@ let pendingSettingsRead = 0;
 let categorizedCheckout: string | null | undefined;
 let categorizedPaths: string[] = [];
 let reviewStream: ReturnType<typeof ReviewStream> | undefined = $state();
+let positionToRestore = $state.raw<ReviewPosition | null>(null);
+let positionSaveTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+const positionSaveInterval = 250;
+
+function reviewFileKey(file: ChangedFile, index: number): string {
+  return JSON.stringify([file.path, file.pathBytes ?? null, worktreeReview?.[index]?.side ?? null]);
+}
+
+function saveActiveReview(): void {
+  if (busy || activeProjectId === null || !activeCheckout || positionToRestore || reviewRestoreIncomplete) return;
+
+  const index = selectedIndex;
+  const file = files[index];
+  const position = reviewStream?.filePosition(index);
+  reviewSessions.save(activeProjectId, {
+    checkout : activeCheckout,
+    tab      : reviewTab,
+    commit   : selectedCommit,
+    range,
+    layout   : layoutOverride,
+    file     : file ? reviewFileKey(file, index) : null,
+    offset   : position?.offset ?? 0,
+    collapsed: position?.collapsed ?? null,
+  });
+}
+
+$effect(saveActiveReview);
+
+function saveReviewPosition(): void {
+  if (positionSaveTimer !== null) return;
+
+  positionSaveTimer = globalThis.setTimeout(() => {
+    positionSaveTimer = null;
+    saveActiveReview();
+  }, positionSaveInterval);
+}
+
+$effect(() => {
+  const stream = reviewStream;
+  const position = positionToRestore;
+  if (!stream || !position || categories === null) return;
+
+  // Wait for CodeView to lay out the categorized files before restoring its scroll position.
+  void tick().then(async () => {
+    if (positionToRestore !== position || reviewStream !== stream) return;
+
+    await stream.restorePosition(position.index, position.offset, position.collapsed);
+    if (positionToRestore === position) positionToRestore = null;
+  });
+});
 const activeProject = $derived(projects.find(project => project.id === activeProjectId));
 let patchCache: ParsedFile[] = [];
 const patchSummaries = $derived.by(() => {
@@ -420,27 +482,17 @@ async function closeSettings(): Promise<void> {
   settingsButton?.focus({ preventScroll: true });
 }
 
-$effect(() => {
-  const preference = theme;
-  const root = globalThis.document.documentElement;
-  const system = globalThis.matchMedia("(prefers-color-scheme: dark)");
-  function applyTheme(): void {
-    const systemTheme = system.matches ? "dark" : "light";
-    root.dataset.theme = preference === "system" ? systemTheme : preference;
-  }
-
-  applyTheme();
-  if (preference === "system") system.addEventListener("change", applyTheme);
-  return () => system.removeEventListener("change", applyTheme);
-});
+$effect(() => watchTheme(theme));
 
 function startFileStream(): void {
+  positionToRestore = null;
   activeFileIndex = null;
   sizeChanges = new SvelteMap();
   reviewSession++;
 }
 
 function jumpToFile(index: number): void {
+  positionToRestore = null;
   activeFileIndex = index;
   reviewStream?.jumpTo(index);
 }
@@ -448,6 +500,7 @@ function jumpToFile(index: number): void {
 async function run(action: () => Promise<void>): Promise<void> {
   if (busy) return;
 
+  saveActiveReview();
   busy = true;
   error = "";
   try {
@@ -657,41 +710,6 @@ $effect(() => {
   return () => globalThis.clearTimeout(timer);
 });
 
-onMount(() => {
-  void invoke<boolean>("desktop_updates_enabled").then((enabled) => {
-    updatesEnabled = enabled;
-    void checkForAppUpdate(false);
-  })
-    .catch(() => false);
-  void run(async () => {
-    [projects, checkoutHomePrefix] = await Promise.all([
-      invoke<Project[]>("list_projects"),
-      invoke<string | null>("checkout_home_prefix").catch(() => null),
-      loadGitFetchSettings(),
-    ]);
-    pinnedProjectIds = projects.flatMap(({ id, pinPosition }) => {
-      if (typeof pinPosition !== "number") return [];
-      return [
-        {
-          id,
-          pinPosition,
-        },
-      ];
-    })
-      .toSorted((first, second) => first.pinPosition - second.pinPosition)
-      .map(({ id }) => id);
-  });
-  const timer = globalThis.setInterval(() => void checkComparisonUpdate(), comparisonUpdateInterval);
-  const localTimer = globalThis.setInterval(() => {
-    // Worktree probes can regenerate patches, so only poll the foreground window.
-    if (globalThis.document.hasFocus()) void checkLocalReviewUpdate();
-  }, localReviewUpdateInterval);
-  return () => {
-    globalThis.clearInterval(timer);
-    globalThis.clearInterval(localTimer);
-  };
-});
-
 async function leaveReview(): Promise<void> {
   if (openReviewState?.kind === "comparison") await invoke("leave_comparison_review");
   comparisonUpdate = "current";
@@ -737,6 +755,27 @@ function showComparison(session: ComparisonSession, preserveLayout = false): voi
   startFileStream();
 }
 
+function savedReviewToRestore(): ReviewSession | null {
+  if (!reviewRestoreIncomplete || activeProjectId === null) return null;
+
+  const saved = reviewSessions.get(activeProjectId);
+  return saved?.checkout === activeCheckout && saved.tab === reviewTab ? saved : null;
+}
+
+function restoreReviewView(saved: ReviewSession): void {
+  layoutOverride = saved.layout ?? layoutOverride;
+  const index = files.findIndex((file, fileIndex) => reviewFileKey(file, fileIndex) === saved.file);
+  if (index !== -1) {
+    activeFileIndex = index;
+    positionToRestore = {
+      index,
+      offset   : saved.offset,
+      collapsed: saved.collapsed,
+    };
+  }
+  reviewRestoreIncomplete = false;
+}
+
 async function displayRange(next: ReviewSelection, refresh = false): Promise<void> {
   if (next.base && next.target) {
     const selection = refresh && openReviewState?.kind === "comparison" ? openReviewState.selection : null;
@@ -750,6 +789,11 @@ async function displayRange(next: ReviewSelection, refresh = false): Promise<voi
     showComparison(session, refresh);
   }
   range = next;
+  const saved = savedReviewToRestore();
+  if (!saved) return;
+
+  const { base, target, mode } = saved.range;
+  if (base === next.base && target === next.target && mode === next.mode) restoreReviewView(saved);
 }
 
 async function displayCommit(commit: string): Promise<void> {
@@ -761,12 +805,17 @@ async function displayCommit(commit: string): Promise<void> {
     showComparison(session, commit === selectedCommit);
   }
   selectedCommit = commit;
+  const saved = savedReviewToRestore();
+  if (saved && (!saved.commit || saved.commit === commit)) restoreReviewView(saved);
 }
 
 async function displayWorktree(): Promise<void> {
   const patches = await invoke<WorktreePatch[]>("open_worktree_review", { checkout: activeCheckout });
   layoutOverride = patches.length > 0 ? await readReviewLayout(activeCheckout, null) : null;
   showWorktreeReview(patches);
+  const saved = savedReviewToRestore();
+  if (saved) restoreReviewView(saved);
+  else reviewRestoreIncomplete = false;
 }
 
 async function updateRevisions(): Promise<void> {
@@ -776,9 +825,10 @@ async function updateRevisions(): Promise<void> {
 
 async function loadCommitReview(refreshRevisions = true): Promise<void> {
   if (refreshRevisions) await updateRevisions();
+  const commitToRestore = savedReviewToRestore()?.commit;
   const history = await invoke<CommitHistoryPage>("open_commit_history", {
     checkout: activeCheckout,
-    selected: selectedCommit || null,
+    selected: commitToRestore || selectedCommit || null,
   });
   commitHistory = {
     tip          : history.tip,
@@ -788,6 +838,15 @@ async function loadCommitReview(refreshRevisions = true): Promise<void> {
     pages        : [history],
   };
   historyVersion++;
+  if (commitToRestore && history.selectedIndex === null) {
+    try {
+      await displayCommit(commitToRestore);
+      localReviewUpdate = false;
+      return;
+    } catch {
+      error = "The saved commit is unavailable. Choose a commit to continue.";
+    }
+  }
   const index = (history.selectedIndex ?? 0) - history.offset;
   const selected = history.commits[index];
   if (!selected) await leaveReview();
@@ -806,18 +865,27 @@ function selectReviewTab(tab: ReviewTab): void {
     if (tab === "range") {
       if (!revisions?.hasHead) await updateRevisions();
       await displayRange(range);
-      return;
+    } else {
+      await (tab === "worktree" ? displayWorktree() : loadCommitReview());
     }
-    await (tab === "worktree" ? displayWorktree() : loadCommitReview());
+    reviewRestoreIncomplete = false;
   });
 }
 
 function compare(next: ReviewSelection): void {
-  void run(() => displayRange(next));
+  void run(async () => {
+    await displayRange(next);
+    if (next.base && next.target) reviewRestoreIncomplete = false;
+  });
 }
 
 function chooseCommit(commit: string): void {
-  if (commit !== selectedCommit || !comparison) void run(() => displayCommit(commit));
+  if (commit === selectedCommit && comparison && !reviewRestoreIncomplete) return;
+
+  void run(async () => {
+    await displayCommit(commit);
+    reviewRestoreIncomplete = false;
+  });
 }
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
@@ -895,6 +963,25 @@ async function readOpeningCheckout(checkout: string, projectId: number, fallback
   };
 }
 
+$effect(() => {
+  const restored = restoredRangeAfterFetch;
+  if (!restored || busy) return;
+
+  restoredRangeAfterFetch = null;
+  if (range !== restored || reviewTab !== "range" || !revisions) return;
+
+  const available = availableReviewRange(restored, revisions);
+  if (available === restored) return;
+
+  // Preserve the saved review until the user chooses another comparison.
+  reviewRestoreIncomplete = true;
+  void untrack(() => run(async () => {
+    await leaveReview();
+    range = available;
+    error = unavailableRangeMessage;
+  }));
+});
+
 async function retryOpenFetch(
   checkout: string,
   projectId: number,
@@ -928,6 +1015,7 @@ $effect(() => {
 
 async function showCheckout(checkout: string, projectId: number, opening: OpeningCheckout): Promise<void> {
   const { next: nextRevisions, fetching } = opening;
+  const saved = activeProjectId === projectId ? null : reviewSessions.get(projectId);
   await leaveReview();
   filesCollapsed = false;
   activeCheckout = checkout;
@@ -938,11 +1026,34 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
   }
   activeProjectId = projectId;
   applyCheckoutRevisions(checkout, nextRevisions);
-  if (fetching) {
-    const result = opening.retryFetch ? retryOpenFetch(checkout, projectId, fetching) : fetching;
-    void updateFetchedBranches(projectId, checkout, result);
+  const result = fetching && (opening.retryFetch ? retryOpenFetch(checkout, projectId, fetching) : fetching);
+  reviewSessions.opened(projectId);
+  reviewRestoreIncomplete = false;
+  if (saved?.checkout === checkout) {
+    reviewRestoreIncomplete = true;
+    reviewTab = saved.tab;
+    const available = availableReviewRange(saved.range, nextRevisions);
+    range = available;
+    selectedCommit = saved.commit;
+    commitHistory = null;
+    if (result) {
+      const restored = range;
+      void updateFetchedBranches(projectId, checkout, result).then(() => {
+        if (saved.tab === "range" && range === restored) restoredRangeAfterFetch = restored;
+      });
+    }
+    if (saved.tab === "worktree") return displayWorktree();
+
+    if (saved.tab === "range") {
+      if (available !== saved.range) {
+        error = unavailableRangeMessage;
+        return;
+      }
+      return displayRange(range);
+    }
+    return loadCommitReview(false);
   }
-  lastCheckouts.set(projectId, checkout);
+  if (result) void updateFetchedBranches(projectId, checkout, result);
   const { defaultBranch, currentBranch } = nextRevisions;
   const base = defaultBranch === currentBranch ? "" : defaultBranch ?? "";
   range = {
@@ -974,7 +1085,8 @@ async function openWorktree(checkout: string, projectId: number): Promise<void> 
 
 async function selectProject(...choices: Project[]): Promise<void> {
   const candidates = choices.flatMap((project) => {
-    const remembered = project.worktrees.find(item => item.path === lastCheckouts.get(project.id));
+    const saved = reviewSessions.get(project.id);
+    const remembered = project.worktrees.find(item => item.path === saved?.checkout);
     const checkouts = new Set([remembered?.path, project.mainCheckout, ...project.worktrees.map(item => item.path)]);
     return [...checkouts].map(checkout => ({
       checkout,
@@ -999,6 +1111,56 @@ async function selectProject(...choices: Project[]): Promise<void> {
   }
   throw openError;
 }
+
+onMount(() => {
+  void invoke<boolean>("desktop_updates_enabled").then((enabled) => {
+    updatesEnabled = enabled;
+    void checkForAppUpdate(false);
+  })
+    .catch(() => false);
+  void run(async () => {
+    const [loadedProjects, homePrefix, lastProjectId] = await Promise.all([
+      invoke<Project[]>("list_projects"),
+      invoke<string | null>("checkout_home_prefix").catch(() => null),
+      reviewSessions.load().catch(() => null),
+      loadGitFetchSettings(),
+    ]);
+    projects = loadedProjects;
+    checkoutHomePrefix = homePrefix;
+    pinnedProjectIds = projects.flatMap(({ id, pinPosition }) => {
+      if (typeof pinPosition !== "number") return [];
+      return [
+        {
+          id,
+          pinPosition,
+        },
+      ];
+    })
+      .toSorted((first, second) => first.pinPosition - second.pinPosition)
+      .map(({ id }) => id);
+    const lastProject = projects.find(project => project.id === lastProjectId);
+    if (lastProject?.worktrees.length) await selectProject(lastProject);
+    else if (lastProject) error = lastProject.worktreeError ?? `Cannot reopen ${ lastProject.name }. Its worktree is unavailable.`;
+  });
+  const timer = globalThis.setInterval(() => void checkComparisonUpdate(), comparisonUpdateInterval);
+  const localTimer = globalThis.setInterval(() => {
+    // Worktree probes can regenerate patches, so only poll the foreground window.
+    if (globalThis.document.hasFocus()) void checkLocalReviewUpdate();
+  }, localReviewUpdateInterval);
+  globalThis.addEventListener("pagehide", saveActiveReview);
+  const closeListener = getCurrentWindow().onCloseRequested(async () => {
+    saveActiveReview();
+    await reviewSessions.flush();
+  })
+    .catch(() => null);
+  return () => {
+    globalThis.clearInterval(timer);
+    globalThis.clearInterval(localTimer);
+    if (positionSaveTimer !== null) globalThis.clearTimeout(positionSaveTimer);
+    globalThis.removeEventListener("pagehide", saveActiveReview);
+    void closeListener.then(unlisten => unlisten?.());
+  };
+});
 
 async function openProject(project: Project): Promise<void> {
   if (project.id !== activeProjectId && project.worktrees.length > 0) await run(() => selectProject(project));
@@ -1040,6 +1202,27 @@ async function saveProjectPins(ids: number[], announcement: string): Promise<voi
   });
 }
 
+async function clearActiveProject(): Promise<void> {
+  try {
+    await leaveReview();
+  } finally {
+    activeProjectId = null;
+    activeCheckout = "";
+    revisions = null;
+    openReviewState = null;
+    commitHistory = null;
+    gitActionStatus = "";
+  }
+}
+
+async function closeProject(project: Project): Promise<void> {
+  if (project.id !== activeProjectId) return;
+
+  await run(clearActiveProject);
+  await tick();
+  projectList?.focusProject(project.id);
+}
+
 async function removeProject(project: Project): Promise<void> {
   await run(async () => {
     const pinnedIndex = pinnedProjectIds.indexOf(project.id);
@@ -1057,15 +1240,7 @@ async function removeProject(project: Project): Promise<void> {
     projectAnnouncement = `${ project.name } removed from Diffest.`;
     if (!wasActive) return;
 
-    try {
-      await leaveReview();
-    } finally {
-      activeProjectId = null;
-      activeCheckout = "";
-      revisions = null;
-      openReviewState = null;
-      gitActionStatus = "";
-    }
+    await clearActiveProject();
     const ordered = new Set([...pinnedProjectIds, ...projects.map(item => item.id)]);
     const remaining = [...ordered].flatMap((id) => {
       const item = projects.find(candidate => candidate.id === id);
@@ -1412,7 +1587,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         </Button>
       </header>
       <ProjectList bind:this={projectList} {projects} {pinnedProjectIds} {activeProjectId} {busy} {checkoutLabel}
-        onopen={project => void openProject(project)} onpins={saveProjectPins} onrename={renameProject}
+        onopen={project => void openProject(project)} onclose={project => void closeProject(project)} onpins={saveProjectPins} onrename={renameProject}
         onremove={project => void removeProject(project)} />
       <div>
         <span class="sr-only" role="status">{projectAnnouncement}</span>
@@ -1480,8 +1655,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         {#if files.length}
           {#key reviewSession}
             <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout} {theme}
-              {layout} patches={patchSummaries} {sizeChange} busy={busy || comparisonUpdate === "branch_deleted"}
-              onactivefile={index => { activeFileIndex = index; }}
+              {layout} defaultDiffLayout={defaultLayout} patches={patchSummaries} {sizeChange} busy={busy || comparisonUpdate === "branch_deleted"}
+              onactivefile={index => { activeFileIndex = index; }} onscroll={saveReviewPosition}
               onreview={toggleFileReviewed} onstage={stageWorktreePatch} bind:this={reviewStream} />
           {/key}
         {:else}
