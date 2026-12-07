@@ -39,8 +39,8 @@ function lineCounts(indices: number[]): Pick<PatchSummary, "added" | "removed"> 
 {#snippet totals(added: number, removed: number)}
   {#if added || removed}
     <span class="ms-auto flex flex-none gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums">
-      {#if removed}<span class="text-removed-ink">-{removed.toLocaleString("en")}</span>{/if}
       {#if added}<span class="text-added-ink">+{added.toLocaleString("en")}</span>{/if}
+      {#if removed}<span class="text-removed-ink">-{removed.toLocaleString("en")}</span>{/if}
     </span>
   {/if}
 {/snippet}
@@ -99,7 +99,7 @@ function lineCounts(indices: number[]): Pick<PatchSummary, "added" | "removed"> 
       <details class="group col-start-1 row-span-2 row-start-1 grid min-w-0 grid-rows-subgrid" open>
         <summary class="flex min-h-(--ui-control-height) cursor-pointer items-center gap-1.5 rounded-(--ui-control-radius)
           bg-group py-1 ps-1.5 pe-7 text-[0.92rem] font-[700] wrap-anywhere text-foreground hover:bg-hover [&::-webkit-details-marker]:hidden"
-          aria-label={`${ category }, lines removed ${ removed }, lines added ${ added }`}>
+          aria-label={`${ category }, lines added ${ added }, lines removed ${ removed }`}>
           <Icon icon={chevronRight} class="ui-icon size-[14px] group-open:rotate-90" aria-hidden="true" />
           <span class="min-w-0">{category}</span>
           {@render totals(added, removed)}
