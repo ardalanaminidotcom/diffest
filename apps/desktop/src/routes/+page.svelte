@@ -48,6 +48,7 @@ import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { parseReviewPatch } from "../lib/patch.js";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
 import ProjectList from "../lib/project-list.svelte";
+import ProjectSearch from "../lib/project-search.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
@@ -919,8 +920,28 @@ async function selectProject(...choices: Project[]): Promise<void> {
   throw openError;
 }
 
-function openProject(project: Project): void {
-  if (project.id !== activeProjectId && project.worktrees.length > 0) void run(() => selectProject(project));
+async function openProject(project: Project): Promise<void> {
+  if (project.id !== activeProjectId && project.worktrees.length > 0) await run(() => selectProject(project));
+}
+
+async function openSearchResult(project: Project): Promise<boolean> {
+  await openProject(project);
+  await tick();
+  return activeProjectId === project.id && (projectList?.focusProject(project.id) ?? false);
+}
+
+async function renameProject(project: Project, name: string): Promise<void> {
+  busy = true;
+  try {
+    const savedName = await invoke<string>("rename_project", {
+      projectId: project.id,
+      name,
+    });
+    project.name = savedName;
+    projectAnnouncement = `Project renamed to ${ savedName }.`;
+  } finally {
+    busy = false;
+  }
 }
 
 async function saveProjectSidebar(ids: number[], visibility: ProjectVisibility | null): Promise<void> {
@@ -1301,14 +1322,15 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] bg-surface"
       aria-label="Projects" inert={projectsCollapsed}>
       <header class="workspace-sidebar-header font-bold">
-        <span>Projects</span>
+        <ProjectSearch {projects} {activeProjectId} {checkoutLabel} disabled={busy || projectsCollapsed || settingsOpen}
+          onopen={openSearchResult} />
         <Button variant="quiet" aria-label="Add Project" title="Add Project"
           onclick={addProject} disabled={busy}>
           <Icon icon={plus} class="ui-icon" aria-hidden="true" />
         </Button>
       </header>
       <ProjectList bind:this={projectList} {projects} {pinnedProjectIds} {activeProjectId} {busy} {checkoutLabel}
-        onopen={openProject} onpins={saveProjectPins}
+        onopen={project => void openProject(project)} onpins={saveProjectPins} onrename={renameProject}
         onremove={project => void removeProject(project)} />
       <div>
         <span class="sr-only" role="status">{projectAnnouncement}</span>

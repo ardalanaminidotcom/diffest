@@ -5,6 +5,7 @@ import arrowDown from "@iconify-icons/lucide/arrow-down";
 import arrowUp from "@iconify-icons/lucide/arrow-up";
 import ellipsis from "@iconify-icons/lucide/ellipsis";
 import gripVertical from "@iconify-icons/lucide/grip-vertical";
+import pencil from "@iconify-icons/lucide/pencil";
 import pin from "@iconify-icons/lucide/pin";
 import pinOff from "@iconify-icons/lucide/pin-off";
 import trash from "@iconify-icons/lucide/trash-2";
@@ -22,6 +23,7 @@ interface Properties {
   onopen(project: Project): void;
   onremove(project: Project): void;
   onpins(ids: number[], announcement: string): Promise<void>;
+  onrename(project: Project, name: string): Promise<void>;
 }
 
 interface DropTarget {
@@ -31,7 +33,7 @@ interface DropTarget {
 /* eslint-enable @stylistic/key-spacing */
 
 const {
-  projects, pinnedProjectIds, activeProjectId, busy, checkoutLabel, onopen, onpins, onremove,
+  projects, pinnedProjectIds, activeProjectId, busy, checkoutLabel, onopen, onpins, onremove, onrename,
 }: Properties = $props();
 const pinned = $derived(pinnedProjectIds.flatMap((id) => {
   const project = projects.find(item => item.id === id);
@@ -41,12 +43,17 @@ const other = $derived(projects.filter(project => !pinnedProjectIds.includes(pro
 let listElement = $state<HTMLDivElement>();
 let dragged = $state<Project | null>(null);
 let dropTarget = $state<DropTarget | null>(null);
+let renamedId = $state<number | null>(null);
+let displayName = $state("");
+let renameError = $state("");
+let nameField: HTMLInputElement | undefined = $state();
 
 const actionIcons = {
   pin,
   unpin : pinOff,
   up    : arrowUp,
   down  : arrowDown,
+  rename: pencil,
   remove: trash,
 };
 
@@ -73,6 +80,10 @@ function actions(index: number): ChoiceGroup[] {
   return [
     {
       choices: [
+        {
+          value: "rename",
+          label: "Rename project",
+        },
         pinChoice,
         ...moveChoices,
         {
@@ -94,6 +105,12 @@ function gripId(id: number): string {
 
 function focusActions(id: number): void {
   listElement?.querySelector<HTMLButtonElement>(`#${ actionId(id) }`)?.focus();
+}
+
+function focusProject(id: number): boolean {
+  const row = listElement?.querySelector<HTMLButtonElement>(`#project-open-${ id }`);
+  row?.focus();
+  return Boolean(row);
 }
 
 async function savePins(ids: number[], id: number, announcement: string): Promise<void> {
@@ -120,7 +137,39 @@ function moveByOne(project: Project, index: number, after: boolean): void {
   if (neighbor) move(project, neighbor.id, after);
 }
 
+async function startRename(project: Project): Promise<void> {
+  renamedId = project.id;
+  displayName = project.name;
+  renameError = "";
+  await tick();
+  nameField?.focus();
+  nameField?.select();
+}
+
+async function finishRename(project: Project): Promise<void> {
+  renamedId = null;
+  await tick();
+  focusActions(project.id);
+}
+
+async function saveName(project: Project): Promise<void> {
+  const name = displayName.trim();
+  if (busy || !name || name === project.name) return;
+
+  renameError = "";
+  try {
+    await onrename(project, name);
+  } catch (error) {
+    renameError = String(error);
+    await tick();
+    nameField?.focus();
+    return;
+  }
+  await finishRename(project);
+}
+
 function select(project: Project, index: number, value: string): void {
+  if (value === "rename") void startRename(project);
   if (value === "remove") onremove(project);
   if (value === "pin") void savePins([...pinnedProjectIds, project.id], project.id, `${ project.name } pinned.`);
   if (value === "unpin") {
@@ -164,12 +213,13 @@ function drop(event: DragEvent, id: number): void {
   endDrag();
 }
 
-export { focusActions };
+export { focusActions, focusProject };
 </script>
 
 {#snippet rows(items: Project[], isPinned: boolean)}
   {#each items as project, index (project.id)}
     {@const selected = activeProjectId === project.id}
+    {@const checkout = project.mainCheckout ?? project.lastKnownCheckout}
     <li class="not-first:mt-0.5"
       ondragover={event => dragOver(event, project.id, isPinned)}
       ondragleave={event => {
@@ -185,37 +235,64 @@ export { focusActions };
         dropTarget?.id === project.id && "before:pointer-events-none before:absolute before:inset-x-0 before:z-1 before:h-0.5 before:rounded before:bg-accent",
         dropTarget?.id === project.id && (dropTarget.after ? "before:-bottom-0.5" : "before:-top-0.5"),
       ]}>
-        {#if isPinned}
-          <Button id={gripId(project.id)} variant="quiet" class="w-5 shrink-0 px-0 enabled:cursor-grab active:cursor-grabbing"
-            aria-label={`Reorder ${ project.name }`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-            title="Drag to reorder. Press Alt + Up or Down to move using the keyboard."
-            disabled={busy} draggable={!busy} ondragstart={event => dragStart(event, project)} ondragend={endDrag}
-            onkeydown={event => {
-              if (!event.altKey || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
-              event.preventDefault();
-              moveByOne(project, index, event.key === "ArrowDown");
-            }}>
-            <Icon icon={gripVertical} class="ui-icon" aria-hidden="true" />
-          </Button>
-        {/if}
-        <Button variant="row" class="block min-w-0 flex-1 border-transparent py-1.5 [&[aria-current]]:bg-transparent"
-          title={project.mainCheckout ?? project.name} aria-current={selected ? "true" : undefined}
-          onclick={() => onopen(project)} disabled={busy || !project.worktrees.length}>
-          <strong class="block truncate">{project.name}</strong>
-          {#if project.mainCheckout}
-            <small class="block truncate text-[0.85rem] text-muted">{checkoutLabel(project.mainCheckout)}</small>
+        {#if renamedId === project.id}
+          <form class="grid w-full min-w-0 gap-1 px-1.5 py-1.5"
+            onsubmit={event => { event.preventDefault(); void saveName(project); }}>
+            <label class="font-semibold" for="project-display-name">Display name</label>
+            <input id="project-display-name" class="ui-input w-full" bind:this={nameField} bind:value={displayName}
+              required readonly={busy} aria-describedby="project-rename-description"
+              onkeydown={event => {
+                if (event.key !== "Escape" || busy || event.isComposing) return;
+                event.preventDefault();
+                void finishRename(project);
+              }} />
+            <p id="project-rename-description" class="m-0 text-[0.85rem] text-muted">Shown only in Diffest.</p>
+            {#if checkout}
+              <p class="m-0 text-[0.85rem] text-muted">Folder path
+                <code class="block wrap-anywhere">{checkout}</code>
+              </p>
+            {/if}
+            {#if renameError}<p class="m-0 wrap-anywhere text-removed-ink" role="alert">{renameError}</p>{/if}
+            <div class="flex flex-wrap justify-end gap-1">
+              <Button type="button" variant="text" disabled={busy} onclick={() => void finishRename(project)}>Cancel</Button>
+              <Button type="submit" variant="primary" disabled={busy || !displayName.trim() || displayName.trim() === project.name}>
+                Save name
+              </Button>
+            </div>
+          </form>
+        {:else}
+          {#if isPinned}
+            <Button id={gripId(project.id)} variant="quiet" class="w-5 shrink-0 px-0 enabled:cursor-grab active:cursor-grabbing"
+              aria-label={`Reorder ${ project.name }`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+              title="Drag to reorder. Press Alt + Up or Down to move using the keyboard."
+              disabled={busy} draggable={!busy} ondragstart={event => dragStart(event, project)} ondragend={endDrag}
+              onkeydown={event => {
+                if (!event.altKey || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+                event.preventDefault();
+                moveByOne(project, index, event.key === "ArrowDown");
+              }}>
+              <Icon icon={gripVertical} class="ui-icon" aria-hidden="true" />
+            </Button>
           {/if}
-        </Button>
-        <Picker id={actionId(project.id)} label={`Actions for ${ project.name }`} value="" groups={actions(isPinned ? index : -1)}
-          iconOnly="quiet" actionMenu minMenuWidth={168} disabled={busy} class="shrink-0 [&_button[value=remove]]:text-removed-ink"
-          onselect={value => select(project, isPinned ? index : -1, value)}>
-          {#snippet icon()}
-            <Icon icon={ellipsis} class="ui-icon" aria-hidden="true" />
-          {/snippet}
-          {#snippet optionIcon(choice)}
-            <Icon icon={actionIcons[choice.value as keyof typeof actionIcons]} class="ui-icon" aria-hidden="true" />
-          {/snippet}
-        </Picker>
+          <Button id={`project-open-${ project.id }`} variant="row" class="block min-w-0 flex-1 border-transparent py-1.5 [&[aria-current]]:bg-transparent"
+            title={checkout ?? project.name} aria-current={selected ? "true" : undefined}
+            onclick={() => onopen(project)} disabled={busy || !project.worktrees.length}>
+            <strong class="block truncate">{project.name}</strong>
+            {#if checkout}
+              <small class="block truncate text-[0.85rem] text-muted">{checkoutLabel(checkout)}</small>
+            {/if}
+          </Button>
+          <Picker id={actionId(project.id)} label={`Actions for ${ project.name }`} value="" groups={actions(isPinned ? index : -1)}
+            iconOnly="quiet" actionMenu minMenuWidth={168} disabled={busy} class="shrink-0 [&_button[value=remove]]:text-removed-ink"
+            onselect={value => select(project, isPinned ? index : -1, value)}>
+            {#snippet icon()}
+              <Icon icon={ellipsis} class="ui-icon" aria-hidden="true" />
+            {/snippet}
+            {#snippet optionIcon(choice)}
+              <Icon icon={actionIcons[choice.value as keyof typeof actionIcons]} class="ui-icon" aria-hidden="true" />
+            {/snippet}
+          </Picker>
+        {/if}
       </div>
       {#if project.worktreeError}
         <p class="m-0 px-[0.52rem] text-[0.85rem] wrap-anywhere text-muted">{project.worktreeError}</p>
