@@ -34,31 +34,55 @@
 
 @layer base {
   :root {
-    --ui-canvas: light-dark(#ffffff, #171b21);
-    --ui-surface: light-dark(#f8fafc, #191e25);
-    --ui-toolbar: light-dark(#eef2f6, #212832);
-    --ui-field: light-dark(#ffffff, #212832);
-    --ui-group: light-dark(#e7edf4, #282f39);
-    --ui-divider: light-dark(#c3cfdd, #394351);
-    --ui-foreground: light-dark(#172637, #ecf1f7);
-    --ui-muted: light-dark(#4b5c71, #a6b2c2);
-    --ui-accent: light-dark(#194e9b, #98bfff);
-    --ui-selection: light-dark(#deebff, #263a54);
-    --ui-selection-border: light-dark(#789bd0, #6487b4);
-    --ui-hover: light-dark(#edf2f8, #26303c);
-    --ui-added: light-dark(#e2f3e9, #21392f);
-    --ui-removed: light-dark(#f9e7ea, #402b32);
-    --ui-added-ink: light-dark(#186443, #8fdbad);
-    --ui-removed-ink: light-dark(#a1334c, #f4a6b3);
-    --ui-modified-ink: light-dark(#914600, #ffba79);
-    --ui-refresh: light-dark(#a4470b, #f2a25f);
-    --ui-refresh-hover: light-dark(#853708, #ffba80);
-    --ui-refresh-ink: light-dark(#ffffff, #27180e);
+    --ui-canvas: #ffffff;
+    --ui-surface: #f8fafc;
+    --ui-toolbar: #eef2f6;
+    --ui-field: #ffffff;
+    --ui-group: #e7edf4;
+    --ui-divider: #c3cfdd;
+    --ui-foreground: #172637;
+    --ui-muted: #4b5c71;
+    --ui-accent: #194e9b;
+    --ui-selection: #deebff;
+    --ui-selection-border: #789bd0;
+    --ui-hover: #edf2f8;
+    --ui-added: #e2f3e9;
+    --ui-removed: #f9e7ea;
+    --ui-added-ink: #186443;
+    --ui-removed-ink: #a1334c;
+    --ui-modified-ink: #914600;
+    --ui-refresh: #a4470b;
+    --ui-refresh-hover: #853708;
+    --ui-refresh-ink: #ffffff;
     --ui-control-height: 32px;
     --ui-control-radius: 5px;
     --ui-icon-size: 16px;
     --ui-title-bar-height: 30px;
     --ui-toolbar-height: 3.9rem;
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --ui-canvas: #171b21;
+    --ui-surface: #191e25;
+    --ui-toolbar: #212832;
+    --ui-field: #212832;
+    --ui-group: #282f39;
+    --ui-divider: #394351;
+    --ui-foreground: #ecf1f7;
+    --ui-muted: #a6b2c2;
+    --ui-accent: #98bfff;
+    --ui-selection: #263a54;
+    --ui-selection-border: #6487b4;
+    --ui-hover: #26303c;
+    --ui-added: #21392f;
+    --ui-removed: #402b32;
+    --ui-added-ink: #8fdbad;
+    --ui-removed-ink: #f4a6b3;
+    --ui-modified-ink: #ffba79;
+    --ui-refresh: #f2a25f;
+    --ui-refresh-hover: #ffba80;
+    --ui-refresh-ink: #27180e;
   }
 
   :root:has([data-window-chrome="macos"]) {
@@ -74,7 +98,8 @@
   }
 
   html {
-    @apply overscroll-none scheme-light-dark bg-canvas font-sans text-[13px]/[1.45] text-foreground accent-accent;
+    color-scheme: light;
+    @apply overscroll-none bg-canvas font-sans text-[13px]/[1.45] text-foreground accent-accent;
   }
 
   body {

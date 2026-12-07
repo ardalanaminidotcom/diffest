@@ -44,17 +44,11 @@ function render(onback = vi.fn()): HTMLDivElement {
           pinPosition  : null,
         },
       ],
-      drafts          : {},
-      sidebarWidth    : 256,
+      drafts             : {},
+      sidebarWidth       : 256,
       onback,
-      onsaved         : vi.fn().mockResolvedValue(null),
-      gitFetchSettings: {
-        globalSeconds : 60,
-        projectSeconds: {},
-      },
-      gitFetchSettingsError : "",
-      savingGitFetchInterval: false,
-      onsavefetchinterval   : vi.fn().mockResolvedValue(null),
+      onsaved            : vi.fn().mockResolvedValue(null),
+      onsavefetchinterval: vi.fn().mockResolvedValue(null),
     },
   });
   onTestFinished(async () => {
@@ -87,10 +81,6 @@ function fill(target: HTMLElement, label: string, value: string): void {
 }
 
 it("keeps Global available while searching project names and checkout paths", async () => {
-  const retention = {
-    days        : 7,
-    overrideDays: null,
-  };
   const categorization = {
     global: {
       path   : globalPath,
@@ -102,11 +92,7 @@ it("keeps Global available while searching project names and checkout paths", as
     project   : null,
     categories: [],
   };
-  vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === "read_review_retention") return retention;
-
-    return categorization;
-  });
+  vi.mocked(invoke).mockResolvedValue(categorization);
   const target = render();
   const trigger = button(target, "Settings scope");
   trigger.click();
@@ -178,14 +164,8 @@ it.each(["General", "File categories"])("keeps %s selected when changing scope",
     error  : null,
     rules,
   };
-  vi.mocked(invoke).mockImplementation(async (command, parameters) => {
-    if (command === "read_review_retention") {
-      return {
-        days        : 7,
-        overrideDays: null,
-      };
-    }
-    return {
+  vi.mocked(invoke).mockImplementation(async (command, parameters) => (
+    {
       global,
       project: parameters && "mainCheckout" in parameters && parameters.mainCheckout
         ? {
@@ -194,8 +174,8 @@ it.each(["General", "File categories"])("keeps %s selected when changing scope",
           }
         : null,
       categories: [],
-    };
-  });
+    }
+  ));
   const target = render();
   button(target, section).click();
   flushSync();
@@ -226,21 +206,21 @@ it("keeps Settings open when an inactivity limit fails to save and allows retryi
       days        : 14,
       overrideDays: 14,
     });
+  let days = 7;
   vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === "save_review_retention") return save();
-    if (command === "read_review_retention") {
-      return {
-        days        : 7,
-        overrideDays: null,
-      };
+    if (command === "save_review_retention") {
+      const saved = await save();
+      days = saved.days;
+      return saved;
     }
     return {
       global: {
-        path   : globalPath,
-        version: "global",
-        error  : null,
-        custom : false,
+        path                : globalPath,
+        version             : "global",
+        error               : null,
+        custom              : false,
         rules,
+        reviewInactivityDays: days,
       },
       project   : null,
       categories: [],
@@ -308,14 +288,7 @@ it("copies inherited rules, reorders them, and keeps the draft when a save confl
         custom : true,
       },
     });
-  vi.mocked(invoke).mockImplementation((command, parameters) => {
-    if (command !== "read_review_retention") return commands(command, parameters);
-
-    return Promise.resolve({
-      days        : 7,
-      overrideDays: null,
-    });
-  });
+  vi.mocked(invoke).mockImplementation(commands);
 
   const target = render();
   button(target, "Settings scope").click();
@@ -404,14 +377,7 @@ it("saves new global category and subcategory labels and resets to the built-in 
       },
     })
     .mockResolvedValue(inherited);
-  vi.mocked(invoke).mockImplementation((command, parameters) => {
-    if (command !== "read_review_retention") return commands(command, parameters);
-
-    return Promise.resolve({
-      days        : 7,
-      overrideDays: null,
-    });
-  });
+  vi.mocked(invoke).mockImplementation(commands);
 
   const target = render();
   button(target, "File categories").click();
@@ -516,15 +482,7 @@ it("defines a category once and preserves first-match order across groups", asyn
     project   : null,
     categories: [],
   };
-  vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === "read_review_retention") {
-      return {
-        days        : 7,
-        overrideDays: null,
-      };
-    }
-    return snapshot;
-  });
+  vi.mocked(invoke).mockResolvedValue(snapshot);
 
   const target = render();
   button(target, "File categories").click();
