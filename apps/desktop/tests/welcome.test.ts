@@ -1449,7 +1449,7 @@ it("lists projects by main checkout and switches their worktrees from the header
   expect(choices.querySelector("[aria-selected=true]")?.textContent).toContain("release");
   expect(element(target, "#branch-picker").title).toBe("release");
 
-  expect(choices.textContent).toContain("Main work tree");
+  expect(choices.textContent).toContain("Main worktree");
   picker.dispatchEvent(new KeyboardEvent("keydown", {
     key    : "ArrowDown",
     bubbles: true,
@@ -2097,7 +2097,7 @@ it("switches from a clean worktree to a range and reviews a single commit", asyn
     expect(element(target, "#review-tab-worktree").getAttribute("aria-selected")).toBe("true");
   });
   const tabs = target.querySelectorAll("[role='tablist'] [role='tab']");
-  expect(Array.from(tabs, tab => tab.textContent.trim())).toEqual(["Work tree", "Commit", "Range"]);
+  expect(Array.from(tabs, tab => tab.textContent.trim())).toEqual(["Worktree", "Commit", "Range"]);
 
   await chooseBase(target, "refs/remotes/origin/main");
   await vi.waitFor(() => {
