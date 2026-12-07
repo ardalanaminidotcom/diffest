@@ -18,6 +18,24 @@ import {
   releasesUrl,
 } from "../downloads";
 
+const pageWidth = "mx-auto max-w-7xl px-4 sm:px-6 lg:px-8";
+const siteBar = "flex flex-wrap items-center justify-between gap-x-3 sm:gap-x-6";
+const brand = "inline-flex min-h-11 items-center gap-2 text-lg font-bold tracking-tight sm:text-xl";
+const navigation = "flex flex-wrap gap-x-3 text-sm font-medium text-slate-300 sm:gap-x-8";
+const navLink = "inline-flex min-h-11 items-center hover:text-white hover:underline";
+const sectionSpacing = "border-t border-slate-700 py-16 lg:py-24";
+const sectionHeading = "text-4xl font-bold tracking-tight text-balance sm:text-5xl lg:text-6xl";
+const featureItem = "border-t border-emerald-800 pt-5";
+const featureHeading = "text-xl font-semibold tracking-tight";
+const detail = "mt-2 text-base leading-relaxed text-slate-300 sm:text-lg";
+const releaseLink = "inline-flex min-h-11 items-center text-emerald-300 underline underline-offset-4";
+const installerListLink = "inline-flex min-h-11 items-center font-semibold underline underline-offset-4";
+const productFrame = [
+  "max-w-3xl rounded-xl border border-slate-600 bg-slate-800 p-1 shadow-2xl shadow-black/40",
+  "sm:p-2 lg:col-span-3",
+  "motion-safe:transition-opacity motion-safe:duration-500 motion-safe:starting:opacity-60",
+];
+
 const releaseTimeout = 5000;
 const releaseMessages = {
   "loading"      : "Checking GitHub for installers.",
@@ -61,8 +79,8 @@ const Installers = component$(({ platform, release }: InstallerProperties) => {
   const available = release ? groups.filter(group => group.options.some(option => option.href)) : groups;
 
   return (
-    <article class="platform">
-      <h3>{platform.name}</h3>
+    <article class="grid grid-cols-3 gap-x-3 gap-y-1 border-b border-slate-700 py-4">
+      <h3 class="row-span-2 text-lg font-semibold tracking-tight">{platform.name}</h3>
 
       {available.map((group) => {
         const links = group.options.map(({ format, href }) => {
@@ -72,6 +90,7 @@ const Installers = component$(({ platform, release }: InstallerProperties) => {
           return (
             <a
               key={format}
+              class="inline-flex min-h-11 items-center px-1 text-emerald-300 hover:underline"
               href={href}
               aria-label={`Download Diffest for ${ platform.name }, ${ group.label } ${ label }`}
             >
@@ -81,14 +100,15 @@ const Installers = component$(({ platform, release }: InstallerProperties) => {
         });
 
         return (
-          <div class="installer-group" key={group.label}>
-            <span>{group.label}</span>
-            <div class="installer-links">{links}</div>
+          <div class="col-span-2 flex min-h-8 flex-wrap items-center gap-x-3" key={group.label}>
+            <span class="min-w-20">{group.label}</span>
+            <div class="flex flex-wrap items-center gap-x-2 text-sm text-slate-300">{links}</div>
           </div>
         );
       })}
 
-      {available.length === 0 && <p class="platform-empty">This release has no installer for {platform.name}.</p>}
+      {available.length === 0
+        && <p class="col-span-2 text-slate-300">This release has no installer for {platform.name}.</p>}
     </article>
   );
 });
@@ -129,36 +149,58 @@ export default component$(() => {
 
   return (
     <>
-      <a class="skip-link" href="#main">Skip to content</a>
+      <a
+        class="fixed -top-4 left-3 z-10 -translate-y-full rounded-md bg-emerald-300 px-4 py-3 text-slate-950
+          focus:top-3 focus:translate-y-0"
+        href="#main"
+      >
+        Skip to content
+      </a>
 
-      <header class="container site-header">
-        <a class="brand" href={import.meta.env.BASE_URL}>
+      <header class={[pageWidth, siteBar, "min-h-16 border-b border-slate-700 sm:min-h-20"]}>
+        <a class={brand} href={import.meta.env.BASE_URL}>
           <img src={logo} alt="" width="36" height="36" />
           Diffest
         </a>
 
-        <nav aria-label="Main navigation">
-          <a href="#features">Features</a>
-          <a href="#downloads">Downloads</a>
-          <a href={projectUrl}>GitHub</a>
+        <nav class={navigation} aria-label="Main navigation">
+          <a class={navLink} href="#features">Features</a>
+          <a class={navLink} href="#downloads">Downloads</a>
+          <a class={navLink} href={projectUrl}>GitHub</a>
         </nav>
       </header>
 
       <main id="main">
-        <section class="hero container" aria-labelledby="intro">
-          <div class="hero-copy">
-            <h1 id="intro">
+        <section
+          class={[
+            pageWidth,
+            "grid items-center gap-8 py-12 sm:gap-12 sm:py-16",
+            "lg:min-h-172 lg:grid-cols-5 lg:gap-16 lg:py-24",
+          ]}
+          aria-labelledby="intro"
+        >
+          <div class="lg:col-span-2">
+            <h1 class="text-5xl leading-none font-bold tracking-tight sm:text-6xl xl:text-7xl" id="intro">
               Review
               {" "}
-              <span>Git changes</span>
+              <span class="block text-emerald-300">Git changes</span>
             </h1>
 
-            <p>Diffest is a Git diff viewer for macOS, Windows, and Linux.</p>
+            <p class="mt-5 max-w-sm text-lg leading-relaxed text-pretty text-slate-300">
+              Diffest is a Git diff viewer for macOS, Windows, and Linux.
+            </p>
 
-            <div class="hero-download">
-              <div class="hero-actions">
+            <div class="mt-8">
+              <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <DownloadControl
-                  class="button"
+                  class={[
+                    "inline-flex min-h-12 items-center justify-center gap-2 rounded-lg border border-transparent",
+                    "bg-emerald-300 px-4 py-2.5 font-semibold text-slate-950 not-disabled:hover:bg-emerald-200",
+                    "disabled:cursor-not-allowed disabled:border-emerald-800 disabled:bg-emerald-950",
+                    "disabled:text-emerald-100",
+                    "motion-safe:transition motion-safe:not-disabled:hover:-translate-y-0.5",
+                    "motion-safe:not-disabled:active:translate-y-px",
+                  ]}
                   {...downloadAttributes}
                   aria-describedby="download-status"
                 >
@@ -166,18 +208,19 @@ export default component$(() => {
                   {buttonLabel}
                 </DownloadControl>
 
-                {buttonHref !== "#downloads" && <a class="other-downloads" href="#downloads">All installers</a>}
+                {buttonHref !== "#downloads" && <a class={installerListLink} href="#downloads">All installers</a>}
               </div>
 
-              <p class="download-status" id="download-status" role="status">
-                {match && <span class="download-match">{match}</span>}
+              <p class="mt-3 grid min-h-12 gap-1 text-sm text-slate-300" id="download-status" role="status">
+                {match && <span class="text-emerald-300">{match}</span>}
                 <span>{releaseMessage}</span>
               </p>
             </div>
           </div>
 
-          <div class="product-frame">
+          <div class={productFrame}>
             <img
+              class="w-full rounded-lg max-sm:aspect-3/2 max-sm:object-cover max-sm:object-right"
               src={reviewImage}
               alt="A Git diff in Diffest with two of four files marked as viewed."
               width="1360"
@@ -187,59 +230,68 @@ export default component$(() => {
           </div>
         </section>
 
-        <section class="features-section" id="features" aria-labelledby="features-title">
-          <div class="container">
-            <h2 id="features-title">Git review features</h2>
+        <section class={[sectionSpacing, "bg-slate-800/50"]} id="features" aria-labelledby="features-title">
+          <div class={pageWidth}>
+            <h2 class={sectionHeading} id="features-title">Git review features</h2>
 
-            <ul class="feature-list">
-              <li>
-                <h3>Branches and commits</h3>
-                <p>Compare local or remote branches. Open a commit or view staged and unstaged changes.</p>
+            <ul class="mt-8 grid gap-6 sm:grid-cols-3 lg:mt-12 lg:gap-12">
+              <li class={featureItem}>
+                <h3 class={featureHeading}>Branches and commits</h3>
+
+                <p class={detail}>
+                  Compare local or remote branches. Open a commit or view staged and unstaged changes.
+                </p>
               </li>
 
-              <li>
-                <h3>File groups and diff views</h3>
-                <p>Group files by path. View each diff in one column or side by side.</p>
+              <li class={featureItem}>
+                <h3 class={featureHeading}>File groups and diff views</h3>
+                <p class={detail}>Group files by path. View each diff in one column or side by side.</p>
               </li>
 
-              <li>
-                <h3>Viewed files</h3>
-                <p>Mark files or groups as viewed. Diffest saves those marks on your computer.</p>
+              <li class={featureItem}>
+                <h3 class={featureHeading}>Viewed files</h3>
+                <p class={detail}>Mark files or groups as viewed. Diffest saves those marks on your computer.</p>
               </li>
             </ul>
           </div>
         </section>
 
-        <section class="download-section" id="downloads" aria-labelledby="download-title">
-          <div class="container download-layout">
-            <div class="download-heading">
-              <h2 id="download-title">Download Diffest</h2>
-              <p>{release ? `Version ${ release.version }. Diffest needs Git to open a repository.` : releaseMessage}</p>
-              {state.value.kind === "unavailable" && <a href={releasesUrl}>View releases on GitHub</a>}
-              {release && <a href={latestReleaseUrl}>Release notes</a>}
+        <section class={sectionSpacing} id="downloads" aria-labelledby="download-title">
+          <div class={[pageWidth, "grid gap-8 lg:grid-cols-5 lg:gap-16"]}>
+            <div class="lg:col-span-2">
+              <h2 class={sectionHeading} id="download-title">Download Diffest</h2>
+
+              <p class={detail}>
+                {release ? `Version ${ release.version }. Diffest needs Git to open a repository.` : releaseMessage}
+              </p>
+
+              {state.value.kind === "unavailable"
+                && <a class={releaseLink} href={releasesUrl}>View releases on GitHub</a>}
+
+              {release && <a class={releaseLink} href={latestReleaseUrl}>Release notes</a>}
 
               <noscript>
-                <a href={releasesUrl}>Find installers on GitHub</a>
+                <a class={releaseLink} href={releasesUrl}>Find installers on GitHub</a>
               </noscript>
             </div>
 
-            <div class="platforms">
+            <div class="border-t border-slate-700 lg:col-span-3">
               {platforms.map(platform => <Installers key={platform.id} platform={platform} release={release} />)}
             </div>
           </div>
         </section>
       </main>
 
-      <footer class="container site-footer">
-        <a class="brand" href={import.meta.env.BASE_URL}>
+      <footer class={[pageWidth, siteBar, "min-h-22 border-t border-slate-700"]}>
+        <a class={brand} href={import.meta.env.BASE_URL}>
           <img src={logo} alt="" width="30" height="30" />
           Diffest
         </a>
 
-        <nav aria-label="Project links">
-          <a href={projectUrl}>Source code</a>
-          <a href={`${ projectUrl }/issues`}>Report an issue</a>
-          <a href={`${ projectUrl }/blob/main/LICENSE`}>Apache 2.0 license</a>
+        <nav class={navigation} aria-label="Project links">
+          <a class={navLink} href={projectUrl}>Source code</a>
+          <a class={navLink} href={`${ projectUrl }/issues`}>Report an issue</a>
+          <a class={navLink} href={`${ projectUrl }/blob/main/LICENSE`}>Apache 2.0 license</a>
         </nav>
       </footer>
     </>

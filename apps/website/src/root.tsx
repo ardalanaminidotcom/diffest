@@ -15,7 +15,7 @@ export default component$(() => {
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="page-type" content="software" />
         <meta name="site-kind" content="software" />
-        <meta name="theme-color" content="#101522" />
+        <meta name="theme-color" content="#0f172a" />
         <title>{title}</title>
         <meta name="description" content={description} />
         <meta property="og:title" content={title} />
@@ -24,7 +24,12 @@ export default component$(() => {
         <link rel="icon" type="image/png" href={favicon} />
       </head>
 
-      <body>
+      <body
+        class={[
+          "scheme-dark bg-slate-900 font-sans text-slate-100 selection:bg-emerald-300 selection:text-slate-950",
+          "**:focus-visible:outline-2 **:focus-visible:outline-offset-4 **:focus-visible:outline-emerald-300",
+        ]}
+      >
         <RouterOutlet />
       </body>
     </QwikCityProvider>
