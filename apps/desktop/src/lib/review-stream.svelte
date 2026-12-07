@@ -8,10 +8,7 @@ import {
   type CodeViewOptions,
   CodeView,
   DEFAULT_CODE_VIEW_FILE_METRICS,
-  DEFAULT_THEMES,
 } from "@pierre/diffs";
-import { type WorkerPoolManager, getOrCreateWorkerPoolSingleton } from "@pierre/diffs/worker";
-import DiffWorker from "@pierre/diffs/worker/worker-portable.js?worker";
 import { invoke } from "@tauri-apps/api/core";
 import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -19,6 +16,7 @@ import { type FileCategory, generatedCategory } from "./category-settings.js";
 import { type FileDetails, fileDetailsSource } from "./file-details.js";
 import { type ReviewPatch, hydrateReviewDiff } from "./patch.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
+import { getReviewWorkerPool } from "./review-worker-pool.js";
 
 interface Properties {
   files: ChangedFile[];
@@ -388,14 +386,7 @@ onMount(() => {
       }
     },
   };
-  let workers: WorkerPoolManager | undefined;
-  if (typeof globalThis.Worker === "function") {
-    workers = getOrCreateWorkerPoolSingleton({
-      poolOptions       : { workerFactory: () => new DiffWorker() },
-      highlighterOptions: { theme: DEFAULT_THEMES },
-    });
-  }
-  const view = new CodeView(options, workers);
+  const view = new CodeView(options, getReviewWorkerPool());
   viewer = view;
   view.setup(root);
   const unsubscribe = view.subscribeToScroll((scrollTop) => {

@@ -32,6 +32,7 @@
   },
   "dependencies": {
     "@pierre/diffs": "1.7.2",
+    "@pierre/highlights": "0.6.0",
     "@pierre/trees": "1.1.1",
     "@tauri-apps/api": "2.12.5",
     "@tauri-apps/plugin-updater": "2.14.1"
