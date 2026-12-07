@@ -31,12 +31,14 @@
 }
 
 [data-review-kind="category"] { background-color: var(--ui-group); font-weight: 700; }
+[data-review-kind="subcategory"] > [data-item-section="content"] { color: var(--ui-muted); }
 [data-type="item"]:hover { background-color: var(--ui-hover); }
 [data-type="item"][data-item-selected] { background-color: var(--ui-selection); border-color: var(--ui-selection-border); }
 [data-file-tree-virtualized-scroll] { --trees-scrollbar-thumb-current: var(--trees-scrollbar-thumb); }
 [data-item-section="spacing-item"] { opacity: 1; }
 [data-item-section="decoration"] { min-width: max-content; font: 10px ui-monospace, monospace; }
 [data-item-section="decoration"] > span { display: flex; gap: 4px; }
+[data-review-staging] [data-item-section="decoration"] > span > :first-child { font-family: var(--trees-font-family); }
 
 [data-review-kind="folder"] > [data-item-section="icon"] > svg { display: none; }
 [data-review-kind="folder"] > [data-item-section="icon"]::before {

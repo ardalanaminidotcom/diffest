@@ -51,6 +51,7 @@ const statusByCode: Readonly<Record<string, GitStatus>> = {
   U: "untracked",
 };
 let host = $state<HTMLDivElement>();
+let viewedLayer = $state<HTMLDivElement>();
 let mounted = $state.raw<MountedTree>();
 let controls = $state.raw<ViewedControl[]>([]);
 let syncingSelection = false;
@@ -78,6 +79,7 @@ function decoration(row: ReviewTreeRow): FileTreeRowDecoration | null {
     });
   };
   const index = row.index;
+  let tooltip = "";
   if (typeof index === "number") {
     const staging = stagingLabel(index);
     if (staging) append(staging, "--ui-muted");
@@ -85,6 +87,8 @@ function decoration(row: ReviewTreeRow): FileTreeRowDecoration | null {
     if (delta !== null) {
       const color = delta < 0 ? "--ui-added-ink" : delta > 0 ? "--ui-removed-ink" : "--ui-muted";
       append(formatSizeChange(delta), color);
+      const exact = `Net file size change: ${ formatSizeChange(delta, true) }`;
+      tooltip = staging ? `${ staging }, ${ exact }` : exact;
     }
     if (files[index]?.status === "T") append("T", "--ui-muted");
   }
@@ -100,7 +104,7 @@ function decoration(row: ReviewTreeRow): FileTreeRowDecoration | null {
   const text = parts.map(part => part.text).join(" ");
   return {
     text,
-    title: text,
+    title: tooltip || text,
     parts,
   };
 }
@@ -141,11 +145,16 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): () => void {
       const before = typeof index === "number" ? files[index]?.previousPath : null;
       const title = before ? `${ before } → ${ row.title }` : row.title;
       if (element.title !== title) element.title = title;
-      if (typeof index === "number") element.setAttribute("aria-controls", `file-review-${ index }`);
+      element.toggleAttribute("data-review-staging", typeof index === "number" && Boolean(stagingLabel(index)));
+      if ("ariaControlsElements" in element) {
+        const diff = typeof index === "number" ? element.ownerDocument.querySelector(`#file-review-${ index }`) : null;
+        if ((element.ariaControlsElements?.[0] ?? null) !== diff) element.ariaControlsElements = diff ? [diff] : null;
+      }
       const git = element.querySelector<HTMLElement>("[data-item-section='git'] [title]")?.title;
       const annotation = element.querySelector<HTMLElement>("[data-item-section='decoration'] [title]")?.title;
       const status = typeof index === "number" && files[index]?.status === "T" ? "Type changed" : git;
-      element.setAttribute("aria-description", [status, annotation].filter(Boolean).join(", "));
+      const filePath = typeof index === "number" && title !== row.name ? title : "";
+      element.setAttribute("aria-description", [filePath, status, annotation].filter(Boolean).join(", "));
 
       const bounds = element.getBoundingClientRect();
       const halfHeight = bounds.height / 2;
@@ -188,8 +197,9 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): () => void {
 }
 
 $effect(() => {
-  if (!host || !structure) return;
+  if (!host || !viewedLayer || !structure) return;
   const container = host;
+  const overlay = viewedLayer;
   return untrack(() => {
     const data = reviewTreeData(groups, paths);
     const positions = new Map([...data.rows.keys()].map((key, index) => [key, index]));
@@ -208,12 +218,8 @@ $effect(() => {
         formatName     : (name, key) => data.rows.get(key)?.name ?? name,
         gitStatusTitles: { untracked: "Conflicted" },
       },
-      onSelectionChange(keys) {
-        if (syncingSelection) return;
-        const index = data.rows.get(keys.at(-1) ?? "")?.index;
-        const previous = untrack(() => selected);
-        setSelection(tree, data.fileKeys[index ?? previous]);
-        if (typeof index === "number" && index !== previous) onselect(index);
+      onSelectionChange() {
+        if (!syncingSelection) setSelection(tree, data.fileKeys[untrack(() => selected)]);
       },
     });
     tree.render({ containerWrapper: container });
@@ -235,8 +241,18 @@ $effect(() => {
       event.stopPropagation();
       onselect(index);
     };
+    const scrollViewed = (event: WheelEvent): void => {
+      if (!viewport || event.ctrlKey || !event.deltaY) return;
+      const previous = viewport.scrollTop;
+      const unit = event.deltaMode === globalThis.WheelEvent.DOM_DELTA_LINE
+        ? itemHeight
+        : event.deltaMode === globalThis.WheelEvent.DOM_DELTA_PAGE ? viewport.clientHeight : 1;
+      viewport.scrollTop += event.deltaY * unit;
+      if (viewport.scrollTop !== previous) event.preventDefault();
+    };
     viewport?.addEventListener("click", activateFile, true);
     viewport?.addEventListener("keydown", activateFile, true);
+    overlay.addEventListener("wheel", scrollViewed, { passive: false });
     mounted = {
       tree,
       data,
@@ -245,6 +261,7 @@ $effect(() => {
       stop?.();
       viewport?.removeEventListener("click", activateFile, true);
       viewport?.removeEventListener("keydown", activateFile, true);
+      overlay.removeEventListener("wheel", scrollViewed);
       tree.cleanUp();
       hostElement?.remove();
     };
@@ -288,7 +305,8 @@ $effect(() => {
 
 <nav aria-label="Changed files" class="relative isolate min-h-0 flex-1">
   <div bind:this={host} class="review-tree-host absolute inset-0 isolate" data-review-tree></div>
-  <div class="pointer-events-none absolute inset-0 z-1 overflow-clip" role="group" aria-label="Mark files and groups as viewed">
+  <div bind:this={viewedLayer} class="pointer-events-none absolute inset-0 z-1 overflow-clip" role="group"
+    aria-label="Mark files and groups as viewed">
     {#each controls as { key, row, top, end } (key)}
       {@const count = row.indices.filter(index => viewed.has(index)).length}
       {@const staging = row.index === undefined ? undefined : stagingLabel(row.index)}

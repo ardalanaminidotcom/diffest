@@ -122,10 +122,21 @@ index 9cb9e0d2e313e3be7aab1bff4df90a23d3201665..28e2fcca02be23a03287aa387fd4618f
  		if (this.#unsafeCSSStyle == null && existingUnsafeStyle instanceof HTMLStyleElement) this.#unsafeCSSStyle = existingUnsafeStyle;
  		if (this.#unsafeCSS == null || this.#unsafeCSS === "") {
 diff --git a/dist/render/FileTreeView.js b/dist/render/FileTreeView.js
-index 6cb0eb9a29265f7389d18254af39b54eb1f7f682..685b28c22fd7eedf698d060f098b039873f868e3 100644
+index 6cb0eb9a29265f7389d18254af39b54eb1f7f682..428c6631e20892025d9ad17e287c10860f2eaca6 100644
 --- a/dist/render/FileTreeView.js
 +++ b/dist/render/FileTreeView.js
-@@ -368,7 +368,7 @@ function focusFirstMenuElement(menuElement) {
+@@ -213,10 +213,6 @@ function isSpaceSelectionKey(event) {
+ function isSearchOpenSeedKey(event) {
+ 	return event.key.length === 1 && /^[\p{L}\p{N}]$/u.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey;
+ }
+-function getFileTreeGuideStyleText(focusedParentPath) {
+-	if (focusedParentPath == null) return "";
+-	return `[data-item-section="spacing-item"][data-ancestor-path="${focusedParentPath.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"] { opacity: 1; }`;
+-}
+ function isContextMenuOpenKey(event) {
+ 	return event.shiftKey && event.key === "F10" || event.key === "ContextMenu";
+ }
+@@ -368,7 +364,7 @@ function focusFirstMenuElement(menuElement) {
  	].join(", "));
  	focusElement(focusable ?? menuElement);
  }
@@ -134,7 +145,7 @@ index 6cb0eb9a29265f7389d18254af39b54eb1f7f682..685b28c22fd7eedf698d060f098b0398
  	const targetPath = getFileTreeRowPath(row);
  	return /* @__PURE__ */ jsxs(Fragment, { children: [
  		row.depth > 0 ? /* @__PURE__ */ jsx("div", {
-@@ -380,7 +380,7 @@ function renderFileTreeRowContent(row, resolveIcon, { actionLaneEnabled = false,
+@@ -380,7 +376,7 @@ function renderFileTreeRowContent(row, resolveIcon, { actionLaneEnabled = false,
  		}) : null,
  		/* @__PURE__ */ jsx("div", {
  			"data-item-section": "icon",
@@ -143,7 +154,7 @@ index 6cb0eb9a29265f7389d18254af39b54eb1f7f682..685b28c22fd7eedf698d060f098b0398
  		}),
  		/* @__PURE__ */ jsxs("div", {
  			"data-item-section": "content",
-@@ -411,6 +411,13 @@ function renderFileTreeRowContent(row, resolveIcon, { actionLaneEnabled = false,
+@@ -411,6 +407,13 @@ function renderFileTreeRowContent(row, resolveIcon, { actionLaneEnabled = false,
  function renderStyledRow(frame, row, key, options = {}) {
  	const { controller, renameView, visualFocusPath, contextHoverPath, draggedPathSet, dragTarget, dragAndDropEnabled, shouldSuppressContextMenu, handleRowDragStart, handleRowDragEnd, handleRowTouchStart, instanceId, itemHeight, gitStatusByPath, ignoredGitDirectories, ignoredInheritanceCache, directoriesWithGitChanges, gitLaneActive, labels, contextMenuEnabled, contextMenuTriggerMode, contextMenuButtonTriggerEnabled, contextMenuButtonVisibility, contextMenuRightClickEnabled, registerRenameInput, registerButton, resolveIcon, renderDecorationForRow, openContextMenuForRow, onRowClick, onKeyDown } = frame;
  	const targetPath = getFileTreeRowPath(row);
@@ -157,7 +168,7 @@ index 6cb0eb9a29265f7389d18254af39b54eb1f7f682..685b28c22fd7eedf698d060f098b0398
  	const { isParked = false, mode = "flow", style } = options;
  	const isSticky = mode === "sticky";
  	const effectiveGitStatus = gitStatusByPath?.get(targetPath) ?? null ?? getInheritedIgnoredGitStatus(row.ancestorPaths, ignoredGitDirectories, ignoredInheritanceCache);
-@@ -435,6 +442,7 @@ function renderStyledRow(frame, row, key, options = {}) {
+@@ -435,6 +438,7 @@ function renderStyledRow(frame, row, key, options = {}) {
  		}
  	});
  	const rowContent = renderFileTreeRowContent(row, resolveIcon, {
@@ -165,22 +176,15 @@ index 6cb0eb9a29265f7389d18254af39b54eb1f7f682..685b28c22fd7eedf698d060f098b0398
  		nameTruncationPriority: frame.nameTruncationPriority,
  		actionLaneEnabled,
  		customDecoration,
-@@ -1675,6 +1683,14 @@ function FileTreeView({ composition, controller, gitStatusByPath, ignoredGitDire
+@@ -1674,7 +1678,6 @@ function FileTreeView({ composition, controller, gitStatusByPath, ignoredGitDire
+ 	const draggedRowIsMounted = draggedPrimaryPath != null && draggedRowSnapshot != null && draggedRowSnapshot.path === draggedPrimaryPath && draggedRowSnapshot.index >= range.start && draggedRowSnapshot.index <= range.end;
  	const parkedDraggedRow = draggedPrimaryPath != null && draggedRowSnapshot != null && draggedRowSnapshot.path === draggedPrimaryPath && !draggedRowIsMounted && draggedRowSnapshot.path !== parkedFocusedRow?.path ? draggedRowSnapshot : null;
  	const parkedDraggedRowOffset = parkedDraggedRow == null ? null : getParkedFocusedRowOffset(parkedDraggedRow.index, itemHeight, range, windowHeight);
- 	const guideStyleText = getFileTreeGuideStyleText((focusedIndex >= 0 ? visibleRows[focusedIndex] ?? controller.getVisibleRows(focusedIndex, focusedIndex)[0] ?? null : null)?.ancestorPaths.at(-1) ?? null);
-+	useLayoutEffect(() => {
-+		const shadowRoot = rootRef.current?.getRootNode();
-+		if (!guideStyleText || !(shadowRoot instanceof ShadowRoot) || typeof CSSStyleSheet.prototype.replaceSync !== "function") return;
-+		const sheet = new CSSStyleSheet();
-+		sheet.replaceSync(guideStyleText);
-+		shadowRoot.adoptedStyleSheets = [...shadowRoot.adoptedStyleSheets, sheet];
-+		return () => { shadowRoot.adoptedStyleSheets = shadowRoot.adoptedStyleSheets.filter(candidate => candidate !== sheet); };
-+	}, [guideStyleText]);
+-	const guideStyleText = getFileTreeGuideStyleText((focusedIndex >= 0 ? visibleRows[focusedIndex] ?? controller.getVisibleRows(focusedIndex, focusedIndex)[0] ?? null : null)?.ancestorPaths.at(-1) ?? null);
  	const activeDescendantId = isSearchOpen && focusedPath != null ? getFileTreeFocusedRowDomId(instanceId, focusedPath, !focusedRowIsMounted) : void 0;
  	const visualFocusPath = contextMenuState?.path ?? (isSearchOpen ? focusedPath : activeItemPath);
  	const visualContextHoverPath = contextMenuState?.path ?? contextHoverPath;
-@@ -1814,10 +1830,6 @@ function FileTreeView({ composition, controller, gitStatusByPath, ignoredGitDire
+@@ -1814,10 +1817,6 @@ function FileTreeView({ composition, controller, gitStatusByPath, ignoredGitDire
  			position: "relative"
  		},
  		children: [

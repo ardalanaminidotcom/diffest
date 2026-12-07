@@ -1686,7 +1686,7 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     expect(displayedNames(headings)).toEqual(["a/nested/one.txt", "a/two.txt", "after.txt"]);
     const titles = diffPanes(target, "[data-title]").map(title => title.textContent);
     expect(titles).toEqual(["one.txt", "two.txt", "after.txt"]);
-    const sidebarFiles = sidebarTree(target)?.querySelectorAll("[role=treeitem][aria-controls]");
+    const sidebarFiles = sidebarTree(target)?.querySelectorAll("[role=treeitem]:not([aria-expanded])");
     expect(titles).toEqual(Array.from(sidebarFiles ?? [], row => row.getAttribute("aria-label")));
     const header = diffPanes(target, "[data-metadata]").at(0);
     expect(Array.from(header?.querySelectorAll("span") ?? [], count => count.textContent)).toEqual(["+1", "-1"]);
@@ -1876,6 +1876,7 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
   });
   const rename = sidebarRow(target, "[title$=' → after.txt']");
   expect(rename.title).toContain(String.raw`before\xff.txt`);
+  expect(rename.getAttribute("aria-description")).toContain(String.raw`before\xff.txt`);
   expect(rename.querySelector("[title='Git status: renamed']")).toBeTruthy();
   rename.click();
   flushSync();
@@ -2663,8 +2664,11 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
     expect(displayedPatch(target)).toBe(staged.patch.trimEnd());
     expect(element(target, "#changed-files").inert).toBe(false);
   });
-  expect(sidebarRow(target, "[aria-controls='file-review-0']").textContent).toContain("Staged");
-  const unstagedEntry = sidebarRow(target, "[aria-controls='file-review-1']");
+  const sharedRows = sidebarTree(target)?.querySelectorAll<HTMLElement>("[role=treeitem][title='shared.txt']");
+  const stagedEntry = sharedRows?.item(0);
+  const unstagedEntry = sharedRows?.item(1);
+  if (!stagedEntry || !unstagedEntry) throw new Error("Missing staged or unstaged patch");
+  expect(stagedEntry.textContent).toContain("Staged");
   expect(unstagedEntry.textContent).toContain("Unstaged");
   unstagedEntry.click();
   flushSync();
@@ -2700,7 +2704,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
     fingerprint: "unstaged",
   });
   expect(element(target, "[role='alert']").textContent).toBe("Review the current patch before staging.");
-  expect(sidebarRow(target, "[aria-controls='file-review-1']").querySelector("[title=Conflicted]")).toBeTruthy();
+  expect(sidebarTree(target)?.querySelector("[role=treeitem][title='shared.txt'] [title=Conflicted]")).toBeTruthy();
   expect(displayedPatch(target, unstagedFile))
     .toBe("diff --cc shared.txt\n++<strong data-patch-probe>updated</strong> & text");
   const rawPane = diffPanes(element(target, unstagedFile)).at(0);
@@ -2821,7 +2825,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
     expect(unified.querySelector("img")).toBeNull();
     expect(unified.textContent).toContain('const value = "<img>";');
     expect(unified.querySelector("[data-line='3']")?.textContent).toBe("same");
-    const row = sidebarRow(target, "[aria-controls='file-review-0']");
+    const row = sidebarRow(target, `[title='${ file.path }']`);
     expect(row.textContent).toContain("+2");
     expect(row.textContent).toContain("-2");
   });
@@ -3273,6 +3277,13 @@ it("highlights the file reached by scrolling the diff pane", async () => {
   const activeFile = (): string | null => sidebarTree(target)?.querySelector("[role=treeitem][aria-selected=true]")
     ?.getAttribute("title") ?? null;
   await vi.waitFor(() => expect(activeFile()).toBe("one.txt"));
+  sidebarRow(target, "[title='one.txt']").dispatchEvent(new KeyboardEvent("keydown", {
+    key    : "a",
+    ctrlKey: true,
+    bubbles: true,
+  }));
+  flushSync();
+  expect(activeFile()).toBe("one.txt");
 
   const stream = element(target, "[aria-label='File diffs']");
   function scroll(top: number): void {

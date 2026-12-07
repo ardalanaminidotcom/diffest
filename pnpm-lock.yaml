@@ -183,7 +183,7 @@ packageExtensionsChecksum: sha256-M987z/kkt65rFsAW07VsP0Ar3GoExRmvxZDauEG+KE0=
 
 patchedDependencies:
   '@pierre/diffs@1.7.2': 4f5b62241ef120ed9365f5264195300927e73302b1be012ef10833f59a097657
-  '@pierre/trees@1.1.1': bd791d678191b8a04ac2c88d38b86d270b9ff0969a8085075286c7b0f0840ec8
+  '@pierre/trees@1.1.1': e1e95e5dd5d5d48c0d1e2c2104f6e2b1ed83c9e99f62b7c048d8420142c1ed7d
 
 importers:
 
@@ -236,7 +236,7 @@ importers:
         version: 1.7.2(patch_hash=4f5b62241ef120ed9365f5264195300927e73302b1be012ef10833f59a097657)(@shikijs/themes@4.6.0)
       '@pierre/trees':
         specifier: 1.1.1
-        version: 1.1.1(patch_hash=bd791d678191b8a04ac2c88d38b86d270b9ff0969a8085075286c7b0f0840ec8)(@pierre/theme@2.1.0)(@shikijs/themes@4.6.0)(shiki@4.6.0)
+        version: 1.1.1(patch_hash=e1e95e5dd5d5d48c0d1e2c2104f6e2b1ed83c9e99f62b7c048d8420142c1ed7d)(@pierre/theme@2.1.0)(@shikijs/themes@4.6.0)(shiki@4.6.0)
       '@tauri-apps/api':
         specifier: 2.12.5
         version: 2.12.5
@@ -3865,7 +3865,7 @@ snapshots:
       '@shikijs/themes': 4.6.0
       shiki: 4.6.0
 
-  '@pierre/trees@1.1.1(patch_hash=bd791d678191b8a04ac2c88d38b86d270b9ff0969a8085075286c7b0f0840ec8)(@pierre/theme@2.1.0)(@shikijs/themes@4.6.0)(shiki@4.6.0)':
+  '@pierre/trees@1.1.1(patch_hash=e1e95e5dd5d5d48c0d1e2c2104f6e2b1ed83c9e99f62b7c048d8420142c1ed7d)(@pierre/theme@2.1.0)(@shikijs/themes@4.6.0)(shiki@4.6.0)':
     dependencies:
       '@pierre/theming': 1.0.2(@pierre/theme@2.1.0)(@shikijs/themes@4.6.0)(shiki@4.6.0)
       preact: 11.0.0-beta.0
