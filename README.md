@@ -1,6 +1,6 @@
 # Diffest
 
-Diffest is a desktop app for reviewing local Git changes before you commit or open a pull request. See what changed, group related files, and mark files as viewed so you can pick up where you left off.
+Diffest is a desktop app for reviewing Git changes. Compare local or remote branches, inspect commits, or review uncommitted changes. Group related files and mark them as viewed so you can pick up where you left off.
 
 [Downloads](https://github.com/ardalanaminidotcom/diffest/releases) · [Report an issue](https://github.com/ardalanaminidotcom/diffest/issues)
 
@@ -27,7 +27,11 @@ Diffest uses the Git installation on your computer. Make sure `git --version` wo
 2. Select **Work tree** to see staged and unstaged changes.
 3. Select a file in **Files** to jump to its diff. Use the checkbox beside the file to mark it as viewed and track what you have left to review.
 
-Use **Commit** to inspect a commit from the current branch's history. Use **Range** to compare two branches. Turn on **Compare since divergence** to compare from their common ancestor. If your repository has linked worktrees, switch between them with the picker next to the project name.
+Use **Commit** to inspect a commit from the current branch's history. If your repository has linked worktrees, switch between them with the picker next to the project name.
+
+### Compare branches
+
+In **Range**, choose a local or remote branch in each of the **Source** and **Target** pickers. Use **Fetch** to refresh the remote branch list, then select two branches such as `origin/main` and `origin/feature`. This lets you review a remote branch before checking it out or pulling its changes. Turn on **Compare since divergence** to compare from their common ancestor.
 
 ## Make reviews easier to scan
 
