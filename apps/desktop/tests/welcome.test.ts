@@ -74,6 +74,7 @@ const gitFetchSettings = vi.fn();
 const reviewSessionWrites = vi.fn();
 const defaultViewportHeight = 700;
 let viewportHeight = defaultViewportHeight;
+let sidebarViewportHeight = defaultViewportHeight;
 beforeEach(() => {
   windowControls.onCloseRequested.mockClear();
   reviewSessionWrites.mockReset().mockResolvedValue(null);
@@ -82,10 +83,23 @@ beforeEach(() => {
 
   // Happy DOM does not lay out the scroll viewport.
   const width = 900;
+  const sidebarWidth = 272;
+  const rowMargin = 8;
+  const sidebarRowWidth = 256;
   viewportHeight = defaultViewportHeight;
+  sidebarViewportHeight = defaultViewportHeight;
   const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
   measure.mockImplementation(function measureViewport(this: HTMLElement) {
-    return this.classList.contains("file-stream") ? new DOMRect(0, 0, width, viewportHeight) : new DOMRect();
+    if (this.classList.contains("file-stream")) return new DOMRect(0, 0, width, viewportHeight);
+    const fileTreeViewport = this.hasAttribute("data-file-tree-virtualized-scroll");
+    if (fileTreeViewport) return new DOMRect(0, 0, sidebarWidth, sidebarViewportHeight);
+
+    if (this.matches("button[role=treeitem]")) {
+      const rowHeight = 32;
+      const index = [...this.parentElement?.children ?? []].indexOf(this);
+      return new DOMRect(rowMargin, Math.max(index, 0) * rowHeight, sidebarRowWidth, rowHeight);
+    }
+    return new DOMRect();
   });
   onTestFinished(() => measure.mockRestore());
 
@@ -268,11 +282,21 @@ function render(): HTMLDivElement {
   return target;
 }
 
-function element(target: HTMLElement, selector: string): HTMLElement {
+function element(target: ParentNode, selector: string): HTMLElement {
   const item = target.querySelector<HTMLElement>(selector);
   if (!item) throw new Error(`Missing ${ selector }`);
 
   return item;
+}
+
+function sidebarTree(target: HTMLElement): ShadowRoot | null {
+  return target.querySelector("#changed-files file-tree-container")?.shadowRoot ?? null;
+}
+
+function sidebarRow(target: HTMLElement, selector: string): HTMLElement {
+  const tree = sidebarTree(target);
+  if (!tree) throw new Error("Missing Files tree");
+  return element(tree, `[role=treeitem]${ selector }`);
 }
 
 it("restores the theme from settings after reopening Diffest", async () => {
@@ -1018,14 +1042,14 @@ it("resumes saving the Work tree review after a successful refresh retry", async
   const first = render();
   const row = await vi.waitFor(() => element(first, "#project-open-1"));
   row.click();
-  const file = "#changed-files button[title='second.txt']";
-  const second = await vi.waitFor(() => element(first, `${ file }:not(:disabled)`));
+  const file = "[title='second.txt']";
+  const second = await vi.waitFor(() => sidebarRow(first, `${ file }:not(:disabled)`));
   second.click();
   await vi.waitFor(() => expect(reviewSessionWrites).toHaveBeenLastCalledWith(expect.objectContaining({
     session: expect.objectContaining({ file: expect.stringContaining("second.txt") }),
   })));
   projectAction(first, "demo", "close");
-  await vi.waitFor(() => expect(first.querySelector(file)).toBeNull());
+  await vi.waitFor(() => expect(sidebarTree(first)?.querySelector(file) ?? null).toBeNull());
   const writesBeforeRetry = reviewSessionWrites.mock.calls.length;
 
   worktreeError = "Could not restore Work tree";
@@ -1050,7 +1074,7 @@ it("resumes saving the Work tree review after a successful refresh retry", async
       file  : expect.stringContaining("second.txt"),
     }),
   })));
-  expect(element(reopened, file).getAttribute("aria-pressed")).toBe("true");
+  expect(sidebarRow(reopened, file).getAttribute("aria-selected")).toBe("true");
 });
 
 const comparisonReviewTabs = ["commit", "range"];
@@ -1265,12 +1289,12 @@ it("returns to the same commit, diff layout, file, and scroll position after reo
   const split = "[aria-label='Diff layout'] button:last-child";
   const splitButton = await vi.waitFor(() => element(target, `${ split }:not(:disabled)`));
   splitButton.click();
-  const file = "#changed-files button[title='pnpm-lock.yaml']";
+  const file = "[title='pnpm-lock.yaml']";
   const streamSelector = "[aria-label='File diffs']";
   const stream = element(target, streamSelector);
   const fileButton = await vi.waitFor(() => {
     expect(diffPanes(target, "[data-diff-type=split]").length).toBeGreaterThan(0);
-    return element(target, `${ file }:not(:disabled)`);
+    return sidebarRow(target, `${ file }:not(:disabled)`);
   });
   fileButton.click();
   await vi.waitFor(() => expect(stream.scrollTop).toBeGreaterThan(0));
@@ -1296,7 +1320,7 @@ it("returns to the same commit, diff layout, file, and scroll position after reo
     const reopenedCommit = element(reopened, "#review-panel-commit button[title='Older changes']");
     expect(reopenedCommit.getAttribute("aria-checked")).toBe("true");
     expect(element(reopened, split).getAttribute("aria-pressed")).toBe("true");
-    expect(element(reopened, file).getAttribute("aria-pressed")).toBe("true");
+    expect(sidebarRow(reopened, file).getAttribute("aria-selected")).toBe("true");
     expect(element(reopened, streamSelector).scrollTop).toBe(scrollTop);
     expect(element(reopened, disclosure).getAttribute("aria-expanded")).toBe("true");
   });
@@ -2038,6 +2062,37 @@ it("starts generated diffs collapsed and keeps their review checkbox independent
   expect(file.querySelector<HTMLInputElement>("input[type=checkbox]")?.checked).toBe(false);
 });
 
+it("keeps a category header separate from its compact folder chain", async () => {
+  const path = "src/lib/ui/button.svelte";
+  revisionCommands
+    .mockResolvedValueOnce([project])
+    .mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce([
+      {
+        path,
+        status      : "M",
+        previousPath: null,
+        patch       : "@@ -1 +1 @@\n-old\n+new\n",
+        side        : "unstaged",
+        fingerprint : path,
+        reviewed    : false,
+      },
+    ]);
+  loadWorktreePatches = true;
+  const target = render();
+  await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
+  element(target, projectRow).click();
+
+  await vi.waitFor(() => {
+    const rows = sidebarTree(target)?.querySelectorAll("[role=treeitem]");
+    expect(Array.from(rows ?? [], row => row.getAttribute("aria-label"))).toEqual([
+      "Source",
+      "src/lib/ui",
+      "button.svelte",
+    ]);
+  });
+});
+
 it("reviews a continuous file stream in sidebar order and jumps to a collapsed file", async () => {
   const patches = ["a/nested/one.txt", "after.txt", "a/two.txt"].map(path => ({
     path,
@@ -2064,7 +2119,6 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   element(target, projectRow).click();
 
   const headings = "[aria-label='File diffs'] diffs-container";
-  const sidebarNames = "[aria-label='Changed files'] button strong";
   function displayedNames(selector: string): string[] {
     const names = target.querySelectorAll(selector);
     return Array.from(names, name => name.getAttribute("aria-label") ?? name.textContent.trim());
@@ -2073,21 +2127,16 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     expect(displayedNames(headings)).toEqual(["a/nested/one.txt", "a/two.txt", "after.txt"]);
     const titles = diffPanes(target, "[data-title]").map(title => title.textContent);
     expect(titles).toEqual(["one.txt", "two.txt", "after.txt"]);
-    expect(titles).toEqual(displayedNames(sidebarNames));
+    const sidebarFiles = sidebarTree(target)?.querySelectorAll("[role=treeitem]:not([aria-expanded])");
+    expect(titles).toEqual(Array.from(sidebarFiles ?? [], row => row.getAttribute("aria-label")));
     const header = diffPanes(target, "[data-metadata]").at(0);
     expect(Array.from(header?.querySelectorAll("span") ?? [], count => count.textContent)).toEqual(["+1", "-1"]);
-    const files = "nav[aria-label='Changed files'] button";
-    expect(target.querySelector(`${ files }[title='a/nested/one.txt'] small`)).toBeNull();
-    const folder = element(target, "summary[title='a']");
-    expect([...folder.querySelectorAll(".font-mono span")].map(count => count.textContent)).toEqual(["+2", "-2"]);
-    expect(element(target, `${ files }[title='after.txt']`).querySelector("small")).toBeNull();
+    const folder = sidebarRow(target, "[title='a']");
+    expect(folder.textContent).toContain("+2-2");
     expect(element(target, "#file-review-0 [slot='header-filename-suffix']").textContent).toBe("a/nested");
     expect(element(target, "#file-review-1").querySelector("[slot='header-filename-suffix']")).toBeNull();
-    const source = element(target, "nav[aria-label='Changed files'] > div > details > summary");
-    expect(source.getAttribute("aria-label")).toBe("Source, lines added 2, lines removed 2");
-    expect([...source.querySelectorAll(".font-mono span")].map(count => count.textContent)).toEqual(["+2", "-2"]);
-    const row = element(target, `${ files }[title='a/nested/one.txt']`);
-    expect([...row.querySelectorAll(".font-mono span")].map(count => count.textContent)).toEqual(["+1", "-1"]);
+    expect(sidebarRow(target, "[aria-label=Source]").textContent).toContain("+2-2");
+    expect(sidebarRow(target, "[title='a/nested/one.txt']").textContent).toContain("+1-1");
   });
   const totalsSelector = "#changed-files header [aria-label='Total lines added 3, lines removed 3']";
   const totals = element(target, totalsSelector);
@@ -2100,9 +2149,9 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   const viewed = element(file, "input[type=checkbox]");
   viewed.click();
   await vi.waitFor(() => expect(disclosure.getAttribute("aria-expanded")).toBe("false"));
-  const testCategory = element(target, "nav[aria-label='Changed files'] > div:nth-child(2) > details > summary");
+  const testCategory = sidebarRow(target, "[aria-label=Tests]");
   testCategory.click();
-  expect(testCategory.parentElement?.hasAttribute("open")).toBe(false);
+  await vi.waitFor(() => expect(sidebarRow(target, "[aria-label=Tests]").getAttribute("aria-expanded")).toBe("false"));
   expect(testCategory.textContent).toContain("+1");
   expect(testCategory.textContent).toContain("-1");
   expect(element(target, totalsSelector)).toBe(totals);
@@ -2110,7 +2159,8 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   expect(diffPanes(file)).toHaveLength(0);
   expect(diffPanes(target, "[data-diff-type=single]")).toHaveLength(2);
 
-  element(target, "[aria-label='Changed files'] button[title='after.txt']").click();
+  const after = await vi.waitFor(() => sidebarRow(target, "[title='after.txt']"));
+  after.click();
   expect(document.activeElement).toBe(disclosure);
   expect(disclosure.getAttribute("aria-expanded")).toBe("false");
 
@@ -2125,9 +2175,9 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   await vi.waitFor(() => expect(disclosure.getAttribute("aria-expanded")).toBe("true"));
   await vi.waitFor(() => expect(diffPanes(target, "[data-diff-type=single]")).toHaveLength(3));
 
-  const folder = element(target, "summary[title='a']");
+  const folder = sidebarRow(target, "[title='a']");
   folder.click();
-  expect(folder.parentElement?.hasAttribute("open")).toBe(false);
+  await vi.waitFor(() => expect(sidebarRow(target, "[title='a']").getAttribute("aria-expanded")).toBe("false"));
   const bulk = "input[aria-label='Viewed: folder a in Source']";
   revisionCommands.mockResolvedValueOnce(patches.map(patch => ({
     ...patch,
@@ -2135,7 +2185,7 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   })));
   element(target, bulk).click();
   await vi.waitFor(() => expect(target.querySelector<HTMLInputElement>(bulk)?.checked).toBe(true));
-  expect(folder.parentElement?.hasAttribute("open")).toBe(false);
+  expect(sidebarRow(target, "[title='a']").getAttribute("aria-expanded")).toBe("false");
   expect(revisionCommands).toHaveBeenLastCalledWith("set_worktree_patch_reviewed", {
     checkout    : project.mainCheckout,
     fingerprints: ["a/nested/one.txt", "a/two.txt"],
@@ -2149,9 +2199,12 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   element(target, flat).click();
   await vi.waitFor(() => expect(element(target, flat).getAttribute("aria-pressed")).toBe("true"));
   element(target, "button[aria-label='Back to Review']").click();
-  const nestedFile = "nav[aria-label='Changed files'] button[title='a/nested/one.txt'] small";
-  await vi.waitFor(() => expect(element(target, nestedFile).textContent).toBe("Unstaged · a/nested"));
-  expect(target.querySelector("summary[title='a']")).toBeNull();
+  await vi.waitFor(() => {
+    const nestedFile = sidebarRow(target, "[title='a/nested/one.txt']");
+    expect(nestedFile.querySelector("[data-review-directory]")?.getAttribute("data-review-directory"))
+      .toBe("Unstaged · a/nested");
+    expect(sidebarTree(target)?.querySelector("[role=treeitem][title='a']")).toBeNull();
+  });
   const sourceViewed = target.querySelector<HTMLInputElement>("input[aria-label='Viewed: Source']");
   expect(sourceViewed?.checked).toBe(true);
   revisionCommands.mockResolvedValueOnce(patches.map(patch => ({
@@ -2164,6 +2217,13 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     checkout   : project.mainCheckout,
     fingerprint: "a/nested/one.txt",
     reviewed   : false,
+  });
+
+  sidebarRow(target, "[aria-label=Source]").click();
+  await vi.waitFor(() => {
+    expect(sidebarRow(target, "[aria-label=Source]").getAttribute("aria-expanded")).toBe("false");
+    expect(sidebarRow(target, "[aria-label=Tests]").querySelector("[data-review-directory]")).toBeNull();
+    expect(sidebarRow(target, "[title='after.txt']").querySelector("[data-review-directory]")).toBeNull();
   });
 });
 
@@ -2250,9 +2310,10 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
   await vi.waitFor(() => {
     expect(displayedPatch(target)).toBe("+new content");
     expect(target.querySelector("#file-review-0 .size-change")).toBeNull();
-    const archive = element(target, "#changed-files button[title$=' → archive.dat'] .size-change");
-    expect(archive.textContent).toBe("−320 B");
-    expect(archive.classList.contains("text-added-ink")).toBe(true);
+    const archive = sidebarRow(target, "[title$=' → archive.dat']");
+    expect(archive.textContent).toContain("−320 B");
+    const delta = [...archive.querySelectorAll<HTMLElement>("span[style]")].find(span => span.textContent === "−320 B");
+    expect(delta?.style.color).toBe("var(--ui-added-ink)");
   });
   expect(commands).toHaveBeenCalledWith("compare_revisions", {
     checkout: main.path,
@@ -2261,12 +2322,13 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
     mode    : "between",
   });
   await vi.waitFor(() => {
-    const groups = target.querySelectorAll("[aria-label='Changed files'] summary");
-    expect([...groups].map(group => group.textContent.trim())).toEqual(["Source", "Tests", "Unit"]);
+    const rowGroups = sidebarTree(target)?.querySelectorAll("[role=treeitem][aria-expanded]");
+    expect(Array.from(rowGroups ?? [], row => row.getAttribute("aria-label"))).toEqual(["Source", "Tests", "Unit"]);
   });
-  const rename = element(target, "[aria-label='Changed files'] details details button");
-  expect(rename.textContent).toContain(String.raw`before\xff.txt`);
-  expect(rename.textContent).toContain("Renamed");
+  const rename = sidebarRow(target, "[title$=' → after.txt']");
+  expect(rename.title).toContain(String.raw`before\xff.txt`);
+  expect(rename.getAttribute("aria-description")).toContain(String.raw`before\xff.txt`);
+  expect(rename.querySelector("[title='Git status: renamed']")).toBeTruthy();
   rename.click();
   flushSync();
   const renamedFile = element(target, "#file-review-1");
@@ -2580,7 +2642,7 @@ it("switches from a clean worktree to a range and reviews a single commit", asyn
     checkout: main.path,
     commit  : "abc123",
   });
-  expect(element(target, "#changed-files button[title='initial.txt']")).toBeTruthy();
+  expect(sidebarRow(target, "[title='initial.txt']")).toBeTruthy();
 
   expect(target.querySelector("#worktree-review")).toBeNull();
   const newTip = "ghi789";
@@ -2962,7 +3024,7 @@ it("saves the displayed comparison and resumes shared review progress from anoth
   expect(target.querySelector<HTMLInputElement>(firstMark)?.checked).toBe(true);
   expect(element(target, "#review-progress").textContent).toBe("1 of 2 reviewed");
 
-  element(target, "[aria-label='Changed files'] button[title='two.txt']").click();
+  sidebarRow(target, "[title='two.txt']").click();
   flushSync();
   element(target, secondMark).click();
   await vi.waitFor(() => {
@@ -3041,21 +3103,23 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
 
   const target = render();
   loadWorktreePatches = true;
-  const files = "[aria-label='Changed files'] button";
   const unstagedFile = "#file-review-1";
   const mark = `${ unstagedFile } input[type=checkbox]`;
   const stage = `${ unstagedFile } button:not([data-review-disclosure])`;
   await vi.waitFor(() => {
     expect(target.querySelector(projectRow)?.textContent).toContain(main.path);
   });
-  expect(target.querySelector("#changed-files [aria-label='Changed files'] button")).toBeNull();
+  expect(sidebarTree(target)).toBeNull();
   element(target, projectRow).click();
   await vi.waitFor(() => {
     expect(displayedPatch(target)).toBe(staged.patch.trimEnd());
     expect(element(target, "#changed-files").inert).toBe(false);
   });
-  expect(element(target, files).textContent).toContain("Staged");
-  const unstagedEntry = element(target, `${ files }[aria-controls="file-review-1"]`);
+  const sharedRows = sidebarTree(target)?.querySelectorAll<HTMLElement>("[role=treeitem][title='shared.txt']");
+  const stagedEntry = sharedRows?.item(0);
+  const unstagedEntry = sharedRows?.item(1);
+  if (!stagedEntry || !unstagedEntry) throw new Error("Missing staged or unstaged patch");
+  expect(stagedEntry.textContent).toContain("Staged");
   expect(unstagedEntry.textContent).toContain("Unstaged");
   unstagedEntry.click();
   flushSync();
@@ -3091,7 +3155,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
     fingerprint: "unstaged",
   });
   expect(element(target, "[role='alert']").textContent).toBe("Review the current patch before staging.");
-  expect(element(target, `${ files }[aria-controls="file-review-1"]`).textContent).toContain("Conflicted");
+  expect(sidebarTree(target)?.querySelector("[role=treeitem][title='shared.txt'] [title=Conflicted]")).toBeTruthy();
   expect(displayedPatch(target, unstagedFile))
     .toBe("diff --cc shared.txt\n++<strong data-patch-probe>updated</strong> & text");
   const rawPane = diffPanes(element(target, unstagedFile)).at(0);
@@ -3120,7 +3184,7 @@ it("reviews separate staged and unstaged patches and refreshes the active worktr
   await chooseWorktree(target, linked.path);
   await vi.waitFor(() => {
     expect(target.textContent).toContain("No uncommitted changes.");
-    expect(target.querySelector("#changed-files [aria-label='Changed files'] button")).toBeNull();
+    expect(sidebarTree(target)).toBeNull();
   });
   expect(commands).toHaveBeenLastCalledWith("open_worktree_review", { checkout: linked.path });
   await chooseWorktree(target, main.path);
@@ -3212,8 +3276,9 @@ it("shows numbered changes and file counts, and restores the chosen split layout
     expect(unified.querySelector("img")).toBeNull();
     expect(unified.textContent).toContain('const value = "<img>";');
     expect(unified.querySelector("[data-line='3']")?.textContent).toBe("same");
-    expect(element(target, "[aria-label='Changed files'] button").textContent).toContain("+2");
-    expect(element(target, "[aria-label='Changed files'] button").textContent).toContain("-2");
+    const row = sidebarRow(target, `[title='${ file.path }']`);
+    expect(row.textContent).toContain("+2");
+    expect(row.textContent).toContain("-2");
   });
   expect(target.querySelector(".app-bar [aria-label='Diff layout']")).toBeTruthy();
   expect(target.querySelector(`${ sharedFile } input[type=checkbox]`)).toBeTruthy();
@@ -3239,7 +3304,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   expect(split()?.querySelector("[data-additions] [data-line='5']")?.textContent).toBe("extra");
   expect(split()?.textContent).toContain("No newline at end of file");
   expect(target.querySelector<HTMLInputElement>(`${ sharedFile } input[type=checkbox]`)?.checked).toBe(true);
-  expect(element(target, "[aria-label='Changed files'] [aria-pressed=true]").title).toBe(file.path);
+  expect(sidebarRow(target, "[aria-selected=true]").title).toBe(file.path);
   const filesToggle = "[aria-label='Window title bar'] [aria-controls=changed-files]";
   const filesButton = element(target, filesToggle);
   filesButton.click();
@@ -3272,7 +3337,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   });
   await vi.waitFor(() => expect(split()).toBeTruthy());
 
-  const typeEntry = element(target, "#changed-files button[title='link.png']");
+  const typeEntry = sidebarRow(target, "[title='link.png']");
   expect(typeEntry.textContent).toContain("+1");
   expect(typeEntry.textContent).toContain("-1");
   typeEntry.click();
@@ -3284,7 +3349,7 @@ it("shows numbered changes and file counts, and restores the chosen split layout
     expect(typePatch).toContain("symlink target");
   });
 
-  element(target, '#changed-files button[title="generated.txt"]').click();
+  sidebarRow(target, "[title='generated.txt']").click();
   element(target, "#file-review-2 h2 button").click();
   flushSync();
   await vi.waitFor(() => {
@@ -3335,12 +3400,14 @@ it("shows binary sizes for expanded and collapsed files and keeps image previews
     expect(preview.querySelectorAll("img")).toHaveLength(2);
     expect(preview.textContent).toContain("48 B");
     expect(preview.textContent).toContain("120 B");
-    for (const selector of ["#file-review-1", "#changed-files button[title='photo.png']"]) {
-      const delta = element(target, `${ selector } .size-change`);
-      expect(delta.textContent).toBe("+72 B");
-      expect(delta.classList.contains("text-removed-ink")).toBe(true);
-    }
-    expect(element(target, "#changed-files button[title='report.pdf'] .size-change").textContent).toBe("+1.4 KB");
+    const delta = element(target, "#file-review-1 .size-change");
+    expect(delta.textContent).toBe("+72 B");
+    expect(delta.classList.contains("text-removed-ink")).toBe(true);
+    const photoRow = sidebarRow(target, "[title='photo.png']");
+    const sidebarDeltas = [...photoRow.querySelectorAll<HTMLElement>("span[style]")];
+    const sidebarDelta = sidebarDeltas.find(span => span.textContent === "+72 B");
+    expect(sidebarDelta?.style.color).toBe("var(--ui-removed-ink)");
+    expect(sidebarRow(target, "[title='report.pdf']").textContent).toContain("+1.4 KB");
   });
   const modeChange = element(target, "#file-review-0 [aria-label='File mode change']");
   expect(modeChange.textContent).toBe("old mode 100644\nnew mode 100755");
@@ -3404,9 +3471,8 @@ it("scopes the dedicated settings screen and returns to the same review position
   element(target, projectRow).click();
   await vi.waitFor(() => expect(target.querySelector("#base")).toBeTruthy());
   await chooseBase(target, "refs/heads/main");
-  const secondFile = "[aria-label='Changed files'] button[title='two.txt']";
-  await vi.waitFor(() => expect(target.querySelector(secondFile)).toBeTruthy());
-  element(target, secondFile).click();
+  const secondFile = await vi.waitFor(() => sidebarRow(target, "[title='two.txt']"));
+  secondFile.click();
   const stream = element(target, "[aria-label='File diffs']");
   const scrollPosition = 230;
   stream.scrollTop = scrollPosition;
@@ -3475,7 +3541,7 @@ it("scopes the dedicated settings screen and returns to the same review position
   await vi.waitFor(() => expect(target.contains(screen)).toBe(false));
   expect(element(target, "[aria-label='File diffs']")).toBe(stream);
   expect(stream.scrollTop).toBe(scrollPosition);
-  expect(element(target, secondFile).getAttribute("aria-pressed")).toBe("true");
+  expect(sidebarRow(target, "[title='two.txt']").getAttribute("aria-selected")).toBe("true");
   expect(document.activeElement).toBe(gear);
 });
 
@@ -3641,10 +3707,24 @@ it("applies global layout changes to an inherited review and reopens an explicit
   await vi.waitFor(() => expect(unified()).toBeTruthy());
 });
 
-it("highlights the file reached by scrolling the diff pane", async () => {
+it.each([
+  {
+    layout: "hierarchy",
+    first : "one.txt",
+    second: "two.txt",
+  },
+  {
+    layout: "flat",
+    first : "a/one.ts",
+    second: "b/one.ts",
+  },
+])("reveals the active file in $layout when scrolling the diff pane", async ({ layout, first, second }) => {
   const shortViewportHeight = 110;
+  const shortSidebarHeight = 96;
   viewportHeight = shortViewportHeight;
-  const patches = ["one.txt", "after.txt", "two.txt"].map(path => ({
+  sidebarViewportHeight = shortSidebarHeight;
+  fileSidebarLayout = layout;
+  const patches = [first, "after.txt", second].map(path => ({
     path,
     status      : "M",
     previousPath: null,
@@ -3659,11 +3739,22 @@ it("highlights the file reached by scrolling the diff pane", async () => {
   const target = render();
   const checkout = await vi.waitFor(() => element(target, projectRow));
   checkout.click();
-  const activeFile = (): string | null => target.querySelector("[aria-label='Changed files'] [aria-pressed=true]")
+  const activeFile = (): string | null => sidebarTree(target)?.querySelector("[role=treeitem][aria-selected=true]")
     ?.getAttribute("title") ?? null;
-  await vi.waitFor(() => expect(activeFile()).toBe("one.txt"));
+  await vi.waitFor(() => expect(activeFile()).toBe(first));
+  sidebarRow(target, `[title="${ first }"]`).dispatchEvent(new KeyboardEvent("keydown", {
+    key    : "a",
+    ctrlKey: true,
+    bubbles: true,
+  }));
+  flushSync();
+  expect(activeFile()).toBe(first);
 
   const stream = element(target, "[aria-label='File diffs']");
+  const tree = sidebarTree(target);
+  if (!tree) throw new Error("Missing Files tree");
+  const sidebar = element(tree, "[data-file-tree-virtualized-scroll]");
+  stream.focus();
   function scroll(top: number): void {
     stream.scrollTop = top;
     stream.dispatchEvent(new Event("scroll"));
@@ -3672,10 +3763,20 @@ it("highlights the file reached by scrolling the diff pane", async () => {
 
   const middle = 100;
   const beyondEnd = 10_000;
+  expect(sidebar.scrollTop).toBe(0);
   scroll(middle);
-  expect(activeFile()).toBe("two.txt");
+  await vi.waitFor(() => {
+    expect(activeFile()).toBe(second);
+    if (layout === "flat") {
+      const row = sidebarRow(target, `[title="${ second }"]`);
+      expect(row.getAttribute("aria-label")).toBe("one.ts");
+      expect(row.querySelector("[data-icon-token='typescript']")).not.toBeNull();
+    }
+  });
   scroll(beyondEnd);
-  expect(activeFile()).toBe("after.txt");
+  await vi.waitFor(() => expect(activeFile()).toBe("after.txt"));
+  await vi.waitFor(() => expect(sidebar.scrollTop).toBeGreaterThan(0));
+  expect(document.activeElement).toBe(stream);
   scroll(0);
-  expect(activeFile()).toBe("one.txt");
+  await vi.waitFor(() => expect(activeFile()).toBe(first));
 });
