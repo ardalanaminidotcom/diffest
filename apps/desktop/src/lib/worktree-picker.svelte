@@ -25,7 +25,7 @@ const groups = $derived([
       value : worktree.path,
       label : worktree.branch ?? "Detached HEAD",
       detail: checkoutLabel(worktree.path),
-      hint  : worktree.path === project.mainCheckout ? "Main work tree" : "",
+      hint  : worktree.path === project.mainCheckout ? "Main worktree" : "",
       title : worktree.path,
     })),
   },

@@ -24,7 +24,7 @@ Diffest uses the Git installation on your computer. Make sure `git --version` wo
 ## Review your first changes
 
 1. Open Diffest. Click **+** beside **Projects** and choose a local Git checkout with uncommitted changes.
-2. Select **Work tree** to see staged and unstaged changes.
+2. Select **Worktree** to see staged and unstaged changes.
 3. Select a file in **Files** to jump to its diff. Use the checkbox beside the file to mark it as viewed and track what you have left to review.
 
 Use **Commit** to inspect a commit from the current branch's history. If your repository has linked worktrees, switch between them with the picker next to the project name.
