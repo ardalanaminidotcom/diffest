@@ -661,6 +661,20 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
                 })
                 .or_else(|| (branches.len() == 1).then(|| format!("refs/heads/{}", branches[0])))
         });
+    let upstream_behind = current_branch
+        .as_deref()
+        .and_then(|branch| refs.get(branch))
+        .zip(head_commit.as_deref())
+        .and_then(|((_, _, upstream), head)| {
+            let tip = refs.get(upstream).map_or(*upstream, |(tip, _, _)| *tip);
+            if tip.is_empty() || tip == head {
+                return None;
+            }
+            let range = format!("{head}..{tip}");
+            let output = git(checkout, &["rev-list", "--count", &range, "--"]).ok()?;
+            std::str::from_utf8(&output).ok()?.trim().parse().ok()
+        })
+        .unwrap_or_default();
     Ok(Revisions {
         branches,
         remote_branches: remote_branches.into_iter().map(|(_, name)| name).collect(),
@@ -673,6 +687,7 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
         current_branch,
         has_head: head_commit.is_some(),
         head_commit,
+        upstream_behind,
     })
 }
 

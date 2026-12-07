@@ -16,22 +16,26 @@ interface Properties {
   syncing: boolean;
   backgroundFetchError: string;
   canPull: boolean;
+  upstreamBehind: number;
   onaction(action: GitAction): void;
 }
 /* eslint-enable @stylistic/key-spacing */
 
-const { busy, syncing, backgroundFetchError, canPull, onaction }: Properties = $props();
+const { busy, syncing, backgroundFetchError, canPull, upstreamBehind, onaction }: Properties = $props();
+const showPull = $derived(canPull && upstreamBehind > 0);
+const incomingCommits = $derived(`${ upstreamBehind } ${ upstreamBehind === 1 ? "commit" : "commits" }`);
 const groups: ChoiceGroup[] = $derived([
   {
     choices: [
       {
         value: "fetch",
         label: "Fetch",
-        hint : "Default",
+        hint : showPull ? "" : "Default",
       },
       {
         value   : "pull",
         label   : "Pull",
+        hint    : showPull ? "Default" : "",
         disabled: !canPull,
         detail  : canPull ? "" : "Requires a checked-out branch",
       },
@@ -51,11 +55,12 @@ function select(value: string): void {
 </script>
 
 <div class="ui-split-button flex shrink-0" role="group" aria-label="Synchronize repository">
-  <Button id="fetch-branches" class="ui-split-button-main inline-flex items-center gap-1.5" disabled={busy} aria-busy={syncing}
+  <Button id={showPull ? "pull-branch" : "fetch-branches"} variant={showPull ? "primary" : "default"}
+    class="ui-split-button-main inline-flex items-center gap-1.5 whitespace-nowrap" disabled={busy} aria-busy={syncing}
     title={backgroundFetchError ? `Automatic fetch failed: ${ backgroundFetchError }` : undefined}
-    aria-describedby={backgroundFetchError ? "background-fetch-error" : undefined} onclick={() => onaction("fetch")}>
-    <Icon icon={rotateCw} class={["ui-icon", syncing && "motion-safe:animate-spin"]} aria-hidden="true" />
-    Fetch
+    aria-describedby={backgroundFetchError ? "background-fetch-error" : undefined} onclick={() => onaction(showPull ? "pull" : "fetch")}>
+    <Icon icon={showPull && !syncing ? download : rotateCw} class={["ui-icon", syncing && "motion-safe:animate-spin"]} aria-hidden="true" />
+    {showPull ? `Pull ${ incomingCommits }` : "Fetch"}
     {#if backgroundFetchError}
       <Icon icon={circleAlert} class="ui-icon text-removed-ink" aria-hidden="true" />
     {/if}
@@ -66,4 +71,5 @@ function select(value: string): void {
     {/snippet}
   </Picker>
 </div>
+<span class="sr-only" role="status">{showPull ? `${ incomingCommits } available to pull.` : ""}</span>
 <span id="background-fetch-error" class="sr-only" role="status">{backgroundFetchError ? `Automatic fetch failed: ${ backgroundFetchError }` : ""}</span>

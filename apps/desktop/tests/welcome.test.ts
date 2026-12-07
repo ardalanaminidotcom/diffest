@@ -624,6 +624,120 @@ it("reports a background fetch failure by the Git controls and clears it on the 
   expect(target.querySelector("button[value='refs/remotes/origin/recovered']")).toBeTruthy();
 });
 
+it("promotes Pull when auto-fetch finds incoming commits and restores Fetch after pulling", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  gitFetchSettings.mockResolvedValue({
+    globalSeconds : 60,
+    projectSeconds: {},
+  });
+  const initial = {
+    ...mainRevisions,
+    upstreamBehind: 0,
+  };
+  const fetching = Promise.withResolvers<typeof initial>();
+  const fetch = vi.fn().mockReturnValueOnce(fetching.promise)
+    .mockResolvedValue({
+      ...initial,
+      upstreamBehind: 3,
+    });
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project];
+    if (command === "fetch_revisions") return fetch();
+    return initial;
+  });
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  const primary = await vi.waitFor(() => element(target, "#fetch-branches"));
+  fetching.resolve({
+    ...initial,
+    upstreamBehind: 1,
+  });
+  await vi.waitFor(() => expect(primary.textContent.trim()).toBe("Pull 1 commit"));
+  element(target, "#git-actions").click();
+  flushSync();
+  expect(element(target, "#git-actions-options [value=fetch]").textContent).toContain("Fetch");
+  element(target, "#git-actions").click();
+
+  const tickMilliseconds = 60_000;
+  await vi.advanceTimersByTimeAsync(tickMilliseconds);
+  await vi.waitFor(() => expect(primary.textContent.trim()).toBe("Pull 3 commits"));
+  primary.click();
+  await vi.waitFor(() => expect(primary.textContent.trim()).toBe("Fetch"));
+  expect(revisionCommands).toHaveBeenCalledWith("pull_revisions", {
+    checkout: main.path,
+    rebase  : false,
+  });
+});
+
+it("uses the active worktree's incoming count when HEAD changes as a shared fetch finishes", async () => {
+  gitFetchSettings.mockResolvedValue({
+    globalSeconds : 60,
+    projectSeconds: {},
+  });
+  const initial = {
+    ...mainRevisions,
+    upstreamBehind: 0,
+  };
+  const topic = {
+    ...initial,
+    currentBranch: "refs/heads/topic",
+  };
+  const switched = {
+    ...topic,
+    currentBranch: "refs/heads/other-topic",
+  };
+  const updated = {
+    ...switched,
+    upstreamBehind: 2,
+  };
+  let watcher: Channel<null> | undefined;
+  let changedHead = false;
+  worktreeWatchCommands.mockImplementation(async (command, parameters) => {
+    if (command === "watch_worktree" && parameters.checkout === linked.path) {
+      const onChange: unknown = parameters.onChange;
+      if (onChange instanceof Channel) watcher = onChange;
+    }
+    if (command === "refresh_worktree_head" && changedHead) return switched;
+    return null;
+  });
+  const fetching = Promise.withResolvers<typeof initial>();
+  const reading = Promise.withResolvers<typeof topic>();
+  const readTopic = vi.fn().mockReturnValueOnce(topic)
+    .mockReturnValueOnce(reading.promise)
+    .mockReturnValue(updated);
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project];
+    if (command === "fetch_revisions") return fetching.promise;
+    if (command === "open_worktree" && parameters.checkout === linked.path) return readTopic();
+    return initial;
+  });
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  await chooseWorktree(target, linked.path);
+  await vi.waitFor(() => expect(element(target, "#branch-picker").title).toBe("topic"));
+  fetching.resolve({
+    ...initial,
+    upstreamBehind: 5,
+  });
+  await vi.waitFor(() => {
+    expect(readTopic).toHaveBeenCalledTimes(2);
+    expect(watcher).toBeDefined();
+  });
+  changedHead = true;
+  watcher?.onmessage(null);
+  await vi.waitFor(() => expect(element(target, "#branch-picker").title).toBe("other-topic"));
+  reading.resolve(updated);
+  await vi.waitFor(() => expect(element(target, "#pull-branch").textContent.trim()).toBe("Pull 2 commits"));
+  expect(revisionCommands.mock.calls.filter(([command]) => command === "fetch_revisions")).toHaveLength(1);
+});
+
 it("retries manually when a shared background fetch fails", async () => {
   const interval = 60;
   gitFetchSettings.mockResolvedValue({
