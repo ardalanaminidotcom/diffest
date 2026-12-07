@@ -1,5 +1,5 @@
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { FileGroups } from "./category-settings.js";
+import type { FileGroups, FileSidebarLayout } from "./category-settings.js";
 import { type Directory, directoryTree } from "./file-hierarchy.js";
 
 interface ReviewTreeRow {
@@ -9,6 +9,7 @@ interface ReviewTreeRow {
   viewedLabel: string;
   indices: number[];
   index?: number;
+  directory?: string;
 }
 
 interface ReviewTreeData {
@@ -37,7 +38,7 @@ function uniqueSegment(name: string, siblings: Set<string>): string {
   return segment;
 }
 
-function reviewTreeData(groups: FileGroups, paths: string[]): ReviewTreeData {
+function reviewTreeData(groups: FileGroups, paths: string[], layout: FileSidebarLayout): ReviewTreeData {
   const treePaths: string[] = [];
   const rows = new Map<string, ReviewTreeRow>();
   const fileKeys: string[] = [];
@@ -48,6 +49,23 @@ function reviewTreeData(groups: FileGroups, paths: string[]): ReviewTreeData {
 
     // Explicit directory paths keep review group boundaries out of compact filesystem chains.
     if (row.kind !== "folder") treePaths.push(key);
+  }
+
+  function addFile(index: number, parent: string, siblings: Set<string>): void {
+    const title = paths[index] ?? "";
+    const slash = title.lastIndexOf("/");
+    const name = title.slice(slash + 1);
+    const key = `${ parent }${ uniqueSegment(name, siblings) }`;
+    fileKeys[index] = key;
+    add(key, {
+      kind       : "file",
+      name,
+      title,
+      viewedLabel: title,
+      indices    : [index],
+      index,
+      directory  : layout === "flat" && slash > 0 ? title.slice(0, slash) : "",
+    });
   }
 
   function addDirectory(directory: Directory, { key: parent, group, path, siblings }: TreeBranch): void {
@@ -68,20 +86,15 @@ function reviewTreeData(groups: FileGroups, paths: string[]): ReviewTreeData {
         siblings: new Set(),
       });
     }
-    for (const index of directory.files) {
-      const title = paths[index] ?? "";
-      const name = title.slice(title.lastIndexOf("/") + 1);
-      const key = `${ parent }${ uniqueSegment(name, siblings) }`;
-      fileKeys[index] = key;
-      add(key, {
-        kind       : "file",
-        name,
-        title,
-        viewedLabel: title,
-        indices    : [index],
-        index,
-      });
+    for (const index of directory.files) addFile(index, parent, siblings);
+  }
+
+  function addGroupFiles(indices: number[], branch: TreeBranch): void {
+    if (layout === "hierarchy") {
+      addDirectory(directoryTree(paths, indices), branch);
+      return;
     }
+    for (const index of indices) addFile(index, branch.key, branch.siblings);
   }
 
   for (const [category, subgroups] of groups) {
@@ -96,7 +109,7 @@ function reviewTreeData(groups: FileGroups, paths: string[]): ReviewTreeData {
     });
     for (const [subcategory, indices] of subgroups) {
       if (!subcategory) {
-        addDirectory(directoryTree(paths, indices), {
+        addGroupFiles(indices, {
           key  : categoryKey,
           group: category,
           path : "",
@@ -113,7 +126,7 @@ function reviewTreeData(groups: FileGroups, paths: string[]): ReviewTreeData {
         viewedLabel: label,
         indices,
       });
-      addDirectory(directoryTree(paths, indices), {
+      addGroupFiles(indices, {
         key     : subcategoryKey,
         group   : label,
         path    : "",

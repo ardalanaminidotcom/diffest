@@ -244,12 +244,6 @@ importers:
         specifier: 2.14.1
         version: 2.14.1
     devDependencies:
-      '@iconify-icons/devicon':
-        specifier: 2.0.25
-        version: 2.0.25
-      '@iconify-icons/logos':
-        specifier: 2.0.8
-        version: 2.0.8
       '@iconify-icons/lucide':
         specifier: 2.0.38
         version: 2.0.38
@@ -476,12 +470,6 @@ packages:
   '@humanwhocodes/retry@0.4.3':
     resolution: {integrity: sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ==}
     engines: {node: '>=18.18'}
-
-  '@iconify-icons/devicon@2.0.25':
-    resolution: {integrity: sha512-CqSC8MMeU7TZCRVtYaEMvOSkLnNUSqBHPttvfPOKZWdh8HblrbieftoOcNdd526DqWl4u+EQ0LhLnaOhUSSqNw==}
-
-  '@iconify-icons/logos@2.0.8':
-    resolution: {integrity: sha512-bSyN4dgRCQl70JTY9uRjl+YHhTJNhq9JGltGJmhf7rAce3GMAU1JZwLYJiZuoB1YAwVOGDHTbtARZhgd7v7ERg==}
 
   '@iconify-icons/lucide@2.0.38':
     resolution: {integrity: sha512-j3CF67Ft4vykOplD6yz+32mfggVLMte35sEmFtApEWhliIRA1DPIpLNtxMR3N5ZHPKOBZxoZ8cRpqNNl9uWz9g==}
@@ -3600,14 +3588,6 @@ snapshots:
   '@humanwhocodes/module-importer@1.0.1': {}
 
   '@humanwhocodes/retry@0.4.3': {}
-
-  '@iconify-icons/devicon@2.0.25':
-    dependencies:
-      '@iconify/types': 2.0.0
-
-  '@iconify-icons/logos@2.0.8':
-    dependencies:
-      '@iconify/types': 2.0.0
 
   '@iconify-icons/lucide@2.0.38':
     dependencies:

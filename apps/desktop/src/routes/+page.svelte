@@ -31,7 +31,6 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { type Update, check as checkUpdate } from "@tauri-apps/plugin-updater";
 import { onMount, tick, untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
-import CategorizedFileTree from "../lib/categorized-file-tree.svelte";
 import {
   type Categorization,
   type CategoryRuleDraft,
@@ -40,10 +39,8 @@ import {
   groupFiles,
 } from "../lib/category-settings.js";
 import CategorySettings from "../lib/category-settings.svelte";
-import { type FileDetails, fileDetailsSource, fileName, fileSizeChange } from "../lib/file-details.js";
+import { type FileDetails, fileDetailsSource, fileSizeChange } from "../lib/file-details.js";
 import { directoryTree, hierarchyOrder } from "../lib/file-hierarchy.js";
-import { fileIcon } from "../lib/file-icons.js";
-import FileSizeChange from "../lib/file-size-change.svelte";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { parseReviewPatch } from "../lib/patch.js";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
@@ -56,26 +53,9 @@ import SidebarResizer from "../lib/sidebar-resizer.svelte";
 import Button from "../lib/ui/button.svelte";
 import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
 import Picker from "../lib/ui/picker.svelte";
-import ViewedCheckbox from "../lib/ui/viewed-checkbox.svelte";
 import WindowTitleBar from "../lib/window-title-bar.svelte";
 import WorkspaceBrand from "../lib/workspace-brand.svelte";
 import WorktreePicker from "../lib/worktree-picker.svelte";
-
-const statusColors: Record<string, string> = {
-  A: "text-added-ink",
-  D: "text-removed-ink",
-  M: "text-modified-ink",
-  U: "text-removed-ink",
-};
-
-const statusLabels: Record<string, string> = {
-  A: "Added",
-  D: "Deleted",
-  M: "Modified",
-  R: "Renamed",
-  T: "Type changed",
-  U: "Conflicted",
-};
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 type OpenReview
@@ -1521,8 +1501,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           </div>
         {/if}
         <div class="col-start-2 row-start-1 flex min-h-0 min-w-0 justify-end overflow-clip">
-          <aside id="changed-files" class={["box-border w-[max(100%,var(--files-width))] flex-none overflow-auto overscroll-none border-s border-divider bg-surface",
-            fileSidebarLayout === "hierarchy" && "flex flex-col"]} aria-label="File sidebar" inert={filesCollapsed}>
+          <aside id="changed-files" class="box-border flex w-[max(100%,var(--files-width))] flex-none flex-col overflow-auto overscroll-none
+            border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
             <ReviewSelector tab={reviewTab} {revisions} {range} checkout={activeCheckout}
               commit={selectedCommit} {commitHistory} {historyVersion} patches={worktreeReview}
               onhistorypages={pages => {
@@ -1552,66 +1532,12 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                   aria-label="Review progress" value={reviewedFileCount} max={files.length}></progress>
               {/if}
             </header>
-            {#if fileSidebarLayout === "hierarchy" && files.length}
+            {#if files.length}
               {#key reviewSession}
-                <ReviewFileTree {groups} {paths} {files} worktree={worktreeReview} {patchSummaries} {sizeChange}
-                  selected={selectedIndex} viewed={viewedIndices} disabled={busy || comparisonUpdate === "branch_deleted"}
+                <ReviewFileTree layout={fileSidebarLayout} {groups} {paths} {files} worktree={worktreeReview} {patchSummaries}
+                  {sizeChange} selected={selectedIndex} viewed={viewedIndices} disabled={busy || comparisonUpdate === "branch_deleted"}
                   onselect={jumpToFile} onreview={setFilesViewed} />
               {/key}
-            {:else}
-            <CategorizedFileTree {groups} {patchSummaries} viewed={viewedIndices}
-              disabled={busy || comparisonUpdate === "branch_deleted"} onreview={setFilesViewed}>
-              {#snippet entry(index)}
-                {@const file = files[index]}
-                {@const worktreePatch = worktreeReview?.[index]}
-                {@const checked = worktreePatch?.reviewed ?? reviewedFiles.has(index)}
-                {@const counts = patchSummaries[index]}
-                {@const delta = counts.binary ? sizeChange(index) : null}
-                {@const directory = file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")))}
-                {@const name = fileName(file.path)}
-                {@const icon = fileIcon(name)}
-                {@const staging = worktreePatch && (worktreePatch.side === "staged" ? "Staged" : "Unstaged")}
-                <div class={["flex min-w-0 items-center gap-1 rounded-(--ui-control-radius) border pe-1",
-                  selectedIndex === index ? "border-selection-border bg-selection" : "border-transparent"]}>
-                  <Button variant="row" class="relative flex min-w-0 flex-1 items-center gap-1 border-transparent px-1 py-0.5
-                      aria-pressed:border-transparent aria-pressed:bg-transparent aria-pressed:text-foreground"
-                    aria-pressed={selectedIndex === index}
-                    title={file.previousPath ? `${ file.previousPath } → ${ file.path }` : file.path}
-                    aria-controls={`file-review-${ index }`} onclick={() => jumpToFile(index)}>
-                    <span class={["w-[1em] flex-none font-mono text-[0.76rem]/[normal]", statusColors[file.status] ?? "text-muted"]}
-                      aria-hidden="true">{file.status}</span>
-                    <span class="sr-only">{statusLabels[file.status] ?? file.status}</span>
-                    {#if file.previousPath}<span class="sr-only">From {file.previousPath}</span>{/if}
-                    <Icon {icon} class="ui-icon text-foreground" aria-hidden="true" />
-                    <span class="min-w-0 flex-1">
-                      <span class="flex min-w-0 items-baseline gap-1">
-                        <strong class="truncate text-[0.92rem] font-[650]">{name}</strong>
-                        {#if staging && !directory}
-                          <span class="shrink-0 text-[0.75rem] text-muted">{staging}</span>
-                        {/if}
-                      </span>
-                      {#if directory}
-                        <small class="block truncate text-[0.78rem] text-muted">
-                          {#if staging}{staging}<span aria-hidden="true">{" · "}</span>{/if}{directory}
-                        </small>
-                      {/if}
-                    </span>
-                    <span class="ms-auto flex min-w-8 shrink-0 justify-end gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums compact:gap-[0.16rem]">
-                      {#if delta !== null}
-                        <FileSizeChange {delta} />
-                      {:else}
-                        {#if counts.added}<span class="text-added-ink">+{counts.added.toLocaleString("en")}</span>{/if}
-                        {#if counts.removed}<span class="text-removed-ink">-{counts.removed.toLocaleString("en")}</span>{/if}
-                      {/if}
-                    </span>
-                  </Button>
-                  {#if worktreePatch || comparison}
-                    <ViewedCheckbox label={`${ file.path }${ staging ? ` (${ staging })` : "" }`} {checked}
-                      disabled={busy || comparisonUpdate === "branch_deleted"} onchange={viewed => setFilesViewed([index], viewed)} />
-                  {/if}
-                </div>
-              {/snippet}
-            </CategorizedFileTree>
             {/if}
           </aside>
         </div>

@@ -1760,9 +1760,12 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   element(target, flat).click();
   await vi.waitFor(() => expect(element(target, flat).getAttribute("aria-pressed")).toBe("true"));
   element(target, "button[aria-label='Back to Review']").click();
-  const nestedFile = "nav[aria-label='Changed files'] button[title='a/nested/one.txt'] small";
-  await vi.waitFor(() => expect(element(target, nestedFile).textContent).toBe("Unstaged · a/nested"));
-  expect(sidebarTree(target)).toBeNull();
+  await vi.waitFor(() => {
+    const nestedFile = sidebarRow(target, "[title='a/nested/one.txt']");
+    expect(nestedFile.querySelector("[data-review-directory]")?.getAttribute("data-review-directory"))
+      .toBe("Unstaged · a/nested");
+    expect(sidebarTree(target)?.querySelector("[role=treeitem][title='a']")).toBeNull();
+  });
   const sourceViewed = target.querySelector<HTMLInputElement>("input[aria-label='Viewed: Source']");
   expect(sourceViewed?.checked).toBe(true);
   revisionCommands.mockResolvedValueOnce(patches.map(patch => ({
@@ -1775,6 +1778,13 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     checkout   : project.mainCheckout,
     fingerprint: "a/nested/one.txt",
     reviewed   : false,
+  });
+
+  sidebarRow(target, "[aria-label=Source]").click();
+  await vi.waitFor(() => {
+    expect(sidebarRow(target, "[aria-label=Source]").getAttribute("aria-expanded")).toBe("false");
+    expect(sidebarRow(target, "[aria-label=Tests]").querySelector("[data-review-directory]")).toBeNull();
+    expect(sidebarRow(target, "[title='after.txt']").querySelector("[data-review-directory]")).toBeNull();
   });
 });
 
@@ -3258,12 +3268,24 @@ it("applies global layout changes to an inherited review and reopens an explicit
   await vi.waitFor(() => expect(unified()).toBeTruthy());
 });
 
-it("reveals the file reached by scrolling the diff pane without moving focus", async () => {
+it.each([
+  {
+    layout: "hierarchy",
+    first : "one.txt",
+    second: "two.txt",
+  },
+  {
+    layout: "flat",
+    first : "a/one.ts",
+    second: "b/one.ts",
+  },
+])("reveals the active file in $layout when scrolling the diff pane", async ({ layout, first, second }) => {
   const shortViewportHeight = 110;
   const shortSidebarHeight = 96;
   viewportHeight = shortViewportHeight;
   sidebarViewportHeight = shortSidebarHeight;
-  const patches = ["one.txt", "after.txt", "two.txt"].map(path => ({
+  fileSidebarLayout = layout;
+  const patches = [first, "after.txt", second].map(path => ({
     path,
     status      : "M",
     previousPath: null,
@@ -3280,14 +3302,14 @@ it("reveals the file reached by scrolling the diff pane without moving focus", a
   checkout.click();
   const activeFile = (): string | null => sidebarTree(target)?.querySelector("[role=treeitem][aria-selected=true]")
     ?.getAttribute("title") ?? null;
-  await vi.waitFor(() => expect(activeFile()).toBe("one.txt"));
-  sidebarRow(target, "[title='one.txt']").dispatchEvent(new KeyboardEvent("keydown", {
+  await vi.waitFor(() => expect(activeFile()).toBe(first));
+  sidebarRow(target, `[title="${ first }"]`).dispatchEvent(new KeyboardEvent("keydown", {
     key    : "a",
     ctrlKey: true,
     bubbles: true,
   }));
   flushSync();
-  expect(activeFile()).toBe("one.txt");
+  expect(activeFile()).toBe(first);
 
   const stream = element(target, "[aria-label='File diffs']");
   const tree = sidebarTree(target);
@@ -3304,11 +3326,18 @@ it("reveals the file reached by scrolling the diff pane without moving focus", a
   const beyondEnd = 10_000;
   expect(sidebar.scrollTop).toBe(0);
   scroll(middle);
-  await vi.waitFor(() => expect(activeFile()).toBe("two.txt"));
+  await vi.waitFor(() => {
+    expect(activeFile()).toBe(second);
+    if (layout === "flat") {
+      const row = sidebarRow(target, `[title="${ second }"]`);
+      expect(row.getAttribute("aria-label")).toBe("one.ts");
+      expect(row.querySelector("[data-icon-token='typescript']")).not.toBeNull();
+    }
+  });
   scroll(beyondEnd);
   await vi.waitFor(() => expect(activeFile()).toBe("after.txt"));
   await vi.waitFor(() => expect(sidebar.scrollTop).toBeGreaterThan(0));
   expect(document.activeElement).toBe(stream);
   scroll(0);
-  await vi.waitFor(() => expect(activeFile()).toBe("one.txt"));
+  await vi.waitFor(() => expect(activeFile()).toBe(first));
 });

@@ -1,6 +1,6 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { FileGroups } from "./category-settings.js";
+import type { FileGroups, FileSidebarLayout } from "./category-settings.js";
 import type { ReviewPatch } from "./patch.js";
 import type { ChangedFile, WorktreePatch } from "./revisions.js";
 import folder from "@iconify-icons/lucide/folder";
@@ -13,6 +13,7 @@ import { type ReviewTreeData, type ReviewTreeRow, reviewTreeData } from "./revie
 import ViewedCheckbox from "./ui/viewed-checkbox.svelte";
 
 interface Properties {
+  layout: FileSidebarLayout;
   groups: FileGroups;
   paths: string[];
   files: ChangedFile[];
@@ -29,6 +30,7 @@ interface Properties {
 interface MountedTree {
   tree: FileTree;
   data: ReviewTreeData;
+  scheduleRows?(): void;
 }
 
 interface ViewedControl {
@@ -39,9 +41,10 @@ interface ViewedControl {
 }
 
 const {
-  groups, paths, files, worktree, patchSummaries, selected, viewed, disabled, sizeChange, onselect, onreview,
+  layout, groups, paths, files, worktree, patchSummaries, selected, viewed, disabled, sizeChange, onselect, onreview,
 }: Properties = $props();
-const itemHeight = 32;
+const hierarchyItemHeight = 32;
+const flatItemHeight = 40;
 const checkboxInset = 6;
 const statusByCode: Readonly<Record<string, GitStatus>> = {
   A: "added",
@@ -59,7 +62,7 @@ let syncingSelection = false;
 // Review toggles replace the patch objects. Keep expansion and scroll when the paths and groups match.
 const structure = $derived.by(() => {
   const categories = [...groups].map(([category, subgroups]) => [category, [...subgroups]]);
-  return JSON.stringify([paths, categories]);
+  return JSON.stringify([layout, paths, categories]);
 });
 
 function stagingLabel(index: number): string | undefined {
@@ -82,13 +85,14 @@ function decoration(row: ReviewTreeRow): FileTreeRowDecoration | null {
   let tooltip = "";
   if (typeof index === "number") {
     const staging = stagingLabel(index);
-    if (staging) append(staging, "--ui-muted");
+    const metadataStaging = row.directory ? "" : staging;
+    if (metadataStaging) append(metadataStaging, "--ui-muted");
     const delta = patchSummaries[index]?.binary ? sizeChange(index) : null;
     if (delta !== null) {
       const color = delta < 0 ? "--ui-added-ink" : delta > 0 ? "--ui-removed-ink" : "--ui-muted";
       append(formatSizeChange(delta), color);
       const exact = `Net file size change: ${ formatSizeChange(delta, true) }`;
-      tooltip = staging ? `${ staging }, ${ exact }` : exact;
+      tooltip = metadataStaging ? `${ metadataStaging }, ${ exact }` : exact;
     }
     if (files[index]?.status === "T") append("T", "--ui-muted");
   }
@@ -128,7 +132,10 @@ function folderImage(icon: typeof folder): string {
   return `url("data:image/svg+xml,${ encodeURIComponent(svg) }")`;
 }
 
-function followRows(viewport: HTMLElement, data: ReviewTreeData): () => void {
+function followRows(viewport: HTMLElement, data: ReviewTreeData): {
+  schedule(): void;
+  stop(): void;
+} {
   let frame = 0;
   const position = (): void => {
     frame = 0;
@@ -142,10 +149,22 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): () => void {
       if (!row) continue;
       element.dataset.reviewKind = row.kind;
       const index = row.index;
+      const staging = typeof index === "number" ? stagingLabel(index) : "";
       const before = typeof index === "number" ? files[index]?.previousPath : null;
       const title = before ? `${ before } → ${ row.title }` : row.title;
       if (element.title !== title) element.title = title;
-      element.toggleAttribute("data-review-staging", typeof index === "number" && Boolean(stagingLabel(index)));
+      element.toggleAttribute("data-review-staging", Boolean(staging && !row.directory));
+
+      // Pierre reuses row elements when the visible range changes.
+      const content = element.querySelector("[data-item-section='content']");
+      const attribute = "data-review-directory";
+      if (row.directory) {
+        const subtitle = staging ? `${ staging } · ${ row.directory }` : row.directory;
+        if (content?.getAttribute(attribute) !== subtitle) content?.setAttribute(attribute, subtitle);
+      } else {
+        content?.removeAttribute(attribute);
+      }
+
       if ("ariaControlsElements" in element) {
         const diff = typeof index === "number" ? element.ownerDocument.querySelector(`#file-review-${ index }`) : null;
         if ((element.ariaControlsElements?.[0] ?? null) !== diff) element.ariaControlsElements = diff ? [diff] : null;
@@ -154,7 +173,8 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): () => void {
       const annotation = element.querySelector<HTMLElement>("[data-item-section='decoration'] [title]")?.title;
       const status = typeof index === "number" && files[index]?.status === "T" ? "Type changed" : git;
       const filePath = typeof index === "number" && title !== row.name ? title : "";
-      element.setAttribute("aria-description", [filePath, status, annotation].filter(Boolean).join(", "));
+      const description = [filePath, status, row.directory && staging, annotation].filter(Boolean).join(", ");
+      element.setAttribute("aria-description", description);
 
       const bounds = element.getBoundingClientRect();
       const halfHeight = bounds.height / 2;
@@ -188,11 +208,14 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): () => void {
 
   // Read and mark the initial rows before the first paint, then follow virtualized and sticky rows.
   position();
-  return () => {
-    globalThis.cancelAnimationFrame(frame);
-    observer.disconnect();
-    resize.disconnect();
-    viewport.removeEventListener("scroll", schedule);
+  return {
+    schedule,
+    stop() {
+      globalThis.cancelAnimationFrame(frame);
+      observer.disconnect();
+      resize.disconnect();
+      viewport.removeEventListener("scroll", schedule);
+    },
   };
 }
 
@@ -201,7 +224,8 @@ $effect(() => {
   const container = host;
   const overlay = viewedLayer;
   return untrack(() => {
-    const data = reviewTreeData(groups, paths);
+    const data = reviewTreeData(groups, paths, layout);
+    const itemHeight = layout === "flat" ? flatItemHeight : hierarchyItemHeight;
     const positions = new Map([...data.rows.keys()].map((key, index) => [key, index]));
     const initial = data.fileKeys[selected];
     const tree = new FileTree({
@@ -227,7 +251,7 @@ $effect(() => {
     hostElement?.style.setProperty("--review-folder-icon", folderImage(folder));
     hostElement?.style.setProperty("--review-open-folder-icon", folderImage(folderOpen));
     const viewport = hostElement?.shadowRoot?.querySelector<HTMLElement>("[data-file-tree-virtualized-scroll]");
-    const stop = viewport && followRows(viewport, data);
+    const rows = viewport && followRows(viewport, data);
     const activateFile = (event: Event): void => {
       if (event instanceof globalThis.KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
       const target = event.target;
@@ -256,9 +280,10 @@ $effect(() => {
     mounted = {
       tree,
       data,
+      scheduleRows: rows?.schedule,
     };
     return () => {
-      stop?.();
+      rows?.stop();
       viewport?.removeEventListener("click", activateFile, true);
       viewport?.removeEventListener("keydown", activateFile, true);
       overlay.removeEventListener("wheel", scrollViewed);
@@ -306,6 +331,9 @@ $effect(() => {
     if (annotation) decorations.set(path, annotation);
   }
   tree.setRowDecoration(({ item }) => decorations.get(item.path) ?? null);
+
+  // Worktree staging labels can change while the file and its decoration stay the same.
+  mounted.scheduleRows?.();
 });
 </script>
 

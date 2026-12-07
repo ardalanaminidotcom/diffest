@@ -17,8 +17,6 @@
     "tauri": "tauri"
   },
   "devDependencies": {
-    "@iconify-icons/devicon": "2.0.25",
-    "@iconify-icons/logos": "2.0.8",
     "@iconify-icons/lucide": "2.0.38",
     "@iconify/svelte": "5.2.4",
     "@sveltejs/adapter-static": "3.0.11",

@@ -135,4 +135,4 @@ function hydrateReviewDiff(diff: FileDiffMetadata, { before, after }: FileDetail
 }
 
 export { hydrateReviewDiff, parseReviewPatch };
-export type { PatchSummary, ReviewPatch };
+export type { ReviewPatch };
