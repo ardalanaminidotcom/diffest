@@ -73,6 +73,8 @@ const gitFetchSettings = vi.fn();
 const defaultViewportHeight = 700;
 let viewportHeight = defaultViewportHeight;
 beforeEach(() => {
+  localStorage.clear();
+
   // Happy DOM does not lay out the scroll viewport.
   const width = 900;
   viewportHeight = defaultViewportHeight;
@@ -856,12 +858,240 @@ const websiteProject = {
   ],
 };
 
+it("reopens the last project and worktree in its previous review mode", async () => {
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project, websiteProject];
+    if (command === "open_worktree") return mainRevisions;
+    return null;
+  });
+  const first = render();
+  const row = await vi.waitFor(() => element(first, "#project-open-1"));
+  row.click();
+  await chooseWorktree(first, linked.path);
+  const worktreeTab = "#review-tab-worktree";
+  await vi.waitFor(() => expect(element(first, worktreeTab).getAttribute("aria-disabled")).toBe("false"));
+  element(first, worktreeTab).click();
+  await vi.waitFor(() => expect(element(first, worktreeTab).getAttribute("aria-selected")).toBe("true"));
+
+  const reopened = render();
+  await vi.waitFor(() => {
+    expect(element(reopened, "#project-open-1").getAttribute("aria-current")).toBe("true");
+    expect(element(reopened, "#worktree-picker").textContent).toContain("demo-worktree");
+    expect(element(reopened, worktreeTab).getAttribute("aria-selected")).toBe("true");
+  });
+});
+
 function projectAction(target: HTMLElement, name: string, action: string): void {
   const trigger = element(target, `button[aria-label="Actions for ${ name }"]`);
   trigger.click();
   flushSync();
   element(target, `#${ trigger.getAttribute("aria-controls") } button[value="${ action }"]`).click();
 }
+
+it("keeps each project's Range review when switching, closing, and relaunching", async () => {
+  const second = "#project-open-2";
+  const targetBranch = "refs/heads/topic";
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project, websiteProject];
+    if (command === "open_worktree") return mainRevisions;
+    if (command === "compare_revisions") {
+      return {
+        baseLabel  : "HEAD",
+        targetLabel: parameters?.target,
+        base       : "current",
+        start      : "current",
+        end        : "topic",
+        files      : [],
+        update     : "current",
+      };
+    }
+    return null;
+  });
+  const target = render();
+  const first = await vi.waitFor(() => element(target, "#project-open-1"));
+  first.click();
+  await vi.waitFor(() => expect(element(target, "#target").getAttribute("aria-disabled")).toBe("false"));
+  selectPickerOption(target, "#target", targetBranch);
+  await vi.waitFor(() => expect(element(target, "#target").textContent).toContain("topic"));
+  element(target, second).click();
+  await vi.waitFor(() => {
+    expect(element(target, second).getAttribute("aria-current")).toBe("true");
+    expect(element(target, "#target").textContent).toContain("Choose a branch");
+  });
+  first.click();
+  await vi.waitFor(() => expect(element(target, "#target").textContent).toContain("topic"));
+
+  projectAction(target, "demo", "close");
+  await vi.waitFor(() => expect(target.querySelector("#worktree-picker")).toBeNull());
+  expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "save_project_sidebar")).toBe(false);
+  first.click();
+  await vi.waitFor(() => expect(element(target, "#target").textContent).toContain("topic"));
+
+  element(target, second).click();
+  await vi.waitFor(() => expect(element(target, second).getAttribute("aria-current")).toBe("true"));
+  projectAction(target, "website", "close");
+  await vi.waitFor(() => expect(target.querySelector("#worktree-picker")).toBeNull());
+  const reopened = render();
+  await vi.waitFor(() => {
+    expect(element(reopened, second).getAttribute("aria-current")).toBe("true");
+    expect(element(reopened, "#target").textContent).toContain("Choose a branch");
+  });
+});
+
+const branchDeletionScenarios = ["on disk", "during the startup fetch"];
+it.each(branchDeletionScenarios)("reopens Range when its saved target disappears %s", async (deletion) => {
+  let branchExists = true;
+  const remote = "origin/release";
+  const fetch = Promise.withResolvers<typeof mainRevisions>();
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") {
+      return {
+        ...mainRevisions,
+        remoteBranches: branchExists || deletion === "during the startup fetch" ? [remote] : [],
+      };
+    }
+    if (command === "fetch_revisions") return fetch.promise;
+    if (command === "compare_revisions") {
+      return {
+        baseLabel  : "HEAD",
+        targetLabel: remote,
+        files      : [],
+        update     : "current",
+      };
+    }
+    return null;
+  });
+  const target = render();
+  const row = await vi.waitFor(() => element(target, "#project-open-1"));
+  row.click();
+  await vi.waitFor(() => expect(element(target, "#target").getAttribute("aria-disabled")).toBe("false"));
+  selectPickerOption(target, "#target", `refs/remotes/${ remote }`);
+  await vi.waitFor(() => expect(element(target, "#target").textContent).toContain(remote));
+  projectAction(target, "demo", "close");
+  await vi.waitFor(() => expect(target.querySelector("#target")).toBeNull());
+
+  branchExists = false;
+  if (deletion === "during the startup fetch") {
+    const fetchSeconds = 60;
+    gitFetchSettings.mockResolvedValue({
+      globalSeconds : fetchSeconds,
+      projectSeconds: {},
+    });
+  }
+  const reopened = render();
+  if (deletion === "during the startup fetch") {
+    await vi.waitFor(() => expect(element(reopened, "#target").textContent).toContain(remote));
+    fetch.resolve(mainRevisions);
+  }
+  await vi.waitFor(() => {
+    expect(element(reopened, "#review-tab-range").getAttribute("aria-selected")).toBe("true");
+    expect(element(reopened, "#base").textContent).toContain("HEAD");
+    expect(element(reopened, "#target").textContent).toContain("Choose a branch");
+    expect(element(reopened, "[role=alert]").textContent).toContain("saved comparison branch is unavailable");
+  });
+  const comparisons = revisionCommands.mock.calls.filter(([command]) => command === "compare_revisions");
+  expect(comparisons).toHaveLength(deletion === "on disk" ? 1 : 2);
+});
+
+it("returns to the same commit, diff layout, file, and scroll position after reopening", async () => {
+  const shortViewport = 120;
+  viewportHeight = shortViewport;
+  const latest = {
+    id       : "recent",
+    subject  : "Recent changes",
+    author   : "Alex Rivera",
+    timestamp: null,
+  };
+  const older = {
+    ...latest,
+    id     : "older",
+    subject: "Older changes",
+  };
+  const lineCount = 60;
+  const added = Array.from({ length: lineCount }, (_, index) => `+ line ${ index }`).join("\n");
+  let canReadCommit = true;
+  const changedFiles = ["first.txt", "pnpm-lock.yaml"].map(path => ({
+    status      : "A",
+    path,
+    previousPath: null,
+    patch       : `@@ -0,0 +1,${ lineCount } @@\n${ added }\n`,
+  }));
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") return revisions;
+    if (command === "open_commit_history") {
+      return {
+        tip          : latest.id,
+        total        : 2,
+        offset       : 0,
+        pageSize     : 100,
+        selectedIndex: parameters?.selected === older.id ? 1 : null,
+        commits      : [latest, older],
+      };
+    }
+    if (command === "open_commit") {
+      if (!canReadCommit) throw new Error("Git is temporarily unavailable");
+
+      return {
+        baseLabel  : "Parent",
+        targetLabel: "Commit",
+        mode       : "between",
+        start      : "parent",
+        end        : parameters?.commit,
+        files      : changedFiles,
+        update     : "current",
+      };
+    }
+    return null;
+  });
+  const target = render();
+  const projectButton = await vi.waitFor(() => element(target, "#project-open-1"));
+  projectButton.click();
+  const commitTab = await vi.waitFor(() => element(target, "#review-tab-commit:not([aria-disabled=true])"));
+  commitTab.click();
+  const commit = await vi.waitFor(() => element(target, "#review-panel-commit button[title='Older changes']"));
+  commit.click();
+  await vi.waitFor(() => expect(commit.getAttribute("aria-checked")).toBe("true"));
+  const split = "[aria-label='Diff layout'] button:last-child";
+  const splitButton = await vi.waitFor(() => element(target, `${ split }:not(:disabled)`));
+  splitButton.click();
+  const file = "#changed-files button[title='pnpm-lock.yaml']";
+  const streamSelector = "[aria-label='File diffs']";
+  const stream = element(target, streamSelector);
+  const fileButton = await vi.waitFor(() => {
+    expect(diffPanes(target, "[data-diff-type=split]").length).toBeGreaterThan(0);
+    return element(target, `${ file }:not(:disabled)`);
+  });
+  fileButton.click();
+  await vi.waitFor(() => expect(stream.scrollTop).toBeGreaterThan(0));
+  const disclosure = "#file-review-1 [data-review-disclosure]";
+  element(target, disclosure).click();
+  await vi.waitFor(() => expect(element(target, disclosure).getAttribute("aria-expanded")).toBe("true"));
+  const fileOffset = 45;
+  const scrollTop = stream.scrollTop + fileOffset;
+  stream.scrollTop = scrollTop;
+  stream.dispatchEvent(new Event("scroll"));
+  projectAction(target, "demo", "close");
+  await vi.waitFor(() => expect(target.querySelector(streamSelector)).toBeNull());
+
+  canReadCommit = false;
+  const unavailable = render();
+  await vi.waitFor(() => {
+    expect(element(unavailable, "[role=alert]").textContent).toContain("Git is temporarily unavailable");
+  });
+  canReadCommit = true;
+
+  const reopened = render();
+  await vi.waitFor(() => {
+    const reopenedCommit = element(reopened, "#review-panel-commit button[title='Older changes']");
+    expect(reopenedCommit.getAttribute("aria-checked")).toBe("true");
+    expect(element(reopened, split).getAttribute("aria-pressed")).toBe("true");
+    expect(element(reopened, file).getAttribute("aria-pressed")).toBe("true");
+    expect(element(reopened, streamSelector).scrollTop).toBe(scrollTop);
+    expect(element(reopened, disclosure).getAttribute("aria-expanded")).toBe("true");
+  });
+});
 
 function pinnedNames(target: HTMLElement): string[] {
   return [...target.querySelectorAll('[aria-label="Pinned projects"] .ui-button-row strong')]

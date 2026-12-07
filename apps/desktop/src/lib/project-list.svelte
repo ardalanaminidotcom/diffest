@@ -9,6 +9,7 @@ import pencil from "@iconify-icons/lucide/pencil";
 import pin from "@iconify-icons/lucide/pin";
 import pinOff from "@iconify-icons/lucide/pin-off";
 import trash from "@iconify-icons/lucide/trash-2";
+import x from "@iconify-icons/lucide/x";
 import { tick } from "svelte";
 import Button from "./ui/button.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
@@ -21,6 +22,7 @@ interface Properties {
   busy: boolean;
   checkoutLabel(path: string): string;
   onopen(project: Project): void;
+  onclose(project: Project): void;
   onremove(project: Project): void;
   onpins(ids: number[], announcement: string): Promise<void>;
   onrename(project: Project, name: string): Promise<void>;
@@ -33,7 +35,7 @@ interface DropTarget {
 /* eslint-enable @stylistic/key-spacing */
 
 const {
-  projects, pinnedProjectIds, activeProjectId, busy, checkoutLabel, onopen, onpins, onremove, onrename,
+  projects, pinnedProjectIds, activeProjectId, busy, checkoutLabel, onopen, onclose, onpins, onremove, onrename,
 }: Properties = $props();
 const pinned = $derived(pinnedProjectIds.flatMap((id) => {
   const project = projects.find(item => item.id === id);
@@ -54,10 +56,11 @@ const actionIcons = {
   up    : arrowUp,
   down  : arrowDown,
   rename: pencil,
+  close : x,
   remove: trash,
 };
 
-function actions(index: number): ChoiceGroup[] {
+function actions(index: number, selected: boolean): ChoiceGroup[] {
   const isPinned = index >= 0;
   const pinChoice = {
     value: isPinned ? "unpin" : "pin",
@@ -86,6 +89,14 @@ function actions(index: number): ChoiceGroup[] {
         },
         pinChoice,
         ...moveChoices,
+        ...selected
+          ? [
+              {
+                value: "close",
+                label: "Close project",
+              },
+            ]
+          : [],
         {
           value: "remove",
           label: "Remove from Diffest",
@@ -170,6 +181,7 @@ async function saveName(project: Project): Promise<void> {
 
 function select(project: Project, index: number, value: string): void {
   if (value === "rename") void startRename(project);
+  if (value === "close") onclose(project);
   if (value === "remove") onremove(project);
   if (value === "pin") void savePins([...pinnedProjectIds, project.id], project.id, `${ project.name } pinned.`);
   if (value === "unpin") {
@@ -282,7 +294,7 @@ export { focusActions, focusProject };
               <small class="block truncate text-[0.85rem] text-muted">{checkoutLabel(checkout)}</small>
             {/if}
           </Button>
-          <Picker id={actionId(project.id)} label={`Actions for ${ project.name }`} value="" groups={actions(isPinned ? index : -1)}
+          <Picker id={actionId(project.id)} label={`Actions for ${ project.name }`} value="" groups={actions(isPinned ? index : -1, selected)}
             iconOnly="quiet" actionMenu minMenuWidth={168} disabled={busy} class="shrink-0 [&_button[value=remove]]:text-removed-ink"
             onselect={value => select(project, isPinned ? index : -1, value)}>
             {#snippet icon()}
