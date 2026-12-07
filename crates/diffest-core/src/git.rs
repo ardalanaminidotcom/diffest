@@ -240,6 +240,13 @@ pub(crate) fn worktree_directory(checkout: &Path) -> Result<PathBuf, String> {
     resolve_path(checkout, "--absolute-git-dir")
 }
 
+pub(crate) fn worktree_head_watch_path(checkout: &Path) -> Result<PathBuf, String> {
+    let directory = worktree_directory(checkout)?;
+    let reftable = git(checkout, &["rev-parse", "--show-ref-format"])
+        .is_ok_and(|format| format == b"reftable\n");
+    Ok(directory.join(if reftable { "reftable/tables.list" } else { "HEAD" }))
+}
+
 pub(crate) fn worktrees(
     common_directory: &Path,
     main_hint: &Path,
@@ -558,6 +565,8 @@ fn protect_rebase_paths(checkout: &Path, upstream: &str, replay_from: &str) -> R
 }
 
 pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
+    // Read HEAD before the refs so a concurrent checkout is picked up by the next HEAD check.
+    let (current_branch, head_commit) = worktree_head(checkout);
     let refs = git(
         checkout,
         &[
@@ -652,10 +661,6 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
                 })
                 .or_else(|| (branches.len() == 1).then(|| format!("refs/heads/{}", branches[0])))
         });
-    let current_branch = git(checkout, &["symbolic-ref", "--quiet", "HEAD"])
-        .ok()
-        .map(|name| String::from_utf8_lossy(&name).trim_end_matches('\n').into());
-    let head_commit = resolve_commit(checkout, "HEAD").ok();
     Ok(Revisions {
         branches,
         remote_branches: remote_branches.into_iter().map(|(_, name)| name).collect(),
@@ -669,6 +674,13 @@ pub(crate) fn revisions(checkout: &Path) -> Result<Revisions, String> {
         has_head: head_commit.is_some(),
         head_commit,
     })
+}
+
+pub(crate) fn worktree_head(checkout: &Path) -> (Option<String>, Option<String>) {
+    let branch = git(checkout, &["symbolic-ref", "--quiet", "HEAD"])
+        .ok()
+        .map(|name| String::from_utf8_lossy(&name).trim_end_matches('\n').into());
+    (branch, resolve_commit(checkout, "HEAD").ok())
 }
 
 pub(crate) fn resolve_commit(checkout: &Path, revision: &str) -> Result<String, String> {

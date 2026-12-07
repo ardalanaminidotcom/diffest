@@ -435,6 +435,24 @@ impl Application {
         git::revisions(&git::checkout_root(checkout)?)
     }
 
+    pub fn worktree_head_watch_path(&self, checkout: &Path) -> Result<PathBuf, String> {
+        git::worktree_head_watch_path(&self.require_registered_checkout(checkout, false)?)
+    }
+
+    pub fn refresh_worktree_head(
+        &self,
+        checkout: &Path,
+        branch: Option<&str>,
+        commit: Option<&str>,
+    ) -> Result<Option<Revisions>, String> {
+        let checkout = self.require_registered_checkout(checkout, false)?;
+        let (current_branch, head_commit) = git::worktree_head(&checkout);
+        if current_branch.as_deref() == branch && head_commit.as_deref() == commit {
+            return Ok(None);
+        }
+        git::revisions(&checkout).map(Some)
+    }
+
     pub fn fetch_revisions(&self, checkout: &Path) -> Result<Revisions, String> {
         self.fetch(checkout, false)
     }

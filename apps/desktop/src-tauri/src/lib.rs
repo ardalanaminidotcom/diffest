@@ -7,12 +7,16 @@ use diffest_core::{
     Project, ProjectVisibility, Registration, ReviewRetention, ReviewSelection, Revisions,
     StageWorktreePatchResult, WorktreePatch,
 };
-use std::path::PathBuf;
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::{path::PathBuf, sync::Mutex};
 use tauri::{
     AppHandle, Manager, State,
+    ipc::Channel,
     utils::{config::BundleType, platform::bundle_type},
 };
 use tauri_plugin_dialog::DialogExt;
+
+type WorktreeWatcher = Mutex<Option<RecommendedWatcher>>;
 
 #[tauri::command]
 async fn list_projects(app: State<'_, Application>) -> Result<Vec<Project>, String> {
@@ -78,6 +82,58 @@ async fn open_worktree(
     let checkout = app.require_registered_checkout(&checkout, false)?;
     app.check_deleted_reviews(&checkout)?;
     app.open_worktree(&checkout)
+}
+
+#[tauri::command]
+async fn watch_worktree(
+    handle: AppHandle,
+    checkout: Option<PathBuf>,
+    on_change: Channel<()>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<WorktreeWatcher>();
+        let mut watcher = state.lock().map_err(|error| error.to_string())?;
+        *watcher = None;
+        let Some(checkout) = checkout else {
+            return Ok(());
+        };
+
+        let path = handle.state::<Application>().worktree_head_watch_path(&checkout)?;
+        // Watch the parent directory because Git replaces the metadata file on checkout.
+        let directory = path.parent().ok_or("Git HEAD has no parent directory")?.to_path_buf();
+        let mut next = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.is_ok_and(|event| {
+                event.need_rescan() || (!event.kind.is_access() && event.paths.contains(&path))
+            }) {
+                let _ = on_change.send(());
+            }
+        })
+        .map_err(|error| error.to_string())?;
+        next.watch(&directory, RecursiveMode::NonRecursive)
+            .map_err(|error| error.to_string())?;
+        *watcher = Some(next);
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("Cannot watch worktree: {error}"))?
+}
+
+#[tauri::command]
+async fn refresh_worktree_head(
+    handle: AppHandle,
+    checkout: PathBuf,
+    current_branch: Option<String>,
+    head_commit: Option<String>,
+) -> Result<Option<Revisions>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<Application>().refresh_worktree_head(
+            &checkout,
+            current_branch.as_deref(),
+            head_commit.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| format!("Cannot read worktree HEAD: {error}"))?
 }
 
 #[tauri::command]
@@ -398,6 +454,7 @@ pub fn run() {
             let database = app.path().app_data_dir()?.join("diffest.sqlite3");
             let settings = CategorySettings::new(&app.path().home_dir()?);
             app.manage(Application::with_settings(database, settings));
+            app.manage(WorktreeWatcher::default());
             let config = app
                 .config()
                 .app
@@ -419,6 +476,9 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Ok(mut watcher) = window.state::<WorktreeWatcher>().lock() {
+                    *watcher = None;
+                }
                 let _ = window.state::<Application>().leave_comparison_review();
             }
         })
@@ -432,6 +492,8 @@ pub fn run() {
             checkout_home_prefix,
             register_project,
             open_worktree,
+            watch_worktree,
+            refresh_worktree_head,
             fetch_revisions,
             read_git_fetch_settings,
             save_git_fetch_interval,

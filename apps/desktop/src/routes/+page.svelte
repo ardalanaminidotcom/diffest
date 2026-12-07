@@ -27,7 +27,7 @@ import plus from "@iconify-icons/lucide/plus";
 import rotateCw from "@iconify-icons/lucide/rotate-cw";
 import settingsIcon from "@iconify-icons/lucide/settings";
 import x from "@iconify-icons/lucide/x";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { type Update, check as checkUpdate } from "@tauri-apps/plugin-updater";
 import { onMount, tick, untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -127,6 +127,10 @@ let activeCheckout = $state("");
 let activeProjectId = $state<number | null>(null);
 const lastCheckouts = new Map<number, string>();
 let revisions = $state<Revisions | null>(null);
+let worktreeWatch: Promise<void> | undefined;
+let headRefreshRequests = $state(0);
+let refreshingHead = $state(false);
+const headRefreshDelay = 100;
 let reviewTab = $state<ReviewTab>("worktree");
 let selectedCommit = $state("");
 let commitHistory = $state.raw<CommitHistoryWindow | null>(null);
@@ -610,6 +614,65 @@ function checkoutLabel(path: string): string {
   return path.startsWith(checkoutHomePrefix) ? `~${ path.slice(checkoutHomePrefix.length - 1) }` : path;
 }
 
+function applyCheckoutRevisions(checkout: string, next: Revisions): void {
+  revisions = next;
+  const worktree = activeProject?.worktrees.find(item => item.path === checkout);
+  if (worktree) worktree.branch = next.currentBranch?.replace(/^refs\/heads\//u, "") ?? null;
+}
+
+async function refreshWorktreeHead(checkout: string): Promise<void> {
+  const previous = revisions;
+  if (busy || checkout !== activeCheckout || !previous) return;
+
+  headRefreshRequests = 0;
+  refreshingHead = true;
+  try {
+    const next = await invoke<Revisions | null>("refresh_worktree_head", {
+      checkout,
+      currentBranch: previous.currentBranch,
+      headCommit   : previous.headCommit ?? null,
+    });
+    if (checkout !== activeCheckout) return;
+    if (busy || revisions !== previous) headRefreshRequests++;
+    else if (next) applyCheckoutRevisions(checkout, next);
+  } catch {
+    // Keep the last known HEAD when a local checkout is temporarily unavailable.
+  } finally {
+    refreshingHead = false;
+  }
+}
+
+$effect(() => {
+  const checkout = activeCheckout;
+  if (!checkout && !worktreeWatch) return;
+
+  let current = true;
+  function requestRefresh(): void {
+    if (current && checkout && checkout === activeCheckout) headRefreshRequests++;
+  }
+
+  // Serialize watcher changes so a slower setup cannot replace a newer worktree's watcher.
+  worktreeWatch = (worktreeWatch ?? Promise.resolve()).then(async () => {
+    if (!current) return;
+    await invoke("watch_worktree", {
+      checkout: checkout || null,
+      onChange: new Channel<null>(requestRefresh),
+    }).catch(() => null);
+    requestRefresh();
+  });
+  return () => {
+    current = false;
+  };
+});
+
+$effect(() => {
+  const checkout = activeCheckout;
+  if (!checkout || !headRefreshRequests || busy || refreshingHead) return;
+
+  const timer = globalThis.setTimeout(() => void refreshWorktreeHead(checkout), headRefreshDelay);
+  return () => globalThis.clearTimeout(timer);
+});
+
 onMount(() => {
   void invoke<boolean>("desktop_updates_enabled").then((enabled) => {
     updatesEnabled = enabled;
@@ -850,7 +913,6 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
   const { next: nextRevisions, fetching } = opening;
   await leaveReview();
   filesCollapsed = false;
-  revisions = nextRevisions;
   activeCheckout = checkout;
   gitActionStatus = "";
   if (activeProjectId !== projectId) {
@@ -858,6 +920,7 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
     backgroundFetchError = "";
   }
   activeProjectId = projectId;
+  applyCheckoutRevisions(checkout, nextRevisions);
   if (fetching) {
     const result = opening.retryFetch ? retryOpenFetch(checkout, projectId, fetching) : fetching;
     void updateFetchedBranches(projectId, result);
@@ -1079,9 +1142,7 @@ function switchBranch(reference: string): void {
       checkout,
       branch: reference,
     });
-    const worktree = projects.find(project => project.id === projectId)?.worktrees.find(item => item.path === checkout);
-    if (worktree) worktree.branch = next.currentBranch?.replace(/^refs\/heads\//u, "") ?? null;
-    revisions = next;
+    applyCheckoutRevisions(checkout, next);
     gitActionStatus = "";
     await leaveReview();
     if (reviewTab === "worktree") {
@@ -1214,6 +1275,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 </script>
 
 <svelte:window bind:innerWidth={windowWidth} onfocus={() => {
+  if (activeCheckout) headRefreshRequests++;
   void refreshReviewSettings();
   void checkComparisonUpdate();
   void checkLocalReviewUpdate();

@@ -1,6 +1,6 @@
 import type { GitFetchSettings } from "../src/lib/project-fetch.js";
 import type { CommitHistoryPage } from "../src/lib/revisions.js";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { flushSync, mount, unmount } from "svelte";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { parseReviewPatch } from "../src/lib/patch.js";
@@ -36,7 +36,16 @@ it("keeps the target diff for a symlink with an image extension", () => {
   });
 });
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke : vi.fn(),
+  Channel: class MockChannel {
+
+    public constructor(onmessage: (message: null) => void) {
+      Object.defineProperty(this, "onmessage", { value: onmessage });
+    }
+
+  },
+}));
 const windowControls = vi.hoisted(() => ({
   minimize      : vi.fn(),
   toggleMaximize: vi.fn(),
@@ -56,6 +65,7 @@ let pendingCategorization = Promise.resolve(null);
 const comparisonStatus = vi.fn();
 const diffContext = vi.fn();
 const worktreeStatus = vi.fn();
+const worktreeWatchCommands = vi.fn();
 let loadWorktreePatches = false;
 let updatesEnabled = false;
 let checkoutHomePrefix: string | null;
@@ -81,6 +91,7 @@ beforeEach(() => {
   comparisonStatus.mockReset().mockResolvedValue("current");
   diffContext.mockReset().mockResolvedValue(null);
   worktreeStatus.mockReset().mockResolvedValue(false);
+  worktreeWatchCommands.mockReset().mockResolvedValue(null);
   const retention = new Map<unknown, number>([[null, 7]]);
   const settingProjects = new Map<unknown, number>();
   let theme = "system";
@@ -169,6 +180,8 @@ beforeEach(() => {
     if (command === "leave_comparison_review") return null;
     if (command === "comparison_update") return comparisonStatus(parameters);
     if (command === "worktree_update") return worktreeStatus(parameters);
+    const watchesHead = command === "watch_worktree" || command === "refresh_worktree_head";
+    if (watchesHead) return worktreeWatchCommands(command, parameters);
     if (command === "save_review_retention") {
       const mainCheckout = parameters && "mainCheckout" in parameters ? parameters.mainCheckout : null;
       const days = parameters && "days" in parameters ? parameters.days : null;
@@ -423,6 +436,96 @@ const mainRevisions = {
   defaultBranch: "refs/heads/main",
   currentBranch: "refs/heads/main",
 };
+
+it("updates the branch header after an external checkout of the same commit", async () => {
+  const initial = {
+    ...revisions,
+    currentBranch: "refs/heads/main",
+    headCommit   : "same-tip",
+  };
+  const changed = {
+    ...initial,
+    branches     : [...initial.branches, "external"],
+    currentBranch: "refs/heads/external",
+  };
+  let watcher: Channel<null> | undefined;
+  let switched = false;
+  worktreeWatchCommands.mockImplementation(async (command, parameters) => {
+    if (command === "watch_worktree" && parameters.checkout === main.path) {
+      const onChange: unknown = parameters.onChange;
+      if (onChange instanceof Channel) watcher = onChange;
+    }
+    if (command === "refresh_worktree_head") return switched ? changed : null;
+    return null;
+  });
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValue(initial);
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  const branch = await vi.waitFor(() => {
+    const picker = element(target, "#branch-picker");
+    expect(picker.title).toBe("main");
+    expect(watcher).toBeDefined();
+    expect(worktreeWatchCommands).toHaveBeenCalledWith("refresh_worktree_head", {
+      checkout     : main.path,
+      currentBranch: initial.currentBranch,
+      headCommit   : initial.headCommit,
+    });
+    return picker;
+  });
+  switched = true;
+  watcher?.onmessage(null);
+  await vi.waitFor(() => expect(branch.title).toBe("external"));
+  expect(branch.textContent).toContain("external");
+  expect(revisionCommands).not.toHaveBeenCalledWith("fetch_revisions", expect.anything());
+});
+
+it("checks HEAD on focus only for the active worktree even when the watcher fails", async () => {
+  const initial = {
+    ...revisions,
+    currentBranch: "refs/heads/topic",
+    headCommit   : "1234567890",
+  };
+  let oldWatcher: Channel<null> | undefined;
+  let detached = false;
+  worktreeWatchCommands.mockImplementation(async (command, parameters) => {
+    if (command === "watch_worktree" && parameters.checkout === main.path) {
+      const onChange: unknown = parameters.onChange;
+      if (onChange instanceof Channel) oldWatcher = onChange;
+    }
+    if (command === "watch_worktree" && parameters.checkout === linked.path) throw new Error("Watcher unavailable");
+    if (command === "refresh_worktree_head" && detached && parameters.checkout === linked.path) {
+      return {
+        ...initial,
+        currentBranch: null,
+      };
+    }
+    return null;
+  });
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValue(initial);
+
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  await vi.waitFor(() => expect(oldWatcher).toBeDefined());
+  await chooseWorktree(target, linked.path);
+  await vi.waitFor(() => expect(worktreeWatchCommands).toHaveBeenCalledWith("refresh_worktree_head", {
+    checkout     : linked.path,
+    currentBranch: initial.currentBranch,
+    headCommit   : initial.headCommit,
+  }));
+  worktreeWatchCommands.mockClear();
+  oldWatcher?.onmessage(null);
+  detached = true;
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(element(target, "#branch-picker").title).toContain("Detached HEAD"));
+  expect(worktreeWatchCommands).toHaveBeenCalledExactlyOnceWith("refresh_worktree_head", {
+    checkout     : linked.path,
+    currentBranch: initial.currentBranch,
+    headCommit   : initial.headCommit,
+  });
+});
 
 it("opens a project during its background fetch and ignores results after switching projects", async () => {
   const otherPath = "/tmp/another";
@@ -1128,7 +1231,14 @@ it("shortens home checkout labels and opens the worktree using its full path", a
 });
 
 it("loads the selected worktree when pressing its option blurs the picker", async () => {
-  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValue(revisions);
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce({
+    ...revisions,
+    currentBranch: "refs/heads/main",
+  })
+    .mockResolvedValue({
+      ...revisions,
+      currentBranch: "refs/heads/topic",
+    });
   const target = render();
   const row = await vi.waitFor(() => element(target, projectRow));
   row.click();
@@ -1198,7 +1308,13 @@ it("lists projects by main checkout and switches their worktrees from the header
       ...project,
       worktrees: [main, linked, remaining],
     }, otherProject,
-  ]).mockResolvedValue(revisions);
+  ]).mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce(revisions)
+    .mockResolvedValue({
+      ...revisions,
+      branches     : ["release"],
+      currentBranch: "refs/heads/release",
+    });
   const target = render();
   const projectButton = (path: string): HTMLElement => element(target, `${ projectRow }[title="${ path }"]`);
   const first = await vi.waitFor(() => projectButton(main.path));
@@ -1216,7 +1332,8 @@ it("lists projects by main checkout and switches their worktrees from the header
   const picker = await openWorktreePicker(target);
   const choices = element(target, "#worktree-picker-options");
   expect([...choices.querySelectorAll("button")].map(button => button.title)).toEqual([otherCheckout]);
-  expect(choices.querySelector("[aria-selected=true]")?.textContent).toContain("stable");
+  expect(choices.querySelector("[aria-selected=true]")?.textContent).toContain("release");
+  expect(element(target, "#branch-picker").title).toBe("release");
 
   expect(choices.textContent).toContain("Main work tree");
   picker.dispatchEvent(new KeyboardEvent("keydown", {
