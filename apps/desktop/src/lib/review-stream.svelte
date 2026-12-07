@@ -8,15 +8,14 @@ import {
   type CodeViewOptions,
   CodeView,
   DEFAULT_CODE_VIEW_FILE_METRICS,
-  DEFAULT_THEMES,
 } from "@pierre/diffs";
-import { WorkerPoolManager } from "@pierre/diffs/worker";
 import { invoke } from "@tauri-apps/api/core";
 import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
 import { type FileDetails, fileDetailsSource } from "./file-details.js";
 import { type ReviewPatch, hydrateReviewDiff } from "./patch.js";
+import { createReviewDiffPool } from "./review-diff-pool.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
 
 interface Properties {
@@ -304,6 +303,11 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
   onactivefile(order[Math.max(0, low - 1)]);
 }
 
+function createWorker(): Worker {
+  // eslint-disable-next-line no-undef -- Vite recognizes the browser Worker and URL constructors here.
+  return new Worker(new URL("./review-diff-worker.ts", import.meta.url), { type: "module" });
+}
+
 onMount(() => {
   const binaryStyles = new globalThis.CSSStyleSheet();
 
@@ -379,16 +383,7 @@ onMount(() => {
       }
     },
   };
-  let workers: WorkerPoolManager | undefined;
-  if (typeof globalThis.Worker === "function") {
-    workers = new WorkerPoolManager({
-      // Successive viewports reuse the same worker's checkpoints.
-      poolSize            : 1,
-      windowedDiffMinLines: 4000,
-      // eslint-disable-next-line no-undef -- Vite recognizes the browser Worker and URL constructors here.
-      workerFactory       : () => new Worker(new URL("./review-diff-worker.ts", import.meta.url), { type: "module" }),
-    }, { theme: DEFAULT_THEMES });
-  }
+  const workers = typeof globalThis.Worker === "function" ? createReviewDiffPool(createWorker) : void 0;
   const view = new CodeView(options, workers);
   viewer = view;
   view.setup(root);
@@ -432,7 +427,7 @@ onMount(() => {
     stop();
     unsubscribe();
     view.cleanUp();
-    workers?.terminate();
+    workers?.dispose();
     viewer = null;
   };
 });

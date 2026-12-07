@@ -1,5 +1,5 @@
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { DiffHighlightWindow, HighlightDiffWindowInput } from "@pierre/diffs/worker/windowed";
+import type { DiffHighlightWindow, HighlightDiffWindowInput } from "./review-diff-messages.js";
 import {
   type FileDiffMetadata,
   type LineInfo,

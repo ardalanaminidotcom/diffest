@@ -4,7 +4,7 @@ import {
   type RenderDiffOptions,
   cleanLastNewline,
 } from "@pierre/diffs";
-import { getTokenOptions } from "@pierre/diffs/worker/windowed";
+import { getTokenOptions } from "@pierre/diffs/worker/extension";
 
 type Tokens = ReturnType<DiffsHighlighter["codeToTokens"]> & { grammarState?: GrammarState; };
 

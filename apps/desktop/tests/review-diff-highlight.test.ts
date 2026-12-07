@@ -1,5 +1,4 @@
-/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { DiffHighlightWindow } from "@pierre/diffs/worker/windowed";
+import type { ConnectRequest, DiffWorkerRequest, DiffWorkerResponse } from "../src/lib/review-diff-messages.js";
 import {
   DEFAULT_THEMES,
   DiffHunksRenderer,
@@ -10,15 +9,10 @@ import {
   parseDiffFromFile,
   renderDiffWithHighlighter,
 } from "@pierre/diffs";
-import { WorkerPoolManager } from "@pierre/diffs/worker";
 import { expect, it, vi } from "vitest";
 import { ReviewDiffHighlighter } from "../src/lib/review-diff-highlight.js";
 
-interface WorkerRequest {
-  type: string;
-  window?: DiffHighlightWindow;
-  diff?: unknown;
-}
+import { createReviewDiffPool } from "../src/lib/review-diff-pool.js";
 
 it("keeps both versions correctly highlighted when jumping across a multiline edit", async () => {
   const name = "fixture.ts";
@@ -96,34 +90,42 @@ it("keeps both versions correctly highlighted when jumping across a multiline ed
 it("requests fresh worker colors when a virtualized viewer jumps to the end", async () => {
   const scope = new EventTarget();
   const worker = new EventTarget();
-  const requests: WorkerRequest[] = [];
+  const requests: DiffWorkerRequest[] = [];
   const highlightedRows: number[] = [];
+  let port: MessagePort | undefined;
   let terminated = false;
   const bridge = Object.assign(worker, {
     onmessage     : null,
     onmessageerror: null,
     onerror       : null,
-    postMessage(data: WorkerRequest) {
+    postMessage(data: ConnectRequest | { type: string; }) {
       if (terminated) return;
-      requests.push(data);
-      queueMicrotask(() => scope.dispatchEvent(new MessageEvent("message", { data: structuredClone(data) })));
+      const isConnection = data.type === "connect-review-diff" && "port" in data;
+      if (isConnection) {
+        port = data.port;
+        port.addEventListener("message", (event: MessageEvent<DiffWorkerRequest>) => {
+          requests.push(event.data);
+        });
+        const send = port.postMessage.bind(port);
+        vi.spyOn(port, "postMessage").mockImplementation((message: DiffWorkerResponse) => {
+          if ("result" in message) highlightedRows.push(message.result.code.additionLines.length);
+          send(message);
+        });
+      }
+      const message = isConnection ? data : structuredClone(data);
+      queueMicrotask(() => scope.dispatchEvent(new MessageEvent("message", { data: message })));
     },
     terminate() {
       terminated = true;
+      port?.close();
     },
   });
   vi.stubGlobal("self", scope);
-  vi.stubGlobal("postMessage", (data: { result?: { code?: { additionLines?: { indices?: number[]; }; }; }; }) => {
-    const indices = data.result?.code?.additionLines?.indices;
-    if (indices) highlightedRows.push(indices.length);
+  vi.stubGlobal("postMessage", (data: unknown) => {
     queueMicrotask(() => worker.dispatchEvent(new MessageEvent("message", { data: structuredClone(data) })));
   });
   await import("../src/lib/review-diff-worker.js");
-  const pool = new WorkerPoolManager({
-    poolSize            : 1,
-    windowedDiffMinLines: 300,
-    workerFactory       : () => bridge,
-  }, { theme: DEFAULT_THEMES });
+  const pool = createReviewDiffPool(() => bridge);
   const onRender = vi.fn();
   const viewer = new DiffHunksRenderer({
     theme          : DEFAULT_THEMES,
@@ -131,7 +133,8 @@ it("requests fresh worker colors when a virtualized viewer jumps to the end", as
     expandUnchanged: true,
   }, getLineAnnotationName, onRender, pool);
   const name = "fixture.ts";
-  const before = Array.from({ length: 400 }, (_, index) => `const v${ index } = 1;\n`).join("");
+  const wait = { timeout: 5000 };
+  const before = Array.from({ length: 4200 }, (_, index) => `const v${ index } = 1;\n`).join("");
   const after = before.replace("v150 = 1", "v150 = 2");
   const diff = parseDiffFromFile({
     name,
@@ -148,24 +151,36 @@ it("requests fresh worker colors when a virtualized viewer jumps to the end", as
   };
   const lastView = {
     ...firstView,
-    startingLine: 380,
+    startingLine: 4160,
   };
 
   try {
     await pool.initialize();
     viewer.renderDiff(diff, firstView);
-    await vi.waitFor(() => expect(onRender).toHaveBeenCalled());
+    await vi.waitFor(() => expect(onRender).toHaveBeenCalled(), wait);
     onRender.mockClear();
+    const intermediate = {
+      ...firstView,
+      startingLine: 280,
+    };
+    const superseded = {
+      ...firstView,
+      startingLine: 420,
+    };
+    viewer.renderDiff(diff, intermediate);
+    viewer.renderDiff(diff, superseded);
     viewer.renderDiff(diff, lastView);
-    await vi.waitFor(() => expect(onRender).toHaveBeenCalled());
+    await vi.waitFor(() => expect(onRender).toHaveBeenCalled(), wait);
+    expect(onRender).toHaveBeenCalledTimes(1);
     const result = viewer.renderDiff(diff, lastView);
     expect(result?.rowCount).toBe(lastView.totalLines);
-    const requestedLines = requests.flatMap(request => request.window?.startingLine ?? []);
-    expect(requestedLines).toEqual([firstView.startingLine, lastView.startingLine]);
-    expect(requests.filter(request => request.window && request.diff)).toHaveLength(1);
-    expect(highlightedRows).toEqual([firstView.totalLines - 1, lastView.totalLines]);
+    const requestedLines = requests.filter(request => request.type === "highlight")
+      .map(request => request.window.startingLine);
+    expect(requestedLines).toEqual([firstView.startingLine, intermediate.startingLine, lastView.startingLine]);
+    expect(requests.filter(request => request.type === "highlight" && request.diff)).toHaveLength(1);
+    expect(highlightedRows).toEqual([firstView.totalLines - 1, intermediate.totalLines, lastView.totalLines]);
     viewer.recycle();
-    expect(requests.some(request => request.type === "release-diff-window")).toBe(true);
+    await vi.waitFor(() => expect(requests.some(request => request.type === "release")).toBe(true), wait);
 
     // Added files already have all their lines in the Git patch and do not hydrate.
     const addedFile = {
@@ -178,12 +193,12 @@ it("requests fresh worker colors when a virtualized viewer jumps to the end", as
     };
     onRender.mockClear();
     viewer.renderDiff(added, lastView);
-    await vi.waitFor(() => expect(onRender).toHaveBeenCalled());
-    expect(requests.filter(request => request.window && request.diff)).toHaveLength(2);
+    await vi.waitFor(() => expect(onRender).toHaveBeenCalled(), wait);
+    expect(requests.filter(request => request.type === "highlight" && request.diff)).toHaveLength(2);
     expect(highlightedRows.at(-1)).toBe(lastView.totalLines);
   } finally {
     viewer.cleanUp();
-    pool.terminate();
+    pool.dispose();
     vi.unstubAllGlobals();
     await disposeHighlighter();
   }
