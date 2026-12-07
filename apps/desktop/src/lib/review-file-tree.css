@@ -1,0 +1,51 @@
+:host {
+  color-scheme: inherit;
+  --trees-bg-override: var(--ui-surface);
+  --trees-fg-override: var(--ui-foreground);
+  --trees-fg-muted-override: var(--ui-muted);
+  --trees-bg-muted-override: var(--ui-hover);
+  --trees-indent-guide-bg-override: var(--ui-divider);
+  --trees-border-radius-override: var(--ui-control-radius);
+  --trees-selected-bg-override: var(--ui-selection);
+  --trees-focus-ring-color-override: var(--ui-accent);
+  --trees-git-added-color-override: var(--ui-added-ink);
+  --trees-git-deleted-color-override: var(--ui-removed-ink);
+  --trees-git-modified-color-override: var(--ui-modified-ink);
+  --trees-git-renamed-color-override: var(--ui-muted);
+  --trees-git-untracked-color-override: var(--ui-removed-ink);
+  --trees-font-family-override: system-ui, sans-serif;
+  --trees-font-size-override: 12px;
+  --trees-padding-inline-override: 0px;
+  --trees-item-margin-x-override: 8px;
+  --trees-item-padding-x-override: 5px;
+  --trees-item-row-gap-override: 4px;
+  --trees-level-gap-override: 3px;
+  --trees-icon-width-override: 14px;
+}
+
+[data-type="item"] {
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  padding-inline-end: 26px;
+  font-weight: 650;
+}
+
+[data-review-kind="category"] { background-color: var(--ui-group); font-weight: 700; }
+[data-type="item"]:hover { background-color: var(--ui-hover); }
+[data-type="item"][data-item-selected] { background-color: var(--ui-selection); border-color: var(--ui-selection-border); }
+[data-file-tree-virtualized-scroll] { --trees-scrollbar-thumb-current: var(--trees-scrollbar-thumb); }
+[data-item-section="spacing-item"] { opacity: 1; }
+[data-item-section="decoration"] { min-width: max-content; font: 10px ui-monospace, monospace; }
+[data-item-section="decoration"] > span { display: flex; gap: 4px; }
+
+[data-review-kind="folder"] > [data-item-section="icon"] > svg { display: none; }
+[data-review-kind="folder"] > [data-item-section="icon"]::before {
+  content: "";
+  width: var(--trees-icon-width);
+  height: var(--trees-icon-width);
+  background-color: currentColor;
+  mask: var(--review-folder-icon) center / contain no-repeat;
+}
+[data-review-kind="folder"]:is([aria-expanded="true"], [data-file-tree-sticky-row]) > [data-item-section="icon"]::before {
+  mask-image: var(--review-open-folder-icon);
+}

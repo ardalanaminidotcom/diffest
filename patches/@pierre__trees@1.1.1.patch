@@ -1,0 +1,230 @@
+diff --git a/dist/components/web-components.js b/dist/components/web-components.js
+index 4c858e7ca87bc22435cc6b604dc1a5e71a9cd4ef..8a93e33fd9015c9fc7aebebb1dc63e11f0b56cb3 100644
+--- a/dist/components/web-components.js
++++ b/dist/components/web-components.js
+@@ -12,7 +12,7 @@ function ensureFileTreeStyles(shadowRoot) {
+ 		}
+ 		let adopted = false;
+ 		try {
+-			shadowRoot.adoptedStyleSheets = [sheet];
++			shadowRoot.adoptedStyleSheets = [sheet, ...shadowRoot.adoptedStyleSheets.filter(candidate => candidate !== sheet)];
+ 			adopted = true;
+ 		} catch {}
+ 		if (adopted) {
+diff --git a/dist/model/publicTypes.d.ts b/dist/model/publicTypes.d.ts
+index 14c45c302bc3b40ce8ddab94cfb3846122cb2fa1..8cac859227491338b75985eb1fb6a279f941d037 100644
+--- a/dist/model/publicTypes.d.ts
++++ b/dist/model/publicTypes.d.ts
+@@ -172,6 +172,8 @@ interface FileTreeRenamingConfig {
+  * `labels` option or `setLabels()`.
+  */
+ interface FileTreeLabels {
++  /** Display name for a path whose canonical segment differs from its label. */
++  formatName?: (name: string, path: FileTreePublicId) => string;
+   /** Placeholder of the built-in search input. */
+   searchPlaceholder: string;
+   /** Accessible name of the row action button that opens the context menu. */
+diff --git a/dist/path-store/src/flatten.js b/dist/path-store/src/flatten.js
+index 1f7a2fd6d24db92e4c42aa7d3b5a7881a36af7ae..e2abb6ec0ead6738775e3409504a58742d5fb9dc 100644
+--- a/dist/path-store/src/flatten.js
++++ b/dist/path-store/src/flatten.js
+@@ -3,7 +3,7 @@ import { hasNodeFlag, isDirectoryNode } from "./internal-types.js";
+ function getFlattenedChildDirectoryId(state, directoryNodeId) {
+ 	if (state.snapshot.options.flattenEmptyDirectories !== true) return null;
+ 	const directoryNode = state.snapshot.nodes[directoryNodeId];
+-	if (directoryNode == null || !isDirectoryNode(directoryNode) || hasNodeFlag(directoryNode, 2)) return null;
++	if (directoryNode == null || !isDirectoryNode(directoryNode) || hasNodeFlag(directoryNode, 3)) return null;
+ 	const directoryIndex = state.snapshot.directories.get(directoryNodeId);
+ 	if (directoryIndex == null || directoryIndex.childIds.length !== 1) return null;
+ 	const childId = directoryIndex.childIds[0];
+diff --git a/dist/path-store/src/soa-node-store.js b/dist/path-store/src/soa-node-store.js
+index 24446eac804110a7afb556f9c1ae2f189e52cf77..c0ef6575ff8680c769929beddd4cd45c75d366d1 100644
+--- a/dist/path-store/src/soa-node-store.js
++++ b/dist/path-store/src/soa-node-store.js
+@@ -61,7 +61,7 @@ function sweepOpenVisibleCountsSoa(store) {
+ 		}
+ 		subtreeNodeCount[id] = 1 + totalChildSubtreeNodeCount;
+ 		let newVisibleSubtreeCount;
+-		if (flattenEmptyDirectories && count === 1) newVisibleSubtreeCount = (depthAndFlags[childIdsFlat[base]] & KIND_MASK) !== 0 ? totalChildVisibleSubtreeCount : 1 + totalChildVisibleSubtreeCount;
++		if (flattenEmptyDirectories && count === 1 && (depthAndFlags[id] & 1) === 0) newVisibleSubtreeCount = (depthAndFlags[childIdsFlat[base]] & KIND_MASK) !== 0 ? totalChildVisibleSubtreeCount : 1 + totalChildVisibleSubtreeCount;
+ 		else newVisibleSubtreeCount = 1 + totalChildVisibleSubtreeCount;
+ 		visibleSubtreeCount[id] = newVisibleSubtreeCount;
+ 	}
+diff --git a/dist/path-store/src/store.js b/dist/path-store/src/store.js
+index 507b7ea3937b3d4059d3d392a7b694f696f9c5ef..aa328192b1fcbcc6aabbda5c328de5144afbdec2 100644
+--- a/dist/path-store/src/store.js
++++ b/dist/path-store/src/store.js
+@@ -1,5 +1,5 @@
+ import { rebuildVisibleChildChunks } from "./child-index.js";
+-import { getNodeDepth, isDirectoryNode } from "./internal-types.js";
++import { getNodeDepth, hasNodeFlag, isDirectoryNode } from "./internal-types.js";
+ import { getBenchmarkInstrumentation, withBenchmarkPhase } from "./internal/benchmarkInstrumentation.js";
+ import { compareSegmentSortKeys, createSegmentSortKey, getSegmentSortKey } from "./sort.js";
+ import { PathStoreBuilder, getPreparedInputEntries, getPreparedInputPresortedPaths, getPreparedInputPresortedPathsContainDirectories, prepareInput, preparePathEntries, preparePaths, preparePresortedInput } from "./builder.js";
+@@ -35,7 +35,7 @@ function initializeOpenVisibleCounts(state) {
+ 		if (childCount >= 128) rebuildVisibleChildChunks(nodes, currentIndex);
+ 		currentNode.subtreeNodeCount = 1 + totalChildSubtreeNodeCount;
+ 		let newVisibleSubtreeCount;
+-		if (flattenEmptyDirectories && childCount === 1) {
++		if (flattenEmptyDirectories && childCount === 1 && !hasNodeFlag(currentNode, 1)) {
+ 			const onlyChild = nodes[childIds[0]];
+ 			newVisibleSubtreeCount = onlyChild != null && isDirectoryNode(onlyChild) ? totalChildVisibleSubtreeCount : 1 + totalChildVisibleSubtreeCount;
+ 		} else newVisibleSubtreeCount = 1 + totalChildVisibleSubtreeCount;
+diff --git a/dist/render/FileTree.d.ts b/dist/render/FileTree.d.ts
+index 316edef7257c83e098df98bc61d55de9e016d315..bd1907442200dc0d405dd5e616b2b28233fe4f90 100644
+--- a/dist/render/FileTree.d.ts
++++ b/dist/render/FileTree.d.ts
+@@ -48,6 +48,7 @@ declare class FileTree implements FileTreeMutationHandle, FileTreeSearchSessionH
+   resetPaths(options: FileTreeResetPreparedOptions): void;
+   setComposition(composition?: FileTreeCompositionOptions): void;
+   setGitStatus(gitStatus?: FileTreeOptions['gitStatus']): void;
++  setRowDecoration(renderRowDecoration?: FileTreeOptions['renderRowDecoration']): void;
+   setIcons(icons?: FileTreeOptions['icons']): void;
+   setLabels(labels?: FileTreeOptions['labels']): void;
+   hydrate({ fileTreeContainer }: FileTreeHydrationProps): void;
+diff --git a/dist/render/FileTree.js b/dist/render/FileTree.js
+index 9cb9e0d2e313e3be7aab1bff4df90a23d3201665..28e2fcca02be23a03287aa387fd4618f70afbebf 100644
+--- a/dist/render/FileTree.js
++++ b/dist/render/FileTree.js
+@@ -78,6 +78,7 @@ var FileTree = class {
+ 	#labels;
+ 	#unsafeCSS;
+ 	#unsafeCSSStyle;
++	#unsafeCSSSheet;
+ 	#appliedUnsafeCSS;
+ 	#selectionVersion;
+ 	#selectionSubscription = null;
+@@ -275,6 +276,11 @@ var FileTree = class {
+ 		if (mountedTree == null) return;
+ 		renderFileTreeRoot(mountedTree.wrapper, this.#getViewProps());
+ 	}
++	setRowDecoration(renderRowDecoration) {
++		this.#renderRowDecoration = renderRowDecoration;
++		const mountedTree = this.#getMountedTreeElements();
++		if (mountedTree != null) renderFileTreeRoot(mountedTree.wrapper, this.#getViewProps());
++	}
+ 	setIcons(icons) {
+ 		this.#icons = icons;
+ 		const mountedTree = this.#getMountedTreeElements();
+@@ -404,6 +410,14 @@ var FileTree = class {
+ 		else delete wrapper.dataset.fileTreeColoredIcons;
+ 	}
+ 	#syncUnsafeCSS(shadowRoot) {
++		if (this.#unsafeCSS && typeof CSSStyleSheet !== "undefined" && typeof CSSStyleSheet.prototype.replaceSync === "function" && "adoptedStyleSheets" in shadowRoot) {
++			if (this.#unsafeCSSSheet == null) {
++				this.#unsafeCSSSheet = new CSSStyleSheet();
++				this.#unsafeCSSSheet.replaceSync(wrapUnsafeCSS(this.#unsafeCSS));
++			}
++			if (!shadowRoot.adoptedStyleSheets.includes(this.#unsafeCSSSheet)) shadowRoot.adoptedStyleSheets = [...shadowRoot.adoptedStyleSheets, this.#unsafeCSSSheet];
++			return;
++		}
+ 		const existingUnsafeStyle = shadowRoot.querySelector(`style[${FILE_TREE_UNSAFE_CSS_ATTRIBUTE}]`);
+ 		if (this.#unsafeCSSStyle == null && existingUnsafeStyle instanceof HTMLStyleElement) this.#unsafeCSSStyle = existingUnsafeStyle;
+ 		if (this.#unsafeCSS == null || this.#unsafeCSS === "") {
+diff --git a/dist/render/FileTreeView.js b/dist/render/FileTreeView.js
+index 6cb0eb9a29265f7389d18254af39b54eb1f7f682..685b28c22fd7eedf698d060f098b039873f868e3 100644
+--- a/dist/render/FileTreeView.js
++++ b/dist/render/FileTreeView.js
+@@ -368,7 +368,7 @@ function focusFirstMenuElement(menuElement) {
+ 	].join(", "));
+ 	focusElement(focusable ?? menuElement);
+ }
+-function renderFileTreeRowContent(row, resolveIcon, { actionLaneEnabled = false, customDecoration = null, decorationLaneEnabled = false, dragTargetFlattenedSegmentPath = null, nameTruncationPriority, gitDecoration = null, gitLaneActive = false, renameInput = null, showDecorativeActionAffordance = false } = {}) {
++function renderFileTreeRowContent(row, resolveIcon, { actionLaneEnabled = false, customDecoration = null, decorationLaneEnabled = false, dragTargetFlattenedSegmentPath = null, nameTruncationPriority, gitDecoration = null, gitLaneActive = false, renameInput = null, showDecorativeActionAffordance = false, fileIconPath } = {}) {
+ 	const targetPath = getFileTreeRowPath(row);
+ 	return /* @__PURE__ */ jsxs(Fragment, { children: [
+ 		row.depth > 0 ? /* @__PURE__ */ jsx("div", {
+@@ -380,7 +380,7 @@ function renderFileTreeRowContent(row, resolveIcon, { actionLaneEnabled = false,
+ 		}) : null,
+ 		/* @__PURE__ */ jsx("div", {
+ 			"data-item-section": "icon",
+-			children: row.kind === "directory" ? /* @__PURE__ */ jsx(Icon, { ...resolveIcon("file-tree-icon-chevron") }) : /* @__PURE__ */ jsx(Icon, { ...resolveIcon("file-tree-icon-file", targetPath) })
++			children: row.kind === "directory" ? /* @__PURE__ */ jsx(Icon, { ...resolveIcon("file-tree-icon-chevron") }) : /* @__PURE__ */ jsx(Icon, { ...resolveIcon("file-tree-icon-file", fileIconPath ?? targetPath) })
+ 		}),
+ 		/* @__PURE__ */ jsxs("div", {
+ 			"data-item-section": "content",
+@@ -411,6 +411,13 @@ function renderFileTreeRowContent(row, resolveIcon, { actionLaneEnabled = false,
+ function renderStyledRow(frame, row, key, options = {}) {
+ 	const { controller, renameView, visualFocusPath, contextHoverPath, draggedPathSet, dragTarget, dragAndDropEnabled, shouldSuppressContextMenu, handleRowDragStart, handleRowDragEnd, handleRowTouchStart, instanceId, itemHeight, gitStatusByPath, ignoredGitDirectories, ignoredInheritanceCache, directoriesWithGitChanges, gitLaneActive, labels, contextMenuEnabled, contextMenuTriggerMode, contextMenuButtonTriggerEnabled, contextMenuButtonVisibility, contextMenuRightClickEnabled, registerRenameInput, registerButton, resolveIcon, renderDecorationForRow, openContextMenuForRow, onRowClick, onKeyDown } = frame;
+ 	const targetPath = getFileTreeRowPath(row);
++	const originalName = row.name;
++	const formatName = labels.formatName;
++	if (formatName != null) row = {
++		...row,
++		name: formatName(row.name, targetPath),
++		flattenedSegments: row.flattenedSegments?.map(segment => ({ ...segment, name: formatName(segment.name, segment.path) }))
++	};
+ 	const { isParked = false, mode = "flow", style } = options;
+ 	const isSticky = mode === "sticky";
+ 	const effectiveGitStatus = gitStatusByPath?.get(targetPath) ?? null ?? getInheritedIgnoredGitStatus(row.ancestorPaths, ignoredGitDirectories, ignoredInheritanceCache);
+@@ -435,6 +442,7 @@ function renderStyledRow(frame, row, key, options = {}) {
+ 		}
+ 	});
+ 	const rowContent = renderFileTreeRowContent(row, resolveIcon, {
++		fileIconPath: row.name === originalName ? undefined : row.name,
+ 		nameTruncationPriority: frame.nameTruncationPriority,
+ 		actionLaneEnabled,
+ 		customDecoration,
+@@ -1675,6 +1683,14 @@ function FileTreeView({ composition, controller, gitStatusByPath, ignoredGitDire
+ 	const parkedDraggedRow = draggedPrimaryPath != null && draggedRowSnapshot != null && draggedRowSnapshot.path === draggedPrimaryPath && !draggedRowIsMounted && draggedRowSnapshot.path !== parkedFocusedRow?.path ? draggedRowSnapshot : null;
+ 	const parkedDraggedRowOffset = parkedDraggedRow == null ? null : getParkedFocusedRowOffset(parkedDraggedRow.index, itemHeight, range, windowHeight);
+ 	const guideStyleText = getFileTreeGuideStyleText((focusedIndex >= 0 ? visibleRows[focusedIndex] ?? controller.getVisibleRows(focusedIndex, focusedIndex)[0] ?? null : null)?.ancestorPaths.at(-1) ?? null);
++	useLayoutEffect(() => {
++		const shadowRoot = rootRef.current?.getRootNode();
++		if (!guideStyleText || !(shadowRoot instanceof ShadowRoot) || typeof CSSStyleSheet.prototype.replaceSync !== "function") return;
++		const sheet = new CSSStyleSheet();
++		sheet.replaceSync(guideStyleText);
++		shadowRoot.adoptedStyleSheets = [...shadowRoot.adoptedStyleSheets, sheet];
++		return () => { shadowRoot.adoptedStyleSheets = shadowRoot.adoptedStyleSheets.filter(candidate => candidate !== sheet); };
++	}, [guideStyleText]);
+ 	const activeDescendantId = isSearchOpen && focusedPath != null ? getFileTreeFocusedRowDomId(instanceId, focusedPath, !focusedRowIsMounted) : void 0;
+ 	const visualFocusPath = contextMenuState?.path ?? (isSearchOpen ? focusedPath : activeItemPath);
+ 	const visualContextHoverPath = contextMenuState?.path ?? contextHoverPath;
+@@ -1814,10 +1830,6 @@ function FileTreeView({ composition, controller, gitStatusByPath, ignoredGitDire
+ 			position: "relative"
+ 		},
+ 		children: [
+-			/* @__PURE__ */ jsx("style", {
+-				"data-file-tree-guide-style": "true",
+-				dangerouslySetInnerHTML: { __html: guideStyleText }
+-			}),
+ 			/* @__PURE__ */ jsx("slot", {
+ 				name: HEADER_SLOT_NAME,
+ 				"data-type": "header-slot"
+diff --git a/dist/utils/fileTreeLabels.js b/dist/utils/fileTreeLabels.js
+index 9f545f3666d88823811974e2a0cab8a9b025e853..58446ebf2a366b2338524cc06cfadee59a999594 100644
+--- a/dist/utils/fileTreeLabels.js
++++ b/dist/utils/fileTreeLabels.js
+@@ -18,6 +18,7 @@ function resolveFileTreeLabels(labels) {
+ 	const defaults = DEFAULT_FILE_TREE_LABELS;
+ 	const titles = labels.gitStatusTitles;
+ 	return {
++		formatName: labels.formatName,
+ 		searchPlaceholder: labels.searchPlaceholder ?? defaults.searchPlaceholder,
+ 		contextMenuTrigger: labels.contextMenuTrigger ?? defaults.contextMenuTrigger,
+ 		renameItem: labels.renameItem ?? defaults.renameItem,
+diff --git a/dist/utils/scrollbarGutter.js b/dist/utils/scrollbarGutter.js
+index a014a1d20ba399eb1e9c655a652ef085a2578601..384c05e7154f892d2bff5baa945e123258a952ae 100644
+--- a/dist/utils/scrollbarGutter.js
++++ b/dist/utils/scrollbarGutter.js
+@@ -1,4 +1,4 @@
+-import { FILE_TREE_SCROLLBAR_GUTTER_MEASURED_PROPERTY, FILE_TREE_SCROLLBAR_GUTTER_STYLE_ATTRIBUTE, FILE_TREE_SCROLLBAR_MEASURE_ATTRIBUTE } from "../constants.js";
++import { FILE_TREE_SCROLLBAR_GUTTER_MEASURED_PROPERTY, FILE_TREE_SCROLLBAR_MEASURE_ATTRIBUTE } from "../constants.js";
+ //#region src/utils/scrollbarGutter.ts
+ const measuredGutterCache = /* @__PURE__ */ new WeakMap();
+ function measureScrollbarGutter(shadowRoot) {
+@@ -20,13 +20,7 @@ function ensureMeasuredScrollbarGutter(host, shadowRoot) {
+ 	if (!host.isConnected) return;
+ 	const measuredScrollbarGutter = measureScrollbarGutter(shadowRoot);
+ 	if (measuredScrollbarGutter == null) return;
+-	const existing = shadowRoot.querySelector(`style[${FILE_TREE_SCROLLBAR_GUTTER_STYLE_ATTRIBUTE}]`);
+-	const styleEl = existing instanceof HTMLStyleElement ? existing : document.createElement("style");
+-	if (!(existing instanceof HTMLStyleElement)) {
+-		styleEl.setAttribute(FILE_TREE_SCROLLBAR_GUTTER_STYLE_ATTRIBUTE, "");
+-		shadowRoot.appendChild(styleEl);
+-	}
+-	styleEl.textContent = `:host { ${FILE_TREE_SCROLLBAR_GUTTER_MEASURED_PROPERTY}: ${measuredScrollbarGutter}px; }`;
++	host.style.setProperty(FILE_TREE_SCROLLBAR_GUTTER_MEASURED_PROPERTY, `${measuredScrollbarGutter}px`);
+ }
+ //#endregion
+ export { ensureMeasuredScrollbarGutter };

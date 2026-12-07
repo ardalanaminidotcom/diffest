@@ -1,0 +1,302 @@
+<script lang="ts">
+/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+import type { FileGroups } from "./category-settings.js";
+import type { ReviewPatch } from "./patch.js";
+import type { ChangedFile, WorktreePatch } from "./revisions.js";
+import folder from "@iconify-icons/lucide/folder";
+import folderOpen from "@iconify-icons/lucide/folder-open";
+import { type FileTreeRowDecoration, type GitStatus, type GitStatusEntry, FileTree } from "@pierre/trees";
+import { untrack } from "svelte";
+import { formatSizeChange } from "./file-details.js";
+import treeStyles from "./review-file-tree.css?raw";
+import { type ReviewTreeData, type ReviewTreeRow, reviewTreeData } from "./review-tree-data.js";
+import ViewedCheckbox from "./ui/viewed-checkbox.svelte";
+
+interface Properties {
+  groups: FileGroups;
+  paths: string[];
+  files: ChangedFile[];
+  worktree: WorktreePatch[] | null;
+  patchSummaries: ReviewPatch[];
+  selected: number;
+  viewed: ReadonlySet<number>;
+  disabled: boolean;
+  sizeChange(index: number): number | null;
+  onselect(index: number): void;
+  onreview(indices: number[], checked: boolean): void;
+}
+
+interface MountedTree {
+  tree: FileTree;
+  data: ReviewTreeData;
+}
+
+interface ViewedControl {
+  key: string;
+  row: ReviewTreeRow;
+  top: number;
+  end: number;
+}
+
+const {
+  groups, paths, files, worktree, patchSummaries, selected, viewed, disabled, sizeChange, onselect, onreview,
+}: Properties = $props();
+const itemHeight = 32;
+const checkboxInset = 6;
+const statusByCode: Readonly<Record<string, GitStatus>> = {
+  A: "added",
+  D: "deleted",
+  M: "modified",
+  R: "renamed",
+  U: "untracked",
+};
+let host = $state<HTMLDivElement>();
+let mounted = $state.raw<MountedTree>();
+let controls = $state.raw<ViewedControl[]>([]);
+let syncingSelection = false;
+
+// Review toggles replace the patch objects. Keep expansion and scroll when the paths and groups match.
+const structure = $derived.by(() => {
+  const categories = [...groups].map(([category, subgroups]) => [category, [...subgroups]]);
+  return JSON.stringify([paths, categories]);
+});
+
+function stagingLabel(index: number): string | undefined {
+  const patch = worktree?.[index];
+  return patch && (patch.side === "staged" ? "Staged" : "Unstaged");
+}
+
+function decoration(row: ReviewTreeRow): FileTreeRowDecoration | null {
+  const parts: Array<{
+    text: string;
+    color: string;
+  }> = [];
+  const append = (text: string, color: string): void => {
+    parts.push({
+      text,
+      color: `var(${ color })`,
+    });
+  };
+  const index = row.index;
+  if (typeof index === "number") {
+    const staging = stagingLabel(index);
+    if (staging) append(staging, "--ui-muted");
+    const delta = patchSummaries[index]?.binary ? sizeChange(index) : null;
+    if (delta !== null) {
+      const color = delta < 0 ? "--ui-added-ink" : delta > 0 ? "--ui-removed-ink" : "--ui-muted";
+      append(formatSizeChange(delta), color);
+    }
+    if (files[index]?.status === "T") append("T", "--ui-muted");
+  }
+  let added = 0;
+  let removed = 0;
+  for (const fileIndex of row.indices) {
+    added += patchSummaries[fileIndex]?.added ?? 0;
+    removed += patchSummaries[fileIndex]?.removed ?? 0;
+  }
+  if (added) append(`+${ added.toLocaleString("en") }`, "--ui-added-ink");
+  if (removed) append(`-${ removed.toLocaleString("en") }`, "--ui-removed-ink");
+  if (parts.length === 0) return null;
+  const text = parts.map(part => part.text).join(" ");
+  return {
+    text,
+    title: text,
+    parts,
+  };
+}
+
+function setSelection(tree: FileTree, key: string | undefined): void {
+  syncingSelection = true;
+  try {
+    for (const path of tree.getSelectedPaths()) {
+      if (path === key) continue;
+      tree.getItem(path)?.deselect();
+    }
+
+    if (key && !tree.getItem(key)?.isSelected()) tree.getItem(key)?.select();
+  } finally {
+    syncingSelection = false;
+  }
+}
+
+function folderImage(icon: typeof folder): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">${ icon.body }</svg>`;
+  return `url("data:image/svg+xml,${ encodeURIComponent(svg) }")`;
+}
+
+function followRows(viewport: HTMLElement, data: ReviewTreeData): () => void {
+  let frame = 0;
+  const position = (): void => {
+    frame = 0;
+    const { top, bottom, right } = viewport.getBoundingClientRect();
+    const next = new Map<string, ViewedControl>();
+    let coveredTop = top;
+    const buttons = viewport.querySelectorAll<HTMLButtonElement>("button[data-item-path]:not([data-item-parked])");
+    for (const element of buttons) {
+      const key = element.dataset.itemPath ?? "";
+      const row = data.rows.get(key);
+      if (!row) continue;
+      element.dataset.reviewKind = row.kind;
+      const index = row.index;
+      const before = typeof index === "number" ? files[index]?.previousPath : null;
+      const title = before ? `${ before } → ${ row.title }` : row.title;
+      if (element.title !== title) element.title = title;
+      if (typeof index === "number") element.setAttribute("aria-controls", `file-review-${ index }`);
+      const git = element.querySelector<HTMLElement>("[data-item-section='git'] [title]")?.title;
+      const annotation = element.querySelector<HTMLElement>("[data-item-section='decoration'] [title]")?.title;
+      const status = typeof index === "number" && files[index]?.status === "T" ? "Type changed" : git;
+      element.setAttribute("aria-description", [status, annotation].filter(Boolean).join(", "));
+
+      const bounds = element.getBoundingClientRect();
+      const halfHeight = bounds.height / 2;
+      const center = bounds.top + halfHeight;
+      const minimum = coveredTop;
+      if (element.hasAttribute("data-file-tree-sticky-row")) coveredTop = Math.max(coveredTop, bounds.bottom);
+      if (center < minimum || center >= bottom || next.has(key)) continue;
+      const remaining = right - bounds.right;
+      next.set(key, {
+        key,
+        row,
+        top: center - top,
+        end: remaining + checkboxInset,
+      });
+    }
+    controls = [...next.values()];
+  };
+  const schedule = (): void => {
+    frame ||= globalThis.requestAnimationFrame(position);
+  };
+  const observer = new globalThis.MutationObserver(schedule);
+  observer.observe(viewport, {
+    childList      : true,
+    subtree        : true,
+    attributes     : true,
+    attributeFilter: ["style", "data-item-path", "title"],
+  });
+  const resize = new globalThis.ResizeObserver(schedule);
+  resize.observe(viewport);
+  viewport.addEventListener("scroll", schedule, { passive: true });
+
+  // Read and mark the initial rows before the first paint, then follow virtualized and sticky rows.
+  position();
+  return () => {
+    globalThis.cancelAnimationFrame(frame);
+    observer.disconnect();
+    resize.disconnect();
+    viewport.removeEventListener("scroll", schedule);
+  };
+}
+
+$effect(() => {
+  if (!host || !structure) return;
+  const container = host;
+  return untrack(() => {
+    const data = reviewTreeData(groups, paths);
+    const positions = new Map([...data.rows.keys()].map((key, index) => [key, index]));
+    const initial = data.fileKeys[selected];
+    const tree = new FileTree({
+      paths                  : data.paths,
+      sort                   : (left, right) => (positions.get(left.path) ?? 0) - (positions.get(right.path) ?? 0),
+      initialExpansion       : "open",
+      initialSelectedPaths   : initial ? [initial] : [],
+      flattenEmptyDirectories: true,
+      stickyFolders          : true,
+      itemHeight,
+      icons                  : "complete",
+      unsafeCSS              : treeStyles,
+      labels                 : {
+        formatName     : (name, key) => data.rows.get(key)?.name ?? name,
+        gitStatusTitles: { untracked: "Conflicted" },
+      },
+      onSelectionChange(keys) {
+        if (syncingSelection) return;
+        const index = data.rows.get(keys.at(-1) ?? "")?.index;
+        const previous = untrack(() => selected);
+        setSelection(tree, data.fileKeys[index ?? previous]);
+        if (typeof index === "number" && index !== previous) onselect(index);
+      },
+    });
+    tree.render({ containerWrapper: container });
+    const hostElement = tree.getFileTreeContainer();
+    hostElement?.style.setProperty("--review-folder-icon", folderImage(folder));
+    hostElement?.style.setProperty("--review-open-folder-icon", folderImage(folderOpen));
+    const viewport = hostElement?.shadowRoot?.querySelector<HTMLElement>("[data-file-tree-virtualized-scroll]");
+    const stop = viewport && followRows(viewport, data);
+    const activateFile = (event: Event): void => {
+      if (event instanceof globalThis.KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
+      const target = event.target;
+      if (!(target instanceof globalThis.Element)) return;
+      const key = target.closest<HTMLElement>("button[data-item-path]")?.dataset.itemPath;
+      const index = data.rows.get(key ?? "")?.index;
+      if (typeof index !== "number") return;
+
+      // The review stream owns focus after opening a file. Folder actions stay with the tree.
+      event.preventDefault();
+      event.stopPropagation();
+      onselect(index);
+    };
+    viewport?.addEventListener("click", activateFile, true);
+    viewport?.addEventListener("keydown", activateFile, true);
+    mounted = {
+      tree,
+      data,
+    };
+    return () => {
+      stop?.();
+      viewport?.removeEventListener("click", activateFile, true);
+      viewport?.removeEventListener("keydown", activateFile, true);
+      tree.cleanUp();
+      hostElement?.remove();
+    };
+  });
+});
+
+$effect(() => {
+  if (!mounted) return;
+  const { tree, data } = mounted;
+  const key = data.fileKeys[selected];
+  setSelection(tree, key);
+});
+
+$effect(() => {
+  if (!mounted) return;
+  const { tree, data } = mounted;
+  const git: GitStatusEntry[] = [];
+  for (const [index, file] of files.entries()) {
+    const status = statusByCode[file.status];
+    const path = data.fileKeys[index];
+    if (!path || !status) continue;
+    git.push({
+      path,
+      status,
+    });
+  }
+  tree.setGitStatus(git);
+});
+
+$effect(() => {
+  if (!mounted) return;
+  const { tree, data } = mounted;
+  const decorations = new Map<string, FileTreeRowDecoration>();
+  for (const [path, row] of data.rows) {
+    const annotation = decoration(row);
+    if (annotation) decorations.set(path, annotation);
+  }
+  tree.setRowDecoration(({ item }) => decorations.get(item.path) ?? null);
+});
+</script>
+
+<nav aria-label="Changed files" class="relative isolate min-h-0 flex-1">
+  <div bind:this={host} class="review-tree-host absolute inset-0 isolate" data-review-tree></div>
+  <div class="pointer-events-none absolute inset-0 z-1 overflow-clip" role="group" aria-label="Mark files and groups as viewed">
+    {#each controls as { key, row, top, end } (key)}
+      {@const count = row.indices.filter(index => viewed.has(index)).length}
+      {@const staging = row.index === undefined ? undefined : stagingLabel(row.index)}
+      <span class="pointer-events-auto absolute flex -translate-y-1/2" style:top={`${ top }px`} style:inset-inline-end={`${ end }px`}>
+        <ViewedCheckbox label={staging ? `${ row.viewedLabel } (${ staging })` : row.viewedLabel}
+          checked={count === row.indices.length} mixed={count > 0 && count < row.indices.length}
+          {disabled} onchange={checked => onreview(row.indices, checked)} />
+      </span>
+    {/each}
+  </div>
+</nav>

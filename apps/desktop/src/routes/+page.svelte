@@ -49,6 +49,7 @@ import { parseReviewPatch } from "../lib/patch.js";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
 import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
+import ReviewFileTree from "../lib/review-file-tree.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
@@ -1520,7 +1521,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           </div>
         {/if}
         <div class="col-start-2 row-start-1 flex min-h-0 min-w-0 justify-end overflow-clip">
-          <aside id="changed-files" class="box-border w-[max(100%,var(--files-width))] flex-none overflow-auto overscroll-none border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
+          <aside id="changed-files" class={["box-border w-[max(100%,var(--files-width))] flex-none overflow-auto overscroll-none border-s border-divider bg-surface",
+            fileSidebarLayout === "hierarchy" && "flex flex-col"]} aria-label="File sidebar" inert={filesCollapsed}>
             <ReviewSelector tab={reviewTab} {revisions} {range} checkout={activeCheckout}
               commit={selectedCommit} {commitHistory} {historyVersion} patches={worktreeReview}
               onhistorypages={pages => {
@@ -1550,7 +1552,14 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                   aria-label="Review progress" value={reviewedFileCount} max={files.length}></progress>
               {/if}
             </header>
-            <CategorizedFileTree {groups} {paths} layout={fileSidebarLayout} {patchSummaries} viewed={viewedIndices}
+            {#if fileSidebarLayout === "hierarchy" && files.length}
+              {#key reviewSession}
+                <ReviewFileTree {groups} {paths} {files} worktree={worktreeReview} {patchSummaries} {sizeChange}
+                  selected={selectedIndex} viewed={viewedIndices} disabled={busy || comparisonUpdate === "branch_deleted"}
+                  onselect={jumpToFile} onreview={setFilesViewed} />
+              {/key}
+            {:else}
+            <CategorizedFileTree {groups} {patchSummaries} viewed={viewedIndices}
               disabled={busy || comparisonUpdate === "branch_deleted"} onreview={setFilesViewed}>
               {#snippet entry(index)}
                 {@const file = files[index]}
@@ -1558,7 +1567,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                 {@const checked = worktreePatch?.reviewed ?? reviewedFiles.has(index)}
                 {@const counts = patchSummaries[index]}
                 {@const delta = counts.binary ? sizeChange(index) : null}
-                {@const directory = fileSidebarLayout === "flat" ? file.path.slice(0, Math.max(0, file.path.lastIndexOf("/"))) : ""}
+                {@const directory = file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")))}
                 {@const name = fileName(file.path)}
                 {@const icon = fileIcon(name)}
                 {@const staging = worktreePatch && (worktreePatch.side === "staged" ? "Staged" : "Unstaged")}
@@ -1603,6 +1612,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                 </div>
               {/snippet}
             </CategorizedFileTree>
+            {/if}
           </aside>
         </div>
         {#if !filesCollapsed}
