@@ -1482,9 +1482,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                 <strong>Files <span class="font-normal text-muted">{files.length}</span></strong>
                 {#if lineTotals.added || lineTotals.removed}
                   <span class="ms-auto flex min-w-8 shrink-0 justify-end gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums compact:gap-[0.16rem]" role="group"
-                    aria-label={`Total lines removed ${ lineTotals.removed }, lines added ${ lineTotals.added }`}>
-                    {#if lineTotals.removed}<span class="text-removed-ink" aria-hidden="true">-{lineTotals.removed.toLocaleString("en")}</span>{/if}
+                    aria-label={`Total lines added ${ lineTotals.added }, lines removed ${ lineTotals.removed }`}>
                     {#if lineTotals.added}<span class="text-added-ink" aria-hidden="true">+{lineTotals.added.toLocaleString("en")}</span>{/if}
+                    {#if lineTotals.removed}<span class="text-removed-ink" aria-hidden="true">-{lineTotals.removed.toLocaleString("en")}</span>{/if}
                   </span>
                 {/if}
               </div>
@@ -1538,8 +1538,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                       {#if delta !== null}
                         <FileSizeChange {delta} />
                       {:else}
-                        {#if counts.removed}<span class="text-removed-ink">-{counts.removed.toLocaleString("en")}</span>{/if}
                         {#if counts.added}<span class="text-added-ink">+{counts.added.toLocaleString("en")}</span>{/if}
+                        {#if counts.removed}<span class="text-removed-ink">-{counts.removed.toLocaleString("en")}</span>{/if}
                       {/if}
                     </span>
                   </Button>
