@@ -31,7 +31,7 @@ const images: FileDetails = {
   },
 };
 
-function render(defaultDiffLayout: DiffLayout, details = images): HTMLDivElement {
+function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockResolvedValue(details);
   const host = document.createElement("div");
@@ -68,7 +68,7 @@ function render(defaultDiffLayout: DiffLayout, details = images): HTMLDivElement
         end        : "to",
         files      : [file],
       },
-      defaultDiffLayout,
+      diffLayout,
       get imageLayoutOverride() {
         return imageLayouts.get(0);
       },
@@ -114,7 +114,7 @@ it("opens the selected layout and divider position in a separate viewer", async 
   const review = render("split");
   await expect.poll(() => review.querySelector("button[aria-label='Image layout']")).not.toBeNull();
   clickButton(review, "Image layout");
-  const swipe = review.querySelector<HTMLButtonElement>("button[value='swipe']");
+  const swipe = document.querySelector<HTMLButtonElement>("#image-layout-0-options button[value='swipe']");
   expect(swipe).not.toBeNull();
   swipe?.click();
   flushSync();

@@ -1657,7 +1657,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         {#if files.length}
           {#key reviewSession}
             <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout} {theme}
-              {layout} defaultDiffLayout={defaultLayout} patches={patchSummaries} {sizeChange} busy={busy || comparisonUpdate === "branch_deleted"}
+              {layout} patches={patchSummaries} {sizeChange} busy={busy || comparisonUpdate === "branch_deleted"}
               onactivefile={index => { activeFileIndex = index; }} onscroll={saveReviewPosition}
               onreview={toggleFileReviewed} onstage={stageWorktreePatch} bind:this={reviewStream} />
           {/key}

@@ -3362,6 +3362,49 @@ it("shows numbered changes and file counts, and restores the chosen split layout
   });
 });
 
+it("switches image previews with the review layout after using an image picker", async () => {
+  const photo = {
+    status      : "M",
+    path        : "photo.png",
+    previousPath: null,
+    patch       : "Binary files a/photo.png and b/photo.png differ\n",
+    side        : "unstaged",
+    fingerprint : "new-photo",
+    reviewed    : false,
+  };
+  loadWorktreePatches = true;
+  revisionCommands
+    .mockResolvedValueOnce([project])
+    .mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce([photo]);
+  const target = render();
+  await vi.waitFor(() => expect(target.querySelector(projectRow)).toBeTruthy());
+  element(target, projectRow).click();
+
+  const picker = "#file-review-0 button[aria-label='Image layout']";
+  const swipe = "#file-review-0 input[type='range']";
+  await vi.waitFor(() => expect(target.querySelector(swipe)).toBeTruthy());
+  element(target, "[aria-label='Diff layout'] button:last-child").click();
+  await vi.waitFor(() => {
+    expect(element(target, picker).textContent).toContain("Side by side");
+    expect(target.querySelector(swipe)).toBeNull();
+  });
+
+  const imageLayout = element(target, picker);
+  imageLayout.focus();
+  imageLayout.click();
+  const focusOption = "[aria-label='Image layout'][role='listbox']:not([hidden]) button[value='focus']";
+  const focus = await vi.waitFor(() => element(document.body, focusOption));
+  focus.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  focus.click();
+  await vi.waitFor(() => expect(element(target, picker).textContent).toContain("Focus"));
+  element(target, "[aria-label='Diff layout'] button:first-child").click();
+  await vi.waitFor(() => {
+    expect(element(target, picker).textContent).toContain("Swipe");
+    expect(target.querySelector(swipe)).toBeTruthy();
+  });
+});
+
 it("shows binary sizes for expanded and collapsed files and keeps image previews lazy", async () => {
   const file = {
     status      : "M",
