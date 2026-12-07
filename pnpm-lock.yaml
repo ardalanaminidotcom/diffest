@@ -183,6 +183,7 @@ packageExtensionsChecksum: sha256-M987z/kkt65rFsAW07VsP0Ar3GoExRmvxZDauEG+KE0=
 
 patchedDependencies:
   '@pierre/diffs@1.7.2': 4f5b62241ef120ed9365f5264195300927e73302b1be012ef10833f59a097657
+  '@pierre/trees@1.1.1': e1e95e5dd5d5d48c0d1e2c2104f6e2b1ed83c9e99f62b7c048d8420142c1ed7d
 
 importers:
 
@@ -236,6 +237,9 @@ importers:
       '@pierre/highlights':
         specifier: 0.6.0
         version: 0.6.0
+      '@pierre/trees':
+        specifier: 1.1.1
+        version: 1.1.1(patch_hash=e1e95e5dd5d5d48c0d1e2c2104f6e2b1ed83c9e99f62b7c048d8420142c1ed7d)(@pierre/theme@2.1.0)(@shikijs/themes@4.6.0)(shiki@4.6.0)
       '@tauri-apps/api':
         specifier: 2.12.5
         version: 2.12.5
@@ -243,12 +247,6 @@ importers:
         specifier: 2.14.1
         version: 2.14.1
     devDependencies:
-      '@iconify-icons/devicon':
-        specifier: 2.0.25
-        version: 2.0.25
-      '@iconify-icons/logos':
-        specifier: 2.0.8
-        version: 2.0.8
       '@iconify-icons/lucide':
         specifier: 2.0.38
         version: 2.0.38
@@ -475,12 +473,6 @@ packages:
   '@humanwhocodes/retry@0.4.3':
     resolution: {integrity: sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ==}
     engines: {node: '>=18.18'}
-
-  '@iconify-icons/devicon@2.0.25':
-    resolution: {integrity: sha512-CqSC8MMeU7TZCRVtYaEMvOSkLnNUSqBHPttvfPOKZWdh8HblrbieftoOcNdd526DqWl4u+EQ0LhLnaOhUSSqNw==}
-
-  '@iconify-icons/logos@2.0.8':
-    resolution: {integrity: sha512-bSyN4dgRCQl70JTY9uRjl+YHhTJNhq9JGltGJmhf7rAce3GMAU1JZwLYJiZuoB1YAwVOGDHTbtARZhgd7v7ERg==}
 
   '@iconify-icons/lucide@2.0.38':
     resolution: {integrity: sha512-j3CF67Ft4vykOplD6yz+32mfggVLMte35sEmFtApEWhliIRA1DPIpLNtxMR3N5ZHPKOBZxoZ8cRpqNNl9uWz9g==}
@@ -924,6 +916,17 @@ packages:
       react-dom:
         optional: true
       shiki:
+        optional: true
+
+  '@pierre/trees@1.1.1':
+    resolution: {integrity: sha512-IDNkpvpWnuHOXMLXn+8d0LrrDGU7ipYP55kA9ESnmyo87TG5qR8NAbXE300eh+R89EXQn486bz4SsQ/yiGBCGA==}
+    peerDependencies:
+      react: ^18.3.1 || ^19.0.0
+      react-dom: ^18.3.1 || ^19.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
+      react-dom:
         optional: true
 
   '@polka/url@1.0.0-next.29':
@@ -2834,6 +2837,14 @@ packages:
     resolution: {integrity: sha512-RVHEU9/Pp1Fnjr/MpAJsZoADukCKhfIi15OunEYiGktIkYLkPVvC1sioWolGDS7XByMTx9m/IGbro0Js13zhnQ==}
     engines: {node: ^10 || ^12 || >=14}
 
+  preact-render-to-string@6.6.5:
+    resolution: {integrity: sha512-O6MHzYNIKYaiSX3bOw0gGZfEbOmlIDtDfWwN1JJdc/T3ihzRT6tGGSEWE088dWrEDGa1u7101q+6fzQnO9XCPA==}
+    peerDependencies:
+      preact: '>=10 || >= 11.0.0-0'
+
+  preact@11.0.0-beta.0:
+    resolution: {integrity: sha512-IcODoASASYwJ9kxz7+MJeiJhvLriwSb4y4mHIyxdgaRZp6kPUud7xytrk/6GZw8U3y6EFJaRb5wi9SrEK+8+lg==}
+
   prelude-ls@1.2.1:
     resolution: {integrity: sha512-vkcDPrRZo1QZLbn5RLGPpg/WmIQ65qoWWhcGKf/b5eplkkarX0m9z8ppCat4mlOqUsWpyNuYgO3VRyrYHSzX5g==}
     engines: {node: '>= 0.8.0'}
@@ -3581,14 +3592,6 @@ snapshots:
 
   '@humanwhocodes/retry@0.4.3': {}
 
-  '@iconify-icons/devicon@2.0.25':
-    dependencies:
-      '@iconify/types': 2.0.0
-
-  '@iconify-icons/logos@2.0.8':
-    dependencies:
-      '@iconify/types': 2.0.0
-
   '@iconify-icons/lucide@2.0.38':
     dependencies:
       '@iconify/types': 2.0.0
@@ -3844,6 +3847,16 @@ snapshots:
       '@pierre/theme': 2.1.0
       '@shikijs/themes': 4.6.0
       shiki: 4.6.0
+
+  '@pierre/trees@1.1.1(patch_hash=e1e95e5dd5d5d48c0d1e2c2104f6e2b1ed83c9e99f62b7c048d8420142c1ed7d)(@pierre/theme@2.1.0)(@shikijs/themes@4.6.0)(shiki@4.6.0)':
+    dependencies:
+      '@pierre/theming': 1.0.2(@pierre/theme@2.1.0)(@shikijs/themes@4.6.0)(shiki@4.6.0)
+      preact: 11.0.0-beta.0
+      preact-render-to-string: 6.6.5(preact@11.0.0-beta.0)
+    transitivePeerDependencies:
+      - '@pierre/theme'
+      - '@shikijs/themes'
+      - shiki
 
   '@polka/url@1.0.0-next.29': {}
 
@@ -5810,6 +5823,12 @@ snapshots:
       nanoid: 3.3.20
       picocolors: 1.1.1
       source-map-js: 1.2.4
+
+  preact-render-to-string@6.6.5(preact@11.0.0-beta.0):
+    dependencies:
+      preact: 11.0.0-beta.0
+
+  preact@11.0.0-beta.0: {}
 
   prelude-ls@1.2.1: {}
 

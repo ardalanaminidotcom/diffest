@@ -1,12 +1,18 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type {
-  CommitHistoryPage, CommitHistoryWindow, ReviewSelection, ReviewTab, Revisions, WorktreePatch,
-} from "./revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowDown from "@iconify-icons/lucide/arrow-down";
 import check from "@iconify-icons/lucide/check";
 import CommitHistory from "./commit-history.svelte";
+import {
+  type CommitHistoryPage,
+  type CommitHistoryWindow,
+  type ReviewSelection,
+  type ReviewTab,
+  type Revisions,
+  type WorktreePatch,
+  rangeBranchChoices,
+} from "./revisions.js";
 import { selectionIndex } from "./selection-index.js";
 import Button from "./ui/button.svelte";
 import Picker from "./ui/picker.svelte";
@@ -48,35 +54,9 @@ const tabs = [
     label: "Range",
   },
 ] as const;
-const remotes = $derived([...revisions.remoteBranches, ...revisions.syncedRemoteBranches ?? []]);
 const staged = $derived(patches?.filter(patch => patch.side === "staged").length ?? 0);
 const unstaged = $derived((patches?.length ?? 0) - staged);
-const branches = $derived([
-  {
-    choices: revisions.hasHead
-      ? [
-          {
-            value: "HEAD",
-            label: "HEAD",
-          },
-        ]
-      : [],
-  },
-  {
-    label  : "Local branches",
-    choices: revisions.branches.map(label => ({
-      value: `refs/heads/${ label }`,
-      label,
-    })),
-  },
-  {
-    label  : "Remote branches",
-    choices: remotes.map(label => ({
-      value: `refs/remotes/${ label }`,
-      label,
-    })),
-  },
-].filter(group => group.choices.length));
+const branches = $derived(rangeBranchChoices(revisions));
 let tabList: HTMLDivElement | null = $state(null);
 
 function moveTab(event: KeyboardEvent, index: number): void {

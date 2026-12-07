@@ -46,3 +46,5 @@ allowBuilds:
 # https://github.com/pierrecomputer/pierre/issues/1251
 patchedDependencies:
   '@pierre/diffs@1.7.2': patches/@pierre__diffs@1.7.2.patch
+  # Keep explicit review groups and use constructable styles in the Files tree.
+  '@pierre/trees@1.1.1': patches/@pierre__trees@1.1.1.patch

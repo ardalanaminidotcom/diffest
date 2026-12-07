@@ -19,7 +19,7 @@ Use the system sans-serif for interface labels and filenames. Reserve monospace 
 
 ## Layout
 
-Use a readable category band, an indented subcategory with a nesting guide, and distinct file rows. Reserve a consistent trailing area for change counts and review status. Use an indented folder hierarchy by default. In the flat layout, show nested file directories without the trailing slash. A root file has one line, with staging status on that line when applicable. Folder, subcategory, and category checkboxes apply to every file in the group, including files in collapsed folders. The row tooltip exposes the full path and any previous name.
+Use a readable category band, an indented subcategory with a nesting guide, and distinct file rows. Reserve a consistent trailing area for change counts and review status. The default hierarchy compacts single-child filesystem folder chains and keeps the current category, subcategory, and folder visible while scrolling their files. Use Pierre’s Complete file icons and Git status badges with Diffest’s review colors. In the flat layout, show nested file directories without the trailing slash. A root file has one line, with staging status on that line when applicable. Folder, subcategory, and category checkboxes apply to every file in the group, including files in collapsed folders. The row tooltip exposes the full path and any previous name.
 
 ## Shapes
 

@@ -5,8 +5,8 @@ use diffest_core::category_settings::CategorySettings;
 use diffest_core::{
     Application, CommitHistoryPage, CommitReviewProgress, Comparison, ComparisonMode,
     ComparisonSession, ComparisonUpdate, DiffLayout, FileDetails, FileDetailsSource, GitFetchSettings,
-    Project, ProjectVisibility, Registration, ReviewRetention, ReviewSelection, Revisions,
-    StageWorktreePatchResult, WorktreePatch,
+    Project, ProjectVisibility, Registration, ReviewRetention, ReviewSelection, ReviewSession,
+    Revisions, SavedReviewSessions, StageWorktreePatchResult, WorktreePatch,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{path::PathBuf, sync::Mutex};
@@ -23,6 +23,25 @@ type WorktreeWatcher = Mutex<Option<RecommendedWatcher>>;
 async fn list_projects(app: State<'_, Application>) -> Result<Vec<Project>, String> {
     app.clean_comparison_reviews()?;
     app.list_projects()
+}
+
+#[tauri::command]
+async fn read_review_sessions(app: State<'_, Application>) -> Result<SavedReviewSessions, String> {
+    app.read_review_sessions()
+}
+
+#[tauri::command]
+async fn remember_review_project(app: State<'_, Application>, project_id: i64) -> Result<(), String> {
+    app.remember_review_project(project_id)
+}
+
+#[tauri::command]
+async fn save_review_session(
+    app: State<'_, Application>,
+    project_id: i64,
+    session: ReviewSession,
+) -> Result<(), String> {
+    app.save_review_session(project_id, &session)
 }
 
 #[tauri::command]
@@ -494,6 +513,9 @@ pub fn run() {
             restart_after_update,
             show_after_failed_update,
             list_projects,
+            read_review_sessions,
+            remember_review_project,
+            save_review_session,
             save_project_sidebar,
             rename_project,
             checkout_home_prefix,
