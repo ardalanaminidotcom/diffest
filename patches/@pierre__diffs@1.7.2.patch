@@ -326,3 +326,400 @@ index 1cbc5759923c9004f461c66b03e225a1b07de975..54c85f885298d160716843694d36c739
 +export { createHostThemeStyleNode, removeHostThemeStyle, upsertHostThemeStyle };
  
  //# sourceMappingURL=hostTheme.js.map
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -52,6 +52,10 @@
+     "./worker": {
+       "types": "./dist/worker/index.d.ts",
+       "import": "./dist/worker/index.js"
++    },
++    "./worker/windowed": {
++      "types": "./dist/worker/windowed.d.ts",
++      "import": "./dist/worker/windowed.js"
+     },
+     "./worker/worker.js": {
+       "types": "./dist/worker/worker.d.ts",
+diff --git a/dist/worker/workerHandlers-D0wv5Hl_.js b/dist/worker/workerHandlers-D0wv5Hl_.js
+--- a/dist/worker/workerHandlers-D0wv5Hl_.js
++++ b/dist/worker/workerHandlers-D0wv5Hl_.js
+@@ -1543,6 +1543,7 @@
+ //#region src/worker/workerHandlers.ts
+ let highlighter;
+ let compactResults = false;
++let diffWindowSource;
+ let renderOptions = {
+ 	theme: DEFAULT_THEMES,
+ 	useTokenTransformer: false,
+@@ -1551,28 +1552,33 @@
+ 	maxLineDiffLength: 1e3
+ };
+ const EMPTY_REGEXP = /(?:)/;
+-function registerWorkerHandlers() {
++function registerWorkerHandlers(windowedDiff) {
+ 	self.addEventListener("error", (event) => {
+ 		console.error("[Diffs Worker] Unhandled error:", event.error);
+ 	});
+ 	self.addEventListener("message", (event) => {
+-		handleMessage(event.data);
++		handleMessage(event.data, windowedDiff);
+ 	});
+ }
+-async function handleMessage(request) {
++async function handleMessage(request, windowedDiff) {
+ 	try {
+ 		switch (request.type) {
+ 			case "initialize":
+ 				await handleInitialize(request);
+ 				break;
+ 			case "set-render-options":
++				windowedDiff?.release();
+ 				await handleSetRenderOptions(request);
+ 				break;
+ 			case "file":
+ 				await handleRenderFile(request);
+ 				break;
++			case "release-diff-window":
++				if (diffWindowSource?.key === request.key) diffWindowSource = void 0;
++				windowedDiff?.release(request.key);
++				break;
+ 			case "diff":
+-				await handleRenderDiff(request);
++				await handleRenderDiff(request, windowedDiff);
+ 				break;
+ 			default: throw new Error(`Unknown request type: ${request.type}`);
+ 		}
+@@ -1644,7 +1650,16 @@
+ 		}
+ 	}, code == null ? [] : [code.ops.buffer, code.offsets.buffer]);
+ }
+-async function handleRenderDiff({ id, diff, resolvedLanguages, customExtensionsVersion, customExtensionMap }) {
++function encodeWindowRows(rows) {
++	const indices = Object.keys(rows).map(Number);
++	return { ...encodeHastLines(indices.map(index => rows[index])), indices };
++}
++async function handleRenderDiff({ id, diff, resolvedLanguages, customExtensionsVersion, customExtensionMap, window }, windowedDiff) {
++	if (window != null) {
++		if (diff != null) diffWindowSource = { key: window.key, diff };
++		else if (diffWindowSource?.key === window.key) diff = diffWindowSource.diff;
++		if (diff == null) throw new Error("Missing source for diff viewport");
++	}
+ 	let highlighter = getHighlighter();
+ 	if ("then" in highlighter) highlighter = await highlighter;
+ 	syncCustomExtensionsFromRequest({
+@@ -1652,10 +1667,13 @@
+ 		customExtensionMap
+ 	});
+ 	if (resolvedLanguages != null) attachResolvedLanguages(resolvedLanguages, highlighter);
+-	const result = renderDiffWithHighlighter(diff, highlighter, renderOptions);
++	const result = window != null && windowedDiff != null
++		? { ...windowedDiff.highlight({ diff, highlighter, options: renderOptions, window }), windowId: window.id }
++		: renderDiffWithHighlighter(diff, highlighter, renderOptions);
++	const encode = window == null ? encodeHastLines : encodeWindowRows;
+ 	const code = compactResults ? {
+-		deletionLines: encodeHastLines(result.code.deletionLines),
+-		additionLines: encodeHastLines(result.code.additionLines)
++		deletionLines: encode(result.code.deletionLines),
++		additionLines: encode(result.code.additionLines)
+ 	} : void 0;
+ 	const response = {
+ 		type: "success",
+diff --git a/dist/worker/WorkerPoolManager.js b/dist/worker/WorkerPoolManager.js
+--- a/dist/worker/WorkerPoolManager.js
++++ b/dist/worker/WorkerPoolManager.js
+@@ -28,6 +28,15 @@
+ //#region src/worker/WorkerPoolManager.ts
+ const IGNORE_RESPONSE = Symbol("IGNORE_RESPONSE");
+ const DEFAULT_WORKER_INITIALIZATION_TIMEOUT = 5e3;
++function decodeDiffRows(encoded) {
++	const lines = decodeHastLines(encoded);
++	if (encoded.indices == null) return lines;
++	const indexed = [];
++	for (const [position, index] of encoded.indices.entries()) {
++		Object.defineProperty(indexed, index, Object.getOwnPropertyDescriptor(lines, position));
++	}
++	return indexed;
++}
+ var WorkerPoolManager = class {
+ 	options;
+ 	preferredHighlighter;
+@@ -48,6 +57,8 @@
+ 	activeTaskById = /* @__PURE__ */ new Map();
+ 	activeRequestByInstance = /* @__PURE__ */ new Map();
+ 	nextRequestId = 0;
++	diffWindowKeys = new WeakMap();
++	nextDiffWindowKey = 0;
+ 	themeSubscribers = /* @__PURE__ */ new Set();
+ 	pendingThemeRenders = /* @__PURE__ */ new Map();
+ 	terminated = false;
+@@ -685,12 +696,37 @@
+ 			lines
+ 		});
+ 	}
+-	highlightDiffAST(instance, diff) {
+-		const cachedResult = this.getDiffResultCache(diff);
++	shouldHighlightDiffWindow(diff) {
++		const limit = this.options.windowedDiffMinLines;
++		const hasFullContext = diff.type === "new" || diff.type === "deleted"
++			|| !diff.isPartial && (diff.type === "change" || diff.type === "rename-changed");
++		return limit != null && hasFullContext && !this.renderOptions.useTokenTransformer
++			&& Math.max(diff.deletionLines.length, diff.additionLines.length) >= limit;
++	}
++	releaseDiffWindow(diff) {
++		const key = this.diffWindowKeys.get(diff);
++		if (key == null) return;
++		this.diffWindowKeys.delete(diff);
++		for (const slot of this.workerSlots) {
++			if (slot.state === "ready" && slot.worker != null) {
++				if (slot.worker.windowDiffKey === key) slot.worker.windowDiffKey = void 0;
++				slot.worker.worker.postMessage({ type: "release-diff-window", key });
++			}
++		}
++	}
++	highlightDiffAST(instance, diff, window) {
++		const cachedResult = window == null ? this.getDiffResultCache(diff) : void 0;
+ 		if (isDiffPlainText(diff) || cachedResult != null && areDiffRenderOptionsEqual(cachedResult.options, this.getDiffRenderOptions())) return;
+-		if (!this.hasMatchingDiffInstanceTask(instance, diff)) this.submitTask(instance, {
++		if (this.hasMatchingDiffInstanceTask(instance, diff, window)) return;
++		let key;
++		if (window != null) {
++			key = this.diffWindowKeys.get(diff);
++			if (key == null) this.diffWindowKeys.set(diff, key = ++this.nextDiffWindowKey);
++		}
++		this.submitTask(instance, {
+ 			type: "diff",
+-			diff
++			diff,
++			...window != null && { window: { ...window, key } }
+ 		});
+ 	}
+ 	primeDiffHighlightCache(diff) {
+@@ -1025,8 +1061,8 @@
+ 						const result = {
+ 							...response.result,
+ 							code: {
+-								deletionLines: decodeHastLines(response.result.code.deletionLines),
+-								additionLines: decodeHastLines(response.result.code.additionLines)
++								deletionLines: decodeDiffRows(response.result.code.deletionLines),
++								additionLines: decodeDiffRows(response.result.code.additionLines)
+ 							}
+ 						};
+ 						this.syncCustomExtensionVersion(managedWorker, request);
+@@ -1075,8 +1111,12 @@
+ 		if (shouldSyncCustomExtensions(task.request)) this.maybeAttachCustomExtensions(managedWorker, task.request);
+ 		try {
+ 			if (task.type === "file") task.cacheKeyAtDispatch = task.request.file.cacheKey;
+-			else if (task.type === "diff") task.cacheKeyAtDispatch = task.request.diff.cacheKey;
+-			managedWorker.worker.postMessage(task.request);
++			else if (task.type === "diff") task.cacheKeyAtDispatch = task.request.window == null ? task.request.diff.cacheKey : void 0;
++			const request = task.request;
++			const key = task.type === "diff" ? request.window?.key : void 0;
++			const hasSource = key != null && managedWorker.windowDiffKey === key;
++			managedWorker.worker.postMessage(hasSource ? { ...request, diff: void 0 } : request);
++			if (key != null) managedWorker.windowDiffKey = key;
+ 		} catch (error) {
+ 			console.error("Failed to post message to worker:", error);
+ 			if (isRenderTask(task)) {
+@@ -1125,7 +1165,7 @@
+ 	getHighlightKeyForRequest(request) {
+ 		switch (request.type) {
+ 			case "file": return this.getFileHighlightKey(request.file);
+-			case "diff": return this.getDiffHighlightKey(request.diff);
++			case "diff": return request.window == null ? this.getDiffHighlightKey(request.diff) : void 0;
+ 		}
+ 	}
+ 	hasActiveRequest(task) {
+@@ -1212,8 +1252,8 @@
+ 		for (const task of this.iterateRenderTasks()) if (task.type === "file" && this.isCurrentRenderTask(task) && task.instances.has(instance) && areFilesEqual(file, task.request.file)) return true;
+ 		return false;
+ 	}
+-	hasMatchingDiffInstanceTask(instance, diff) {
+-		for (const task of this.iterateRenderTasks()) if (task.type === "diff" && this.isCurrentRenderTask(task) && task.instances.has(instance) && areDiffTargetsEqual(task.request.diff, diff)) return true;
++	hasMatchingDiffInstanceTask(instance, diff, window) {
++		for (const task of this.iterateRenderTasks()) if (task.type === "diff" && this.isCurrentRenderTask(task) && task.instances.has(instance) && areDiffTargetsEqual(task.request.diff, diff) && task.request.window?.id === window?.id) return true;
+ 		return false;
+ 	}
+ 	getTaskByHighlightKey(highlightKey) {
+diff --git a/dist/worker/types.d.ts b/dist/worker/types.d.ts
+--- a/dist/worker/types.d.ts
++++ b/dist/worker/types.d.ts
+@@ -105,6 +105,7 @@
+ type RenderSuccessResponse = RenderFileSuccessResponse | RenderDiffSuccessResponse;
+ type WorkerResponse = RenderSuccessResponse | RenderErrorResponse | InitializeSuccessResponse | RegisterThemeSuccessResponse;
+ interface WorkerPoolOptions {
++  windowedDiffMinLines?: number;
+   /**
+    * Factory function that creates a new Web Worker instance for the pool.
+    * Called for the initial workers and their replacements. Do not perform any
+diff --git a/dist/worker/WorkerPoolManager.d.ts b/dist/worker/WorkerPoolManager.d.ts
+--- a/dist/worker/WorkerPoolManager.d.ts
++++ b/dist/worker/WorkerPoolManager.d.ts
+@@ -116,7 +116,7 @@
+   private shouldPrimeFileHighlightCache;
+   private getOrCreateFileHighlightCacheTask;
+   getPlainFileAST(file: FileContents, startingLine: number, totalLines: number, lines?: readonly string[]): ThemedFileResult | undefined;
+-  highlightDiffAST(instance: DiffRendererInstance, diff: FileDiffMetadata): void;
++  highlightDiffAST(instance: DiffRendererInstance, diff: FileDiffMetadata, window?: Omit<import('./windowed.js').DiffHighlightWindow, 'key'>): void;
+   primeDiffHighlightCache(diff: FileDiffMetadata): Promise<void>;
+   private shouldPrimeDiffHighlightCache;
+   private primeHighlightCacheOnMainThread;
+diff --git a/dist/renderers/DiffHunksRenderer.js b/dist/renderers/DiffHunksRenderer.js
+--- a/dist/renderers/DiffHunksRenderer.js
++++ b/dist/renderers/DiffHunksRenderer.js
+@@ -47,6 +47,9 @@
+ 	computedLangs = ["text"];
+ 	renderCache;
+ 	pendingHighlightResult;
++	diffWindow;
++	diffWindowId = 0;
++	diffExpansionVersion = 0;
+ 	layout;
+ 	rowSource;
+ 	model;
+@@ -66,6 +69,7 @@
+ 		this.onRenderUpdate = void 0;
+ 	}
+ 	recycle() {
++		this.releaseDiffWindow();
+ 		this.diff = void 0;
+ 		if (this.editSessionActive) {
+ 			this.workerManager?.cancelLocalThemeRender(this);
+@@ -323,7 +327,8 @@
+ 		this.handleExpansionChange();
+ 	}
+ 	handleExpansionChange() {
+-		if (this.renderCache?.highlighted !== true) this.clearRenderCache();
++		this.diffExpansionVersion++;
++		if (this.diffWindow == null && this.renderCache?.highlighted !== true) this.clearRenderCache();
+ 		this.layout?.invalidateLines();
+ 	}
+ 	getExpandedHunk(hunkIndex) {
+@@ -508,7 +513,7 @@
+ 	*/
+ 	getDiffForNextRender(diff) {
+ 		const { options } = this.getRenderOptions(diff);
+-		if (this.getReadyRenderResult(diff, options) != null) return diff;
++		if (this.diffWindow != null || this.getReadyRenderResult(diff, options) != null) return diff;
+ 		if (this.renderCache == null) return diff;
+ 		if (areDiffTargetsEqual(this.renderCache.diff, diff)) return this.renderCache.diff;
+ 		const forcePlainText = !(diff.additionLines.length > 0 || diff.deletionLines.length > 0) || isDiffPlainText(diff) || isDiffMassive(diff, this.getTokenizeMaxLength());
+@@ -523,6 +528,7 @@
+ 		return getHighlighterIfLoaded({ theme: options.theme }) != null;
+ 	}
+ 	renderCollapsed(diff) {
++		this.releaseDiffWindow();
+ 		this.workerManager?.cancelLocalThemeRender(this);
+ 		this.diff = diff;
+ 		const { renderCache } = this;
+@@ -545,8 +551,50 @@
+ 			baseThemeType: typeof theme === "string" ? highlighter.getTheme(theme).type : void 0
+ 		};
+ 	}
++	releaseDiffWindow() {
++		if (this.diffWindow == null) return;
++		this.workerManager?.cleanUpTasks(this);
++		this.workerManager?.releaseDiffWindow(this.diffWindow.diff);
++		this.diffWindow = void 0;
++		this.clearRenderCache();
++	}
++	renderDiffWindow(diff, renderRange, options, workerManager) {
++		if (this.diffWindow?.diff !== diff) this.releaseDiffWindow();
++		const { diffStyle, expandUnchanged, collapsedContextThreshold } = this.getOptionsWithDefaults();
++		const previous = this.diffWindow;
++		const { startingLine, totalLines } = renderRange;
++		if (previous == null || previous.startingLine !== startingLine || previous.totalLines !== totalLines
++			|| previous.diffStyle !== diffStyle || previous.expandUnchanged !== expandUnchanged
++			|| previous.collapsedContextThreshold !== collapsedContextThreshold || previous.expansionVersion !== this.diffExpansionVersion
++			|| !areDiffRenderOptionsEqual(previous.options, options)) {
++			const id = ++this.diffWindowId;
++			const expandedHunks = expandUnchanged ? true : new Map(this.expandedHunks);
++			this.diffWindow = {
++				id, diff, options, startingLine, totalLines, diffStyle, expandUnchanged, collapsedContextThreshold,
++				expansionVersion: this.diffExpansionVersion
++			};
++			this.renderCache = { diff, options, highlighted: false, result: void 0, lines: this.lineSnapshot(diff) };
++			if (totalLines > 0) workerManager.highlightDiffAST(this, diff, {
++				id, startingLine, totalLines, diffStyle, expandedHunks, collapsedContextThreshold
++			});
++		}
++		const cache = this.renderCache ??= { diff, options, highlighted: false, result: void 0, lines: this.lineSnapshot(diff) };
++		cache.result ??= workerManager.getPlainDiffAST(diff, startingLine, totalLines, expandUnchanged ? true : this.expandedHunks, collapsedContextThreshold);
++		if (cache.result == null) {
++			this.waitForLocalTheme();
++			return;
++		}
++		workerManager.cancelLocalThemeRender(this);
++		return this.layoutResult(diff, renderRange, cache.result, cache.lines);
++	}
+ 	renderDiff(diff = this.diff, renderRange = DEFAULT_RENDER_RANGE) {
+ 		this.diff = diff;
++		const workerManager = diff == null ? void 0 : this.getHighlightWorkerManager(diff);
++		if (workerManager?.shouldHighlightDiffWindow(diff) && !isDiffPlainText(diff)
++			&& !isDiffMassive(diff, this.getTokenizeMaxLength()) && Number.isFinite(renderRange.totalLines)) {
++			return this.renderDiffWindow(diff, renderRange, this.getRenderOptions(diff).options, workerManager);
++		}
++		this.releaseDiffWindow();
+ 		if (diff == null) {
+ 			this.pendingHighlightResult = void 0;
+ 			return;
+@@ -576,7 +624,6 @@
+ 		const canRenderDiff = this.canRenderDiff(diff, options, forcePlainText);
+ 		const newContent = !areDiffTargetsEqual(diff, this.renderCache.diff);
+ 		const newRenderRange = !areRenderRangesEqual(this.renderCache.renderRange, renderRange);
+-		const workerManager = this.getHighlightWorkerManager(diff);
+ 		if (workerManager != null) {
+ 			const preserveHydratedContent = this.renderCache.result == null && this.renderCache.highlighted && !forcePlainText && !newContent && isDefaultRenderRange(renderRange);
+ 			if (canRenderDiff && !preserveHydratedContent && (forcePlainText || this.renderCache.result == null || !this.renderCache.highlighted && (newContent || newRenderRange))) {
+@@ -682,6 +729,16 @@
+ 	}
+ 	onHighlightSuccess(diff, result, options, highlighted = true) {
+ 		if (this.editSessionActive) return;
++		if (result.windowId != null) {
++			const window = this.diffWindow;
++			if (window?.id === result.windowId && window.diff === diff && this.renderCache != null) {
++				this.renderCache.result = result;
++				this.renderCache.highlighted = true;
++				this.onRenderUpdate?.();
++			}
++			return;
++		}
++		if (this.diffWindow != null) return;
+ 		this.applyHighlightResult(diff, result, options, highlighted);
+ 	}
+ 	applyHighlightResult(diff, result, options, highlighted = true) {
+diff --git a/dist/worker/windowed.js b/dist/worker/windowed.js
+new file mode 100644
+--- /dev/null
++++ b/dist/worker/windowed.js
+@@ -0,0 +1,2 @@
++export { t as registerWindowedDiffWorker } from "./workerHandlers-D0wv5Hl_.js";
++export { getTokenOptions } from "../utils/getTokenOptions.js";
+diff --git a/dist/worker/windowed.d.ts b/dist/worker/windowed.d.ts
+new file mode 100644
+--- /dev/null
++++ b/dist/worker/windowed.d.ts
+@@ -0,0 +1,24 @@
++import type { DiffsHighlighter, ExpandedHunksMap, FileDiffMetadata, RenderDiffOptions, ThemedDiffResult } from '../index.js';
++
++export interface DiffHighlightWindow {
++  id: number;
++  key: number;
++  startingLine: number;
++  totalLines: number;
++  diffStyle: 'split' | 'unified';
++  expandedHunks: ExpandedHunksMap | true;
++  collapsedContextThreshold: number;
++}
++
++export interface HighlightDiffWindowInput {
++  diff: FileDiffMetadata;
++  highlighter: DiffsHighlighter;
++  options: RenderDiffOptions;
++  window: DiffHighlightWindow;
++}
++
++export declare function registerWindowedDiffWorker(renderer: {
++  highlight(input: HighlightDiffWindowInput): ThemedDiffResult;
++  release(key?: number): void;
++}): void;
++export { getTokenOptions } from "../utils/getTokenOptions.js";

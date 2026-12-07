@@ -10,8 +10,7 @@ import {
   DEFAULT_CODE_VIEW_FILE_METRICS,
   DEFAULT_THEMES,
 } from "@pierre/diffs";
-import { type WorkerPoolManager, getOrCreateWorkerPoolSingleton } from "@pierre/diffs/worker";
-import DiffWorker from "@pierre/diffs/worker/worker-portable.js?worker";
+import { WorkerPoolManager } from "@pierre/diffs/worker";
 import { invoke } from "@tauri-apps/api/core";
 import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -382,10 +381,13 @@ onMount(() => {
   };
   let workers: WorkerPoolManager | undefined;
   if (typeof globalThis.Worker === "function") {
-    workers = getOrCreateWorkerPoolSingleton({
-      poolOptions       : { workerFactory: () => new DiffWorker() },
-      highlighterOptions: { theme: DEFAULT_THEMES },
-    });
+    workers = new WorkerPoolManager({
+      // Successive viewports reuse the same worker's checkpoints.
+      poolSize            : 1,
+      windowedDiffMinLines: 4000,
+      // eslint-disable-next-line no-undef -- Vite recognizes the browser Worker and URL constructors here.
+      workerFactory       : () => new Worker(new URL("./review-diff-worker.ts", import.meta.url), { type: "module" }),
+    }, { theme: DEFAULT_THEMES });
   }
   const view = new CodeView(options, workers);
   viewer = view;
@@ -430,6 +432,7 @@ onMount(() => {
     stop();
     unsubscribe();
     view.cleanUp();
+    workers?.terminate();
     viewer = null;
   };
 });
