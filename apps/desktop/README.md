@@ -6,7 +6,7 @@ Diffest uses the `git` executable on your `PATH`. Select **+** beside **Projects
 
 ## Settings files
 
-Diffest reads global preferences from `~/.diffest/diffest.json` and project preferences from `.diffest/diffest.json` in the project's main checkout. Either edit these JSON files before launching Diffest or use the Settings screen.
+Diffest reads global preferences from `~/.diffest/settings.json` and project preferences from `.diffest/settings.json` in the project's main checkout. Either edit these JSON files before launching Diffest or use the Settings screen.
 
 | Key | Scope | Values |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Diffest reads global preferences from `~/.diffest/diffest.json` and project pref
 | `gitFetchIntervalSeconds` | Global and project | `0` to disable, or a whole number of at least `30` |
 | `categoryRules` and `categoryGroups` | Global and project | Category rules in first-match order, and optional groups |
 
-Omit a project key to inherit its global value. Diffest imports settings from the previous `.diffest/settings.json` files and the legacy review and fetch settings in SQLite once per scope. Existing keys in `diffest.json` take precedence.
+Omit a project key to inherit its global value. Diffest imports the legacy review inactivity limit and Git fetch interval from SQLite once per scope. Existing keys in `settings.json` take precedence.
 
 Run `pnpm build` to build and bundle the app for your current platform. Run `pnpm --filter @diffest/desktop check` and `pnpm test:coverage --reporter=minimal` to check the Svelte frontend and its tests.
 

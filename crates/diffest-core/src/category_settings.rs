@@ -14,8 +14,7 @@ use tempfile::NamedTempFile;
 
 const SETTINGS_LIMIT: u64 = 256 * 1024;
 const SETTINGS_SIZE_ERROR: &str = "Settings exceed 256 KiB";
-pub(crate) const SETTINGS_PATH: &str = ".diffest/diffest.json";
-const LEGACY_SETTINGS_FILE: &str = "settings.json";
+pub(crate) const SETTINGS_PATH: &str = ".diffest/settings.json";
 const RULES_KEY: &str = "categoryRules";
 const GROUPS_KEY: &str = "categoryGroups";
 const LAYOUT_KEY: &str = "defaultDiffLayout";
@@ -266,34 +265,24 @@ impl CategorySettings {
         read().map_err(|error| format!("{}: {error}", path.display()))
     }
 
-    pub(crate) fn migrate(
+    pub(crate) fn migrate_sqlite(
         &self,
         checkout: Option<&Path>,
         days: Option<u32>,
         seconds: Option<u32>,
     ) -> Result<(), String> {
-        let _cache = self.last_valid.lock().unwrap();
-        let path = self.path(checkout);
-        let legacy = path.with_file_name(LEGACY_SETTINGS_FILE);
-        validate_path(&path, checkout.is_some())?;
-        validate_path(&legacy, checkout.is_some())?;
-        let mut values = read_file(&legacy)
-            .map_err(|error| format!("{}: {error}", legacy.display()))
-            .and_then(|contents| {
-                read_object(contents.as_deref())
-                    .map_err(|error| format!("{}: {error}", legacy.display()))
-            })?;
-        for (key, value) in [(RETENTION_KEY, days), (FETCH_KEY, seconds)] {
-            if let Some(value) = value {
-                values.entry(key).or_insert(Value::from(value));
-            }
-        }
-        if values.is_empty() {
+        if days.is_none() && seconds.is_none() {
             return Ok(());
         }
+
+        let _cache = self.last_valid.lock().unwrap();
+        let path = self.path(checkout);
+        validate_path(&path, checkout.is_some())?;
         edit_settings(&path, None, |json| {
-            for (key, value) in values {
-                json.entry(key).or_insert(value);
+            for (key, value) in [(RETENTION_KEY, days), (FETCH_KEY, seconds)] {
+                if let Some(value) = value {
+                    json.entry(key).or_insert(Value::from(value));
+                }
             }
             Ok(())
         })

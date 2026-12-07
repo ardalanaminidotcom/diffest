@@ -5,8 +5,8 @@ import CategorySettings from "../src/lib/category-settings.svelte";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
-const globalPath = "/home/demo/.diffest/diffest.json";
-const projectPath = "/repos/main/.diffest/diffest.json";
+const globalPath = "/home/demo/.diffest/settings.json";
+const projectPath = "/repos/main/.diffest/settings.json";
 const rules = [
   {
     glob       : "**/*.rs",

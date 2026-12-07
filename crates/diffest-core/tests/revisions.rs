@@ -1502,7 +1502,7 @@ fn pinned_commit_progress_expires_with_project_limits_and_clears_on_completion()
     age(8);
     let global_settings = temp.path().join(".diffest");
     fs::create_dir_all(&global_settings).unwrap();
-    fs::write(global_settings.join("diffest.json"), r#"{"reviewInactivityDays":3}"#).unwrap();
+    fs::write(global_settings.join("settings.json"), r#"{"reviewInactivityDays":3}"#).unwrap();
     assert_eq!(open().progress.unwrap().reviewed_files, [0]);
     app.leave_comparison_review().unwrap();
     age(4);
@@ -1830,11 +1830,13 @@ fn settings_migrate_once_and_use_manual_json_edits_after_restart() {
     fs::create_dir(&project_dir).unwrap();
     fs::write(
         global_dir.join("settings.json"),
-        r#"{"defaultDiffLayout":"split","fileSidebarLayout":"flat","customKey":true}"#,
-    ).unwrap();
-    fs::write(
-        global_dir.join("diffest.json"),
-        r#"{"theme":"dark","gitFetchIntervalSeconds":90}"#,
+        json!({
+            "theme": "dark",
+            "gitFetchIntervalSeconds": 90,
+            "defaultDiffLayout": "split",
+            "fileSidebarLayout": "flat",
+            "customKey": true,
+        }).to_string(),
     ).unwrap();
     fs::write(
         project_dir.join("settings.json"),
@@ -1848,7 +1850,7 @@ fn settings_migrate_once_and_use_manual_json_edits_after_restart() {
     drop(legacy);
 
     let read_json = |path: &Path| -> Value {
-        serde_json::from_slice(&fs::read(path.join("diffest.json")).unwrap()).unwrap()
+        serde_json::from_slice(&fs::read(path.join("settings.json")).unwrap()).unwrap()
     };
     let settings = app.read_settings(Some(&main), &["file.rs".into()]).unwrap();
     assert_eq!(settings.theme, Theme::Dark);
@@ -1873,7 +1875,7 @@ fn settings_migrate_once_and_use_manual_json_edits_after_restart() {
         "reviewInactivityDays": 15,
         "customKey": "manual"
     });
-    fs::write(global_dir.join("diffest.json"), updated.to_string()).unwrap();
+    fs::write(global_dir.join("settings.json"), updated.to_string()).unwrap();
     assert!(app.settings().save_theme(stale_version, Theme::System).unwrap_err().contains("changed on disk"));
     let version = settings.project.unwrap().version.unwrap();
     app.save_git_fetch_interval(Some(project), None, Some(&version)).unwrap();

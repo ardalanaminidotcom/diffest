@@ -202,7 +202,7 @@ beforeEach(() => {
     const settingsProject = settingProjects.get(checkout);
     const fetchOverride = typeof settingsProject === "number" ? fetchSettings.projectSeconds[settingsProject] : null;
     const global = {
-      path                   : "/home/demo/.diffest/diffest.json",
+      path                   : "/home/demo/.diffest/settings.json",
       version                : "missing",
       error                  : null,
       custom                 : false,

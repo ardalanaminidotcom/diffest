@@ -18,7 +18,7 @@ pub(crate) const SCHEMA: &str = "
         scope INTEGER PRIMARY KEY,
         seconds INTEGER NOT NULL CHECK (seconds = 0 OR seconds BETWEEN 30 AND 4294967295)
     );
-    CREATE TABLE IF NOT EXISTS settings_file_migrations (
+    CREATE TABLE IF NOT EXISTS settings_sqlite_migrations (
         scope INTEGER PRIMARY KEY
     );
 ";
@@ -142,7 +142,7 @@ impl Application {
     ) -> Result<(), String> {
         let migrated = |db: &Connection| -> Result<bool, String> {
             db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM settings_file_migrations WHERE scope = ?1)",
+                "SELECT EXISTS(SELECT 1 FROM settings_sqlite_migrations WHERE scope = ?1)",
                 [scope],
                 |row| row.get(0),
             )
@@ -162,8 +162,8 @@ impl Application {
             };
             let days = read("SELECT days FROM review_retention WHERE scope = ?1")?;
             let seconds = read("SELECT seconds FROM git_fetch_intervals WHERE scope = ?1")?;
-            self.settings.migrate(checkout, days, seconds)?;
-            db.execute("INSERT INTO settings_file_migrations VALUES (?1)", [scope])
+            self.settings.migrate_sqlite(checkout, days, seconds)?;
+            db.execute("INSERT INTO settings_sqlite_migrations VALUES (?1)", [scope])
                 .map_err(settings_error)?;
             Ok(())
         };

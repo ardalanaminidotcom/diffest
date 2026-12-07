@@ -60,7 +60,7 @@ fn changed_files_use_first_matching_glob_and_choose_the_rename_destination() {
         .main_checkout
         .as_deref()
         .unwrap()
-        .join(".diffest/diffest.json");
+        .join(".diffest/settings.json");
     fs::create_dir_all(project_settings.parent().unwrap()).unwrap();
     fs::write(
         &project_settings,
@@ -118,8 +118,8 @@ fn both_settings_resets_restore_inheritance_across_linked_worktrees() {
     );
     let global = read().global;
     let project = read().project.unwrap();
-    assert_eq!(project.path, main.join(".diffest/diffest.json"));
-    assert_eq!(global.path, temp.path().join("home/.diffest/diffest.json"));
+    assert_eq!(project.path, main.join(".diffest/settings.json"));
+    assert_eq!(global.path, temp.path().join("home/.diffest/settings.json"));
     settings
         .save(
             None,
@@ -157,7 +157,7 @@ fn both_settings_resets_restore_inheritance_across_linked_worktrees() {
         fs::read_to_string(&project.path).unwrap().trim(),
         "{\n  \"defaultLayout\": \"split\"\n}"
     );
-    assert!(!linked.join(".diffest/diffest.json").exists());
+    assert!(!linked.join(".diffest/settings.json").exists());
 
     settings
         .save(None, &read().global.version.unwrap(), None)
