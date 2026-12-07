@@ -50,7 +50,7 @@ import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFe
 import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
-import { ReviewSessions, availableReviewRange } from "../lib/review-session.js";
+import { type ReviewSession, ReviewSessions, availableReviewRange } from "../lib/review-session.js";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
 import { type Theme, watchTheme } from "../lib/theme.js";
@@ -800,10 +800,30 @@ async function displayCommit(commit: string): Promise<void> {
   selectedCommit = commit;
 }
 
+function restoreReviewView(saved: ReviewSession): void {
+  layoutOverride = saved.layout ?? layoutOverride;
+  const index = files.findIndex((file, fileIndex) => reviewFileKey(file, fileIndex) === saved.file);
+  if (index !== -1) {
+    activeFileIndex = index;
+    positionToRestore = {
+      index,
+      offset   : saved.offset,
+      collapsed: saved.collapsed,
+    };
+  }
+  reviewRestoreIncomplete = false;
+}
+
 async function displayWorktree(): Promise<void> {
   const patches = await invoke<WorktreePatch[]>("open_worktree_review", { checkout: activeCheckout });
   layoutOverride = patches.length > 0 ? await readReviewLayout(activeCheckout, null) : null;
   showWorktreeReview(patches);
+  if (!reviewRestoreIncomplete) return;
+
+  // A successful reload can finish a restoration that initially failed.
+  const saved = activeProjectId === null ? null : reviewSessions.get(activeProjectId);
+  if (saved?.checkout === activeCheckout && saved.tab === "worktree") restoreReviewView(saved);
+  else reviewRestoreIncomplete = false;
 }
 
 async function updateRevisions(): Promise<void> {
@@ -1029,6 +1049,8 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
         if (saved.tab === "range" && range === restored) restoredRangeAfterFetch = restored;
       });
     }
+    if (saved.tab === "worktree") return displayWorktree();
+
     if (saved.tab === "range") {
       if (available !== saved.range) {
         error = unavailableRangeMessage;
@@ -1036,21 +1058,11 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
       }
       await displayRange(range);
     } else {
-      await (saved.tab === "worktree" ? displayWorktree() : loadCommitReview(false, true));
+      await loadCommitReview(false, true);
+      if (saved.commit && selectedCommit !== saved.commit) return;
     }
-    if (saved.tab === "commit" && saved.commit && selectedCommit !== saved.commit) return;
 
-    layoutOverride = saved.layout ?? layoutOverride;
-    const index = files.findIndex((file, fileIndex) => reviewFileKey(file, fileIndex) === saved.file);
-    if (index !== -1) {
-      activeFileIndex = index;
-      positionToRestore = {
-        index,
-        offset   : saved.offset,
-        collapsed: saved.collapsed,
-      };
-    }
-    reviewRestoreIncomplete = false;
+    restoreReviewView(saved);
     return;
   }
   if (result) void updateFetchedBranches(projectId, checkout, result);

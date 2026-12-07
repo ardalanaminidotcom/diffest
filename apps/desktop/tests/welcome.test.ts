@@ -993,6 +993,66 @@ it("keeps each project's Range review when switching, closing, and relaunching",
   });
 });
 
+it("resumes saving the Work tree review after a successful refresh retry", async () => {
+  loadWorktreePatches = true;
+  let worktreeError: string | null = null;
+  const patches = ["first.txt", "second.txt"].map(path => ({
+    status      : "A",
+    path,
+    previousPath: null,
+    patch       : "@@ -0,0 +1 @@\n+new\n",
+    side        : "unstaged",
+    fingerprint : path,
+    reviewed    : false,
+  }));
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") return mainRevisions;
+    if (command === "open_worktree_review") {
+      if (worktreeError !== null) throw new Error(worktreeError);
+
+      return patches;
+    }
+    return null;
+  });
+  const first = render();
+  const row = await vi.waitFor(() => element(first, "#project-open-1"));
+  row.click();
+  const file = "#changed-files button[title='second.txt']";
+  const second = await vi.waitFor(() => element(first, `${ file }:not(:disabled)`));
+  second.click();
+  await vi.waitFor(() => expect(reviewSessionWrites).toHaveBeenLastCalledWith(expect.objectContaining({
+    session: expect.objectContaining({ file: expect.stringContaining("second.txt") }),
+  })));
+  projectAction(first, "demo", "close");
+  await vi.waitFor(() => expect(first.querySelector(file)).toBeNull());
+  const writesBeforeRetry = reviewSessionWrites.mock.calls.length;
+
+  worktreeError = "Could not restore Work tree";
+  const reopened = render();
+  const alert = "[role=alert]";
+  await vi.waitFor(() => expect(element(reopened, alert).textContent).toContain("Could not restore Work tree"));
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(reopened, "#worktree-review:not(:disabled)"));
+  worktreeError = "Git is still unavailable";
+  refresh.click();
+  await vi.waitFor(() => expect(element(reopened, alert).textContent).toContain("Git is still unavailable"));
+  expect(reviewSessionWrites).toHaveBeenCalledTimes(writesBeforeRetry);
+
+  worktreeError = null;
+  refresh.click();
+  const splitSelector = "[aria-label='Diff layout'] button:last-child:not(:disabled)";
+  const split = await vi.waitFor(() => element(reopened, splitSelector));
+  split.click();
+  await vi.waitFor(() => expect(reviewSessionWrites).toHaveBeenLastCalledWith(expect.objectContaining({
+    session: expect.objectContaining({
+      layout: "split",
+      file  : expect.stringContaining("second.txt"),
+    }),
+  })));
+  expect(element(reopened, file).getAttribute("aria-pressed")).toBe("true");
+});
+
 const branchDeletionScenarios = ["on disk", "during the startup fetch"];
 it.each(branchDeletionScenarios)("reopens Range when its saved target disappears %s", async (deletion) => {
   let branchExists = true;
