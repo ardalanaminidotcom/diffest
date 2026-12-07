@@ -47,10 +47,11 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 const windowControls = vi.hoisted(() => ({
-  minimize      : vi.fn(),
-  toggleMaximize: vi.fn(),
-  close         : vi.fn(),
-  isMaximized   : vi.fn().mockResolvedValue(false),
+  minimize        : vi.fn(),
+  toggleMaximize  : vi.fn(),
+  close           : vi.fn(),
+  isMaximized     : vi.fn().mockResolvedValue(false),
+  onCloseRequested: vi.fn<(handler: () => Promise<void>) => Promise<() => void>>().mockResolvedValue(vi.fn()),
 }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => windowControls }));
 const checkUpdate = vi.hoisted(() => vi.fn());
@@ -70,10 +71,14 @@ let loadWorktreePatches = false;
 let updatesEnabled = false;
 let checkoutHomePrefix: string | null;
 const gitFetchSettings = vi.fn();
+const reviewSessionWrites = vi.fn();
 const defaultViewportHeight = 700;
 let viewportHeight = defaultViewportHeight;
 beforeEach(() => {
-  localStorage.clear();
+  windowControls.onCloseRequested.mockClear();
+  reviewSessionWrites.mockReset().mockResolvedValue(null);
+  const storedReviews = new Map<number, unknown>();
+  let lastReviewProject: number | null = null;
 
   // Happy DOM does not lay out the scroll viewport.
   const width = 900;
@@ -113,6 +118,26 @@ beforeEach(() => {
     if (command === "desktop_updates_enabled") return updatesEnabled;
     if (command === "restart_after_update" || command === "show_after_failed_update") return null;
     if (command === "checkout_home_prefix") return checkoutHomePrefix;
+    if (command === "read_review_sessions") {
+      return {
+        lastProjectId: lastReviewProject,
+        sessions     : Object.fromEntries(storedReviews),
+      };
+    }
+    if (command === "remember_review_project") {
+      if (!parameters || !("projectId" in parameters)) throw new Error("Missing review project ID");
+
+      lastReviewProject = Number(parameters.projectId);
+      return null;
+    }
+    if (command === "save_review_session") {
+      if (!parameters || !("projectId" in parameters)) throw new Error("Missing review project ID");
+      if (!("session" in parameters)) throw new Error("Missing review session");
+
+      await reviewSessionWrites(parameters);
+      storedReviews.set(Number(parameters.projectId), parameters.session);
+      return null;
+    }
     if (command === "list_projects") {
       const loaded = await revisionCommands(command, parameters);
       const registered = Array.isArray(loaded) ? loaded : [];
@@ -879,6 +904,36 @@ it("reopens the last project and worktree in its previous review mode", async ()
     expect(element(reopened, "#worktree-picker").textContent).toContain("demo-worktree");
     expect(element(reopened, worktreeTab).getAttribute("aria-selected")).toBe("true");
   });
+});
+
+it("waits for the SQLite review write before closing the window", async () => {
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") return mainRevisions;
+    return null;
+  });
+  const pending = Promise.withResolvers<null>();
+  reviewSessionWrites.mockReturnValueOnce(pending.promise);
+  const target = render();
+  const row = await vi.waitFor(() => element(target, "#project-open-1"));
+  row.click();
+  await vi.waitFor(() => expect(reviewSessionWrites).toHaveBeenCalledWith(expect.objectContaining({
+    projectId: project.id,
+    session  : expect.objectContaining({ checkout: main.path }),
+  })));
+
+  const closeRequested = windowControls.onCloseRequested.mock.calls.at(0)?.[0];
+  if (!closeRequested) throw new Error("Window close handler is missing");
+
+  let finished = false;
+  const closing = closeRequested().then(() => {
+    finished = true;
+  });
+  await Promise.resolve();
+  expect(finished).toBe(false);
+  pending.resolve(null);
+  await closing;
+  expect(finished).toBe(true);
 });
 
 function projectAction(target: HTMLElement, name: string, action: string): void {

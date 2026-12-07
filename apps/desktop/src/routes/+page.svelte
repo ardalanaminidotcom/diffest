@@ -28,6 +28,7 @@ import rotateCw from "@iconify-icons/lucide/rotate-cw";
 import settingsIcon from "@iconify-icons/lucide/settings";
 import x from "@iconify-icons/lucide/x";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type Update, check as checkUpdate } from "@tauri-apps/plugin-updater";
 import { onMount, tick, untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -1025,7 +1026,7 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
   activeProjectId = projectId;
   applyCheckoutRevisions(checkout, nextRevisions);
   const result = fetching && (opening.retryFetch ? retryOpenFetch(checkout, projectId, fetching) : fetching);
-  ReviewSessions.opened(projectId);
+  reviewSessions.opened(projectId);
   reviewRestoreIncomplete = false;
   if (saved?.checkout === checkout) {
     reviewRestoreIncomplete = true;
@@ -1130,11 +1131,14 @@ onMount(() => {
   })
     .catch(() => false);
   void run(async () => {
-    [projects, checkoutHomePrefix] = await Promise.all([
+    const [loadedProjects, homePrefix, lastProjectId] = await Promise.all([
       invoke<Project[]>("list_projects"),
       invoke<string | null>("checkout_home_prefix").catch(() => null),
+      reviewSessions.load().catch(() => null),
       loadGitFetchSettings(),
     ]);
+    projects = loadedProjects;
+    checkoutHomePrefix = homePrefix;
     pinnedProjectIds = projects.flatMap(({ id, pinPosition }) => {
       if (typeof pinPosition !== "number") return [];
       return [
@@ -1146,7 +1150,6 @@ onMount(() => {
     })
       .toSorted((first, second) => first.pinPosition - second.pinPosition)
       .map(({ id }) => id);
-    const lastProjectId = ReviewSessions.lastProjectId;
     const lastProject = projects.find(project => project.id === lastProjectId);
     if (lastProject?.worktrees.length) await selectProject(lastProject);
     else if (lastProject) error = lastProject.worktreeError ?? `Cannot reopen ${ lastProject.name }. Its worktree is unavailable.`;
@@ -1157,11 +1160,17 @@ onMount(() => {
     if (globalThis.document.hasFocus()) void checkLocalReviewUpdate();
   }, localReviewUpdateInterval);
   globalThis.addEventListener("pagehide", saveActiveReview);
+  const closeListener = getCurrentWindow().onCloseRequested(async () => {
+    saveActiveReview();
+    await reviewSessions.flush();
+  })
+    .catch(() => null);
   return () => {
     globalThis.clearInterval(timer);
     globalThis.clearInterval(localTimer);
     if (positionSaveTimer !== null) globalThis.clearTimeout(positionSaveTimer);
     globalThis.removeEventListener("pagehide", saveActiveReview);
+    void closeListener.then(unlisten => unlisten?.());
   };
 });
 

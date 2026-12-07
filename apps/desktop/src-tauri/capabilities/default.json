@@ -4,8 +4,11 @@
   "description": "Capability for the main window",
   "windows": ["main"],
   "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "core:webview:allow-internal-toggle-devtools",
     "core:window:allow-close",
+    "core:window:allow-destroy",
     "core:window:allow-internal-toggle-maximize",
     "core:window:allow-is-maximized",
     "core:window:allow-minimize",
