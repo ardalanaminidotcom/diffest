@@ -16,7 +16,6 @@ import type {
   StageWorktreePatchResult,
   WorktreePatch,
 } from "../lib/revisions.js";
-import type { Theme } from "../lib/theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import downloadIcon from "@iconify-icons/lucide/download";
 import gitBranch from "@iconify-icons/lucide/git-branch";
@@ -52,6 +51,7 @@ import ProjectSearch from "../lib/project-search.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
+import { type Theme, watchTheme } from "../lib/theme.js";
 import Button from "../lib/ui/button.svelte";
 import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
 import Picker from "../lib/ui/picker.svelte";
@@ -439,19 +439,7 @@ async function closeSettings(): Promise<void> {
   settingsButton?.focus({ preventScroll: true });
 }
 
-$effect(() => {
-  const preference = theme;
-  const root = globalThis.document.documentElement;
-  const system = globalThis.matchMedia("(prefers-color-scheme: dark)");
-  function applyTheme(): void {
-    const systemTheme = system.matches ? "dark" : "light";
-    root.dataset.theme = preference === "system" ? systemTheme : preference;
-  }
-
-  applyTheme();
-  if (preference === "system") system.addEventListener("change", applyTheme);
-  return () => system.removeEventListener("change", applyTheme);
-});
+$effect(() => watchTheme(theme));
 
 function startFileStream(): void {
   activeFileIndex = null;
@@ -1499,7 +1487,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         {#if files.length}
           {#key reviewSession}
             <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout} {theme}
-              {layout} patches={patchSummaries} {sizeChange} busy={busy || comparisonUpdate === "branch_deleted"}
+              {layout} defaultDiffLayout={defaultLayout} patches={patchSummaries} {sizeChange} busy={busy || comparisonUpdate === "branch_deleted"}
               onactivefile={index => { activeFileIndex = index; }}
               onreview={toggleFileReviewed} onstage={stageWorktreePatch} bind:this={reviewStream} />
           {/key}

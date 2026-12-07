@@ -23,15 +23,29 @@ export type { ReviewEntry, ReviewSlots };
 
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+import type { DiffLayout } from "./revisions.js";
+import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import check from "@iconify-icons/lucide/check";
 import chevronRight from "@iconify-icons/lucide/chevron-right";
+import externalLink from "@iconify-icons/lucide/external-link";
 import { invoke } from "@tauri-apps/api/core";
 import { generatedCategory } from "./category-settings.js";
 import { type FileDetails, fileDetailsSource, fileName, fileSizeChange } from "./file-details.js";
 import FilePreviews from "./file-previews.svelte";
 import FileSizeChange from "./file-size-change.svelte";
+import {
+  type ImageLayout,
+  type ImageSide,
+  type ImageViewerOptions,
+  availableImageSide,
+  defaultImageLayout,
+  defaultImageReveal,
+  hasImagePair,
+  imageLayoutChoices,
+} from "./image-viewer.js";
 import Button from "./ui/button.svelte";
+import Picker from "./ui/picker.svelte";
 
 interface Properties {
   entry: ReviewEntry;
@@ -41,6 +55,10 @@ interface Properties {
   checkout: string;
   comparison: Comparison | null;
   binary: boolean;
+  defaultDiffLayout: DiffLayout;
+  imageLayoutOverride?: ImageLayout | undefined;
+  theme: Theme;
+  onimagelayout(layout: ImageLayout): void;
   sizeChange: number | null;
   modes: string;
   busy: boolean;
@@ -51,11 +69,21 @@ interface Properties {
 
 const {
   entry, position, host, slots, checkout, comparison, binary, sizeChange, modes, busy, ontoggle, onreview, onstage,
+  defaultDiffLayout, imageLayoutOverride, theme, onimagelayout,
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
 const name = $derived(fileName(file.path));
 let details = $state.raw<FileDetails | null>(null);
 let detailsError = $state("");
+let viewerError = $state("");
+let openingViewer = $state(false);
+let selectedSide = $state<ImageSide>("after");
+let reveal = $state(defaultImageReveal);
+const source = $derived(fileDetailsSource(file, comparison, patch?.fingerprint ?? null));
+const imageLayout = $derived(imageLayoutOverride ?? defaultImageLayout(defaultDiffLayout));
+const imageSide = $derived(availableImageSide(details, selectedSide));
+const imagePair = $derived(details !== null && hasImagePair(details));
+const canExpand = $derived(!!details?.[imageSide]?.preview);
 const delta = $derived(binary ? (details && fileSizeChange(details)) ?? sizeChange : null);
 
 $effect(() => {
@@ -68,11 +96,11 @@ $effect(() => {
 $effect(() => {
   if (collapsed) return;
   if (!binary && file.patch) return;
-  const source = fileDetailsSource(file, comparison, patch?.fingerprint ?? null);
   if (!source) return;
 
   let current = true;
   detailsError = "";
+  viewerError = "";
   void invoke<FileDetails>("read_file_details", {
     checkout,
     source,
@@ -91,6 +119,29 @@ $effect(() => {
     detailsError = "";
   };
 });
+
+async function openImage(layout: ImageLayout, side: ImageSide): Promise<void> {
+  if (!source || !details?.[side]?.preview || openingViewer) return;
+  const options: ImageViewerOptions = {
+    layout,
+    side,
+    reveal,
+    theme,
+  };
+  openingViewer = true;
+  viewerError = "";
+  try {
+    await invoke("open_image_viewer", {
+      checkout,
+      source,
+      options,
+    });
+  } catch (error) {
+    viewerError = String(error);
+  } finally {
+    openingViewer = false;
+  }
+}
 
 function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
   target.append(node);
@@ -124,6 +175,17 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     {#snippet badge(text: string)}
       <span class="rounded-[5px] border border-divider px-[0.38rem] py-[0.15rem] text-[0.75rem]">{text}</span>
     {/snippet}
+    {#if imagePair}
+      <Picker id={"image-layout-" + index} label="Image layout" value={imageLayout} groups={imageLayoutChoices}
+        onselect={value => onimagelayout(value as ImageLayout)} />
+    {/if}
+    {#if canExpand}
+      <Button variant="primary" class="inline-flex items-center gap-1.5" title="Open in a separate window" aria-label="Expand image viewer" disabled={openingViewer}
+        onclick={() => { void openImage(imagePair ? imageLayout : "focus", imageSide); }}>
+        <Icon icon={externalLink} class="ui-icon" aria-hidden="true" />
+        Expand
+      </Button>
+    {/if}
     {#if detailsError}<p class="m-0 text-removed-ink" role="alert">{detailsError}</p>{/if}
     {#if category === generatedCategory}{@render badge(generatedCategory)}{/if}
     {#if patch}{@render badge(patch.side === "staged" ? "Staged" : "Unstaged")}{/if}
@@ -139,7 +201,9 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     {#if !collapsed}
       {#if modes}<pre class="m-0 p-2 font-diff text-muted" aria-label="File mode change">{modes}</pre>{/if}
       {#if binary && details}
-        <FilePreviews {details} />
+        <FilePreviews {details} layout={imageLayout} side={imageSide} bind:reveal onside={side => { selectedSide = side; }}
+          onopen={(next, side) => { void openImage(next, side); }} />
+        {#if viewerError}<p class="m-0 px-3 pb-3 text-removed-ink" role="alert">{viewerError}</p>{/if}
       {:else if (binary || !file.patch) && !detailsError}
         <p class="m-0 px-[0.8rem] py-[0.55rem] text-muted" role="status">{details ? "No text diff available." : "Loading file…"}</p>
       {/if}
