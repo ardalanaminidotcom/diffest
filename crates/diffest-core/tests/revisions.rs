@@ -1594,6 +1594,43 @@ fn shallow_commit_reviews_report_the_missing_parent() {
 }
 
 #[test]
+fn a_linked_worktree_reports_its_own_external_head_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    git(&main, &["commit", "--allow-empty", "-m", "Initial"]);
+    git(&main, &["worktree", "add", "-b", "linked", "../linked"]);
+    let linked = temp.path().join("linked").canonicalize().unwrap();
+    let app = Application::new(temp.path().join("reviews.sqlite3"));
+    app.register_project(&main).unwrap();
+
+    let main_head = app.worktree_head_watch_path(&main).unwrap();
+    let linked_head = app.worktree_head_watch_path(&linked).unwrap();
+    assert_ne!(linked_head, main_head);
+    assert!(linked_head.is_file());
+
+    let tip = git(&linked, &["rev-parse", "HEAD"]);
+    assert!(app.refresh_worktree_head(&linked, Some("refs/heads/linked"), Some(&tip)).unwrap().is_none());
+
+    git(&linked, &["switch", "-c", "topic"]);
+    let revisions = app
+        .refresh_worktree_head(&linked, Some("refs/heads/linked"), Some(&tip))
+        .unwrap()
+        .unwrap();
+    assert_eq!(revisions.current_branch.as_deref(), Some("refs/heads/topic"));
+    assert_eq!(revisions.head_commit.as_deref(), Some(tip.as_str()));
+    assert!(revisions.branches.iter().any(|branch| branch == "topic"));
+    assert!(app.refresh_worktree_head(&main, Some("refs/heads/main"), Some(&tip)).unwrap().is_none());
+
+    git(&linked, &["switch", "--detach", "HEAD"]);
+    let detached = app
+        .refresh_worktree_head(&linked, Some("refs/heads/topic"), Some(&tip))
+        .unwrap()
+        .unwrap();
+    assert!(detached.current_branch.is_none());
+    assert_eq!(detached.head_commit.as_deref(), Some(tip.as_str()));
+}
+
+#[test]
 fn checkout_switches_only_to_local_branches_and_reports_detached_head() {
     let temp = tempfile::tempdir().unwrap();
     let checkout = init_project(temp.path());
