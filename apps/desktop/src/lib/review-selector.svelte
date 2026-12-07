@@ -43,7 +43,7 @@ const { base, target, mode } = $derived(range);
 const tabs = [
   {
     id   : "worktree",
-    label: "Work tree",
+    label: "Worktree",
   },
   {
     id   : "commit",
