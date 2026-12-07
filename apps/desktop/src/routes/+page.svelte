@@ -774,30 +774,11 @@ function showComparison(session: ComparisonSession, preserveLayout = false): voi
   startFileStream();
 }
 
-async function displayRange(next: ReviewSelection, refresh = false): Promise<void> {
-  if (next.base && next.target) {
-    const selection = refresh && openReviewState?.kind === "comparison" ? openReviewState.selection : null;
-    const session = await invoke<ComparisonSession>("compare_revisions", {
-      checkout: activeCheckout,
-      base    : selection?.base ?? next.base,
-      target  : selection?.target ?? next.target,
-      mode    : next.mode,
-      ...refresh ? { refresh: true } : {},
-    });
-    showComparison(session, refresh);
-  }
-  range = next;
-}
+function savedReviewToRestore(): ReviewSession | null {
+  if (!reviewRestoreIncomplete || activeProjectId === null) return null;
 
-async function displayCommit(commit: string): Promise<void> {
-  if (commit) {
-    const session = await invoke<ComparisonSession>("open_commit", {
-      checkout: activeCheckout,
-      commit,
-    });
-    showComparison(session, commit === selectedCommit);
-  }
-  selectedCommit = commit;
+  const saved = reviewSessions.get(activeProjectId);
+  return saved?.checkout === activeCheckout && saved.tab === reviewTab ? saved : null;
 }
 
 function restoreReviewView(saved: ReviewSession): void {
@@ -814,15 +795,45 @@ function restoreReviewView(saved: ReviewSession): void {
   reviewRestoreIncomplete = false;
 }
 
+async function displayRange(next: ReviewSelection, refresh = false): Promise<void> {
+  if (next.base && next.target) {
+    const selection = refresh && openReviewState?.kind === "comparison" ? openReviewState.selection : null;
+    const session = await invoke<ComparisonSession>("compare_revisions", {
+      checkout: activeCheckout,
+      base    : selection?.base ?? next.base,
+      target  : selection?.target ?? next.target,
+      mode    : next.mode,
+      ...refresh ? { refresh: true } : {},
+    });
+    showComparison(session, refresh);
+  }
+  range = next;
+  const saved = savedReviewToRestore();
+  if (!saved) return;
+
+  const { base, target, mode } = saved.range;
+  if (base === next.base && target === next.target && mode === next.mode) restoreReviewView(saved);
+}
+
+async function displayCommit(commit: string): Promise<void> {
+  if (commit) {
+    const session = await invoke<ComparisonSession>("open_commit", {
+      checkout: activeCheckout,
+      commit,
+    });
+    showComparison(session, commit === selectedCommit);
+  }
+  selectedCommit = commit;
+  const saved = savedReviewToRestore();
+  if (saved && (!saved.commit || saved.commit === commit)) restoreReviewView(saved);
+}
+
 async function displayWorktree(): Promise<void> {
   const patches = await invoke<WorktreePatch[]>("open_worktree_review", { checkout: activeCheckout });
   layoutOverride = patches.length > 0 ? await readReviewLayout(activeCheckout, null) : null;
   showWorktreeReview(patches);
-  if (!reviewRestoreIncomplete) return;
-
-  // A successful reload can finish a restoration that initially failed.
-  const saved = activeProjectId === null ? null : reviewSessions.get(activeProjectId);
-  if (saved?.checkout === activeCheckout && saved.tab === "worktree") restoreReviewView(saved);
+  const saved = savedReviewToRestore();
+  if (saved) restoreReviewView(saved);
   else reviewRestoreIncomplete = false;
 }
 
@@ -831,11 +842,12 @@ async function updateRevisions(): Promise<void> {
   if (reviewTab === "range") localReviewUpdate = false;
 }
 
-async function loadCommitReview(refreshRevisions = true, restoreSelection = false): Promise<void> {
+async function loadCommitReview(refreshRevisions = true): Promise<void> {
   if (refreshRevisions) await updateRevisions();
+  const commitToRestore = savedReviewToRestore()?.commit;
   const history = await invoke<CommitHistoryPage>("open_commit_history", {
     checkout: activeCheckout,
-    selected: selectedCommit || null,
+    selected: commitToRestore || selectedCommit || null,
   });
   commitHistory = {
     tip          : history.tip,
@@ -845,9 +857,9 @@ async function loadCommitReview(refreshRevisions = true, restoreSelection = fals
     pages        : [history],
   };
   historyVersion++;
-  if (restoreSelection && selectedCommit && history.selectedIndex === null) {
+  if (commitToRestore && history.selectedIndex === null) {
     try {
-      await displayCommit(selectedCommit);
+      await displayCommit(commitToRestore);
       localReviewUpdate = false;
       return;
     } catch {
@@ -1056,14 +1068,9 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
         error = unavailableRangeMessage;
         return;
       }
-      await displayRange(range);
-    } else {
-      await loadCommitReview(false, true);
-      if (saved.commit && selectedCommit !== saved.commit) return;
+      return displayRange(range);
     }
-
-    restoreReviewView(saved);
-    return;
+    return loadCommitReview(false);
   }
   if (result) void updateFetchedBranches(projectId, checkout, result);
   const { defaultBranch, currentBranch } = nextRevisions;

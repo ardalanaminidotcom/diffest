@@ -1053,6 +1053,100 @@ it("resumes saving the Work tree review after a successful refresh retry", async
   expect(element(reopened, file).getAttribute("aria-pressed")).toBe("true");
 });
 
+const comparisonReviewTabs = ["commit", "range"];
+it.each(comparisonReviewTabs)("resumes saving a %s review after a successful refresh retry", async (tab) => {
+  let gitError: string | null = "Git is temporarily unavailable";
+  let headCommit = "recent";
+  const older = {
+    id       : "older",
+    subject  : "Earlier changes",
+    author   : "Alex Rivera",
+    timestamp: null,
+  };
+  const file = {
+    status      : "A",
+    path        : "notes.txt",
+    previousPath: null,
+    patch       : "@@ -0,0 +1 @@\n+new\n",
+  };
+  const session = {
+    checkout: main.path,
+    tab,
+    commit  : tab === "commit" ? older.id : "",
+    range   : {
+      base  : "refs/heads/main",
+      target: "HEAD",
+      mode  : "between",
+    },
+    layout   : "split",
+    file     : null,
+    offset   : 0,
+    collapsed: null,
+  };
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command === "list_projects") return [project];
+    if (command === "open_worktree") {
+      return {
+        ...revisions,
+        headCommit,
+      };
+    }
+    if (command === "open_commit_history") {
+      const latest = {
+        ...older,
+        id: headCommit,
+      };
+      return {
+        tip          : headCommit,
+        total        : 2,
+        offset       : 0,
+        pageSize     : 100,
+        selectedIndex: parameters?.selected === older.id ? 1 : null,
+        commits      : [latest, older],
+      };
+    }
+    if (command === "open_commit" || command === "compare_revisions") {
+      if (gitError !== null) throw new Error(gitError);
+
+      return {
+        files : [file],
+        update: "current",
+      };
+    }
+    return null;
+  });
+  await invoke("remember_review_project", { projectId: project.id });
+  await invoke("save_review_session", {
+    projectId: project.id,
+    session,
+  });
+  reviewSessionWrites.mockClear();
+  const target = render();
+  const alert = "[role=alert]";
+  await vi.waitFor(() => expect(element(target, alert).textContent).toContain("Git is temporarily unavailable"));
+  headCommit = "new-tip";
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(target, "#worktree-review:not(:disabled)"));
+  gitError = "Git is still unavailable";
+  refresh.click();
+  await vi.waitFor(() => expect(element(target, alert).textContent).toContain("Git is still unavailable"));
+  expect(reviewSessionWrites).not.toHaveBeenCalled();
+
+  gitError = null;
+  refresh.click();
+  const unifiedSelector = "[aria-label='Diff layout'] button:first-child:not(:disabled)";
+  const unified = await vi.waitFor(() => element(target, unifiedSelector));
+  unified.click();
+  await vi.waitFor(() => expect(reviewSessionWrites).toHaveBeenLastCalledWith(expect.objectContaining({
+    session: expect.objectContaining({
+      tab,
+      commit: session.commit,
+      range : session.range,
+      layout: "unified",
+    }),
+  })));
+});
+
 const branchDeletionScenarios = ["on disk", "during the startup fetch"];
 it.each(branchDeletionScenarios)("reopens Range when its saved target disappears %s", async (deletion) => {
   let branchExists = true;
