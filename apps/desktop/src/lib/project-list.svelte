@@ -224,7 +224,7 @@ export { focusActions };
   {/each}
 {/snippet}
 
-<div class="project-list overflow-auto px-[0.65rem] py-[0.35rem]" bind:this={listElement}>
+<div class="project-list overflow-auto overscroll-none px-[0.65rem] py-[0.35rem]" bind:this={listElement}>
   {#if pinned.length}
     <h2 class="m-0 flex items-center gap-1 px-[0.32rem] pb-1 text-[0.85rem] font-semibold text-muted">
       <Icon icon={pin} class="size-3.5 shrink-0" aria-hidden="true" />

@@ -1299,7 +1299,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       gitActionStatus ? "pointer-events-auto" : "sr-only",
       gitActionFailed ? "border-removed-ink" : "border-divider",
     ]}>
-      <p id="git-action-status" class="m-0 max-h-40 min-w-0 flex-1 overflow-auto px-1 py-1.5 whitespace-pre-wrap wrap-anywhere"
+      <p id="git-action-status" class="m-0 max-h-40 min-w-0 flex-1 overflow-auto overscroll-none px-1 py-1.5 whitespace-pre-wrap wrap-anywhere"
         role={gitActionFailed ? "alert" : "status"}>{gitActionStatus}</p>
       {#if gitActionStatus}
         <Button variant="quiet" aria-label="Dismiss Git notification" onclick={() => { gitActionStatus = ""; }}>
@@ -1374,7 +1374,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 
   <section class={[
     "relative col-start-2 row-start-3 flex min-h-0 min-w-0 flex-col",
-    !files.length && "overflow-auto",
+    !files.length && "overflow-auto overscroll-none",
   ]} aria-label="Review workspace" aria-busy={busy}>
     <span class="sr-only" aria-live="polite">{settingsAnnouncement}</span>
     {#if error}
@@ -1394,7 +1394,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
               onreview={toggleFileReviewed} onstage={stageWorktreePatch} bind:this={reviewStream} />
           {/key}
         {:else}
-          <div class="min-w-0 overflow-auto p-5">
+          <div class="min-w-0 overflow-auto overscroll-none p-5">
             {#if busy}
               <p class="m-0 text-muted">Loading review…</p>
             {:else if openReviewState}
@@ -1410,7 +1410,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           </div>
         {/if}
         <div class="col-start-2 row-start-1 flex min-h-0 min-w-0 justify-end overflow-clip">
-          <aside id="changed-files" class="box-border w-[max(100%,var(--files-width))] flex-none overflow-auto border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
+          <aside id="changed-files" class="box-border w-[max(100%,var(--files-width))] flex-none overflow-auto overscroll-none border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
             <ReviewSelector tab={reviewTab} {revisions} {range} checkout={activeCheckout}
               commit={selectedCommit} {commitHistory} {historyVersion} patches={worktreeReview}
               onhistorypages={pages => {

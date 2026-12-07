@@ -418,6 +418,6 @@ export function jumpTo(index: number): void {
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling of the file stream.) -->
-<section class="file-stream min-h-0 min-w-0 overflow-auto [scrollbar-gutter:stable] focus-visible:-outline-offset-2
+<section class="file-stream min-h-0 min-w-0 overflow-auto overscroll-none [scrollbar-gutter:stable] focus-visible:-outline-offset-2
   [--diffs-font-family:var(--font-diff)] [&_[slot=header-filename-suffix]]:min-w-0
   [&_[slot=header-filename-suffix]]:flex-[1_1_0px]" aria-label="File diffs" tabindex="0" bind:this={root}></section>
