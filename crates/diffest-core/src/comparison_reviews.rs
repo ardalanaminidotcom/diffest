@@ -1,7 +1,9 @@
 use crate::{
-    ActiveSnapshot, Application, Comparison, ComparisonMode, ComparisonSession, DiffLayout, git,
-    path_text,
+    ActiveSnapshot, Application, Comparison, ComparisonMode, ComparisonSession, DiffLayout,
+    category_settings::{DEFAULT_RETENTION_DAYS, RETENTION_KEY},
+    git, path_text,
     reviews::{CommitReviewProgress, project_id, read_review, review_progress, store_review},
+    settings::main_settings_checkout,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -38,7 +40,6 @@ pub(crate) const SCHEMA: &str = "
     END;";
 
 const WORKING_TREE: &str = "Working tree";
-const DEFAULT_DAYS: u32 = 7;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,7 +177,7 @@ impl Application {
             let db = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_error)?;
-            clear_expired(&db, *active).map_err(storage_error)?;
+            self.clear_expired(&db, *active)?;
             clear_deleted_branches(&db, project, &tips).map_err(storage_error)?;
             let old_id = selection
                 .saved_id(&db, project, &worktree)
@@ -475,7 +476,7 @@ impl Application {
         let project = project_id(&db, checkout)?;
         clear_deleted_branches(&db, project, &tips).map_err(storage_error)?;
         touch_review(&db, *active).map_err(storage_error)?;
-        clear_expired(&db, *active).map_err(storage_error)?;
+        self.clear_expired(&db, *active)?;
         Ok(update_status(selection, &tips, base, end))
     }
 
@@ -500,7 +501,7 @@ impl Application {
             "DELETE FROM commit_reviews WHERE id NOT IN (SELECT review_id FROM comparison_selections)",
             [],
         ).map_err(storage_error)?;
-        clear_expired(&db, *active).map_err(storage_error)?;
+        self.clear_expired(&db, *active)?;
         let mut query = db
             .prepare(
                 "SELECT id, main_checkout, common_directory FROM projects
@@ -533,48 +534,115 @@ impl Application {
 
     pub fn review_retention(&self, checkout: Option<&Path>) -> Result<ReviewRetention, String> {
         let db = self.connect()?;
-        let scope = checkout
-            .map(|path| project_id(&db, path))
-            .transpose()?
-            .unwrap_or(0);
-        retention(&db, scope).map_err(storage_error)
+        self.read_retention(&db, checkout)
+    }
+
+    fn read_retention(
+        &self,
+        db: &Connection,
+        checkout: Option<&Path>,
+    ) -> Result<ReviewRetention, String> {
+        self.migrate_settings(db, 0, None)?;
+        let global = self.settings.read_policy(None, RETENTION_KEY)?;
+        let override_days = if let Some(checkout) = checkout {
+            self.migrate_settings(db, project_id(db, checkout)?, Some(checkout))?;
+            self.settings.read_policy(Some(checkout), RETENTION_KEY)?
+        } else {
+            global
+        };
+        Ok(ReviewRetention {
+            days: override_days.or(global).unwrap_or(DEFAULT_RETENTION_DAYS),
+            override_days,
+        })
     }
 
     pub fn save_review_retention(
         &self,
         checkout: Option<&Path>,
         days: Option<u32>,
+        version: Option<&str>,
     ) -> Result<ReviewRetention, String> {
+        if days == Some(0) || (checkout.is_none() && days.is_none()) {
+            return Err("Enter a positive number of days.".into());
+        }
         let active = self
             .active_review
             .lock()
             .map_err(|error| error.to_string())?;
-        if days == Some(0) || (checkout.is_none() && days.is_none()) {
-            return Err("Enter a positive number of days.".into());
+        let db = self.connect()?;
+        self.migrate_settings(&db, 0, None)?;
+        if let Some(checkout) = checkout {
+            self.migrate_settings(&db, project_id(&db, checkout)?, Some(checkout))?;
         }
-        let mut db = self.connect()?;
-        let scope = checkout
-            .map(|path| project_id(&db, path))
-            .transpose()?
-            .unwrap_or(0);
-        let db = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage_error)?;
-        if let Some(days) = days {
-            db.execute(
-                "INSERT INTO review_retention VALUES (?1, ?2)
-                 ON CONFLICT (scope) DO UPDATE SET days = excluded.days",
-                params![scope, days],
+        self.settings
+            .save_value(checkout, version, RETENTION_KEY, days)?;
+        self.clear_expired(&db, *active)?;
+        self.read_retention(&db, checkout)
+    }
+
+    fn clear_expired(&self, db: &Connection, active: Option<i64>) -> Result<(), String> {
+        if self.migrate_settings(db, 0, None).is_err() {
+            return Ok(());
+        }
+        let Ok(global) = self.settings.read_policy(None, RETENTION_KEY) else {
+            // Keep reviews when a manual edit leaves the retention policy unreadable.
+            return Ok(());
+        };
+        let mut projects = db
+            .prepare(
+                "SELECT DISTINCT p.id, p.main_checkout, p.common_directory
+             FROM comparison_selections s JOIN projects p ON p.id = s.project_id
+             WHERE s.review_id IS NOT ?1 AND NOT s.branch_pair
+               AND s.last_viewed <= unixepoch() - 86400",
             )
             .map_err(storage_error)?;
-        } else {
-            db.execute("DELETE FROM review_retention WHERE scope = ?1", [scope])
+        let projects = projects
+            .query_map([active], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(storage_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage_error)?;
+
+        let mut delete = db
+            .prepare(
+                "DELETE FROM commit_reviews WHERE id IN (
+                SELECT review_id FROM comparison_selections
+                WHERE project_id = ?1 AND review_id IS NOT ?2 AND NOT branch_pair
+                  AND last_viewed <= unixepoch() - ?3 * 86400
+            )",
+            )
+            .map_err(storage_error)?;
+        for (id, main, common) in projects {
+            let checkout = main_settings_checkout(&main, &common);
+            if checkout.is_none() && main != common {
+                // A missing main checkout can still contain a longer project policy.
+                continue;
+            }
+            let override_days = if let Some(checkout) = &checkout {
+                let Ok(days) = self
+                    .migrate_settings(db, id, Some(checkout))
+                    .and_then(|()| self.settings.read_policy(Some(checkout), RETENTION_KEY))
+                else {
+                    continue;
+                };
+                days
+            } else {
+                None
+            };
+            delete
+                .execute(params![
+                    id,
+                    active,
+                    override_days.or(global).unwrap_or(DEFAULT_RETENTION_DAYS)
+                ])
                 .map_err(storage_error)?;
         }
-        clear_expired(&db, *active).map_err(storage_error)?;
-        let saved = retention(&db, scope).map_err(storage_error)?;
-        db.commit().map_err(storage_error)?;
-        Ok(saved)
+        Ok(())
     }
 }
 
@@ -595,23 +663,6 @@ fn review_layout(db: &Connection, id: i64) -> rusqlite::Result<Option<DiffLayout
 
 fn storage_error(error: rusqlite::Error) -> String {
     format!("Cannot manage review progress: {error}")
-}
-
-fn retention(db: &Connection, scope: i64) -> rusqlite::Result<ReviewRetention> {
-    let configured = |scope| {
-        db.query_row(
-            "SELECT days FROM review_retention WHERE scope = ?1",
-            [scope],
-            |row| row.get::<_, u32>(0),
-        )
-        .optional()
-    };
-    let override_days = configured(scope)?;
-    let days = override_days.or(configured(0)?).unwrap_or(DEFAULT_DAYS);
-    Ok(ReviewRetention {
-        days,
-        override_days,
-    })
 }
 
 fn is_branch(reference: &str) -> bool {
@@ -698,21 +749,6 @@ fn clear_deleted_branches(
             delete_review(db, id)?;
         }
     }
-    Ok(())
-}
-
-fn clear_expired(db: &Connection, active: Option<i64>) -> rusqlite::Result<()> {
-    db.execute(
-        "DELETE FROM commit_reviews WHERE id IN (
-            SELECT s.review_id FROM comparison_selections s
-            LEFT JOIN review_retention p ON p.scope = s.project_id
-            LEFT JOIN review_retention g ON g.scope = 0
-            WHERE s.review_id IS NOT ?1
-              AND NOT s.branch_pair
-              AND s.last_viewed <= unixepoch() - COALESCE(p.days, g.days, ?2) * 86400
-        )",
-        params![active, DEFAULT_DAYS],
-    )?;
     Ok(())
 }
 

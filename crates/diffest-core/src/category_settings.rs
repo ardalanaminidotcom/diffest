@@ -14,11 +14,26 @@ use tempfile::NamedTempFile;
 
 const SETTINGS_LIMIT: u64 = 256 * 1024;
 const SETTINGS_SIZE_ERROR: &str = "Settings exceed 256 KiB";
-const SETTINGS_PATH: &str = ".diffest/settings.json";
+pub(crate) const SETTINGS_PATH: &str = ".diffest/diffest.json";
+const LEGACY_SETTINGS_FILE: &str = "settings.json";
 const RULES_KEY: &str = "categoryRules";
 const GROUPS_KEY: &str = "categoryGroups";
 const LAYOUT_KEY: &str = "defaultDiffLayout";
 const FILE_SIDEBAR_KEY: &str = "fileSidebarLayout";
+const THEME_KEY: &str = "theme";
+pub(crate) const RETENTION_KEY: &str = "reviewInactivityDays";
+pub(crate) const FETCH_KEY: &str = "gitFetchIntervalSeconds";
+pub(crate) const DEFAULT_RETENTION_DAYS: u32 = 7;
+pub(crate) const DEFAULT_FETCH_SECONDS: u32 = 60;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +66,10 @@ pub struct RuleSettings {
     pub custom: bool,
     pub rules: Vec<CategoryRule>,
     pub groups: Vec<FileCategory>,
+    #[serde(rename = "reviewInactivityDays")]
+    pub review_inactivity_days: Option<u32>,
+    #[serde(rename = "gitFetchIntervalSeconds")]
+    pub git_fetch_interval_seconds: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -59,6 +78,7 @@ pub struct Categorization {
     pub default_diff_layout: DiffLayout,
     #[serde(rename = "fileSidebarLayout")]
     pub file_sidebar_layout: FileSidebarLayout,
+    pub theme: Theme,
     pub global: RuleSettings,
     pub project: Option<RuleSettings>,
     pub categories: Vec<FileCategory>,
@@ -79,13 +99,16 @@ pub struct CategorySettings {
 #[derive(Default)]
 struct SettingsCache {
     rules: HashMap<PathBuf, CustomRules>,
-    preferences: Preferences,
+    preferences: HashMap<PathBuf, Preferences>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Preferences {
     default_layout: DiffLayout,
     file_sidebar_layout: FileSidebarLayout,
+    theme: Theme,
+    retention_days: Option<u32>,
+    fetch_seconds: Option<u32>,
 }
 
 impl CategorySettings {
@@ -98,17 +121,18 @@ impl CategorySettings {
 
     pub fn read(&self, main_checkout: Option<&Path>, paths: &[String]) -> Categorization {
         let mut cache = self.last_valid.lock().unwrap();
-        let SettingsCache {
-            rules,
-            preferences,
-        } = &mut *cache;
-        let global = read_tier(rules, self.global_path.clone(), Some(preferences));
+        let global = read_tier(&mut cache, self.global_path.clone(), false);
         let project =
-            main_checkout.map(|checkout| read_tier(rules, checkout.join(SETTINGS_PATH), None));
-        let global_rules = rules.get(&global.path);
+            main_checkout.map(|checkout| read_tier(&mut cache, checkout.join(SETTINGS_PATH), true));
+        let preferences = cache
+            .preferences
+            .get(&global.path)
+            .copied()
+            .unwrap_or_default();
+        let global_rules = cache.rules.get(&global.path);
         let project_rules = project
             .as_ref()
-            .and_then(|tier| rules.get(&tier.path))
+            .and_then(|tier| cache.rules.get(&tier.path))
             .or(global_rules);
 
         let matching_rules = effective_rules(project_rules);
@@ -133,6 +157,7 @@ impl CategorySettings {
         Categorization {
             default_diff_layout: preferences.default_layout,
             file_sidebar_layout: preferences.file_sidebar_layout,
+            theme: preferences.theme,
             global: populate_rules(global, global_rules),
             project: project.map(|tier| populate_rules(tier, project_rules)),
             categories,
@@ -155,18 +180,21 @@ impl CategorySettings {
         rules: Option<Vec<CategoryRule>>,
         groups: Vec<FileCategory>,
     ) -> Result<(), String> {
-        let path = main_checkout
-            .map(|checkout| checkout.join(SETTINGS_PATH))
-            .unwrap_or_else(|| self.global_path.clone());
+        let path = self.path(main_checkout);
+        validate_path(&path, main_checkout.is_some())?;
         let describe = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
         let compiled = rules
             .map(|rules| compile_custom(rules, groups))
             .transpose()
             .map_err(|error| describe(&error))?;
         let mut cache = self.last_valid.lock().unwrap();
-        edit_settings(&path, expected_version, |json| {
+        edit_settings(&path, Some(expected_version), |json| {
             if let Some(custom) = &compiled {
-                let rules = custom.rules.iter().map(|(rule, _)| rule).collect::<Vec<_>>();
+                let rules = custom
+                    .rules
+                    .iter()
+                    .map(|(rule, _)| rule)
+                    .collect::<Vec<_>>();
                 json.insert(RULES_KEY.into(), serde_json::to_value(rules)?);
                 if !custom.groups.is_empty() {
                     json.insert(GROUPS_KEY.into(), serde_json::to_value(&custom.groups)?);
@@ -188,13 +216,7 @@ impl CategorySettings {
         expected_version: &str,
         layout: DiffLayout,
     ) -> Result<(), String> {
-        let mut cache = self.last_valid.lock().unwrap();
-        edit_settings(&self.global_path, expected_version, |json| {
-            json.insert(LAYOUT_KEY.into(), serde_json::to_value(layout)?);
-            Ok(())
-        })?;
-        cache.preferences.default_layout = layout;
-        Ok(())
+        self.save_value(None, Some(expected_version), LAYOUT_KEY, Some(layout))
     }
 
     pub fn save_file_sidebar_layout(
@@ -202,13 +224,83 @@ impl CategorySettings {
         expected_version: &str,
         layout: FileSidebarLayout,
     ) -> Result<(), String> {
-        let mut cache = self.last_valid.lock().unwrap();
-        edit_settings(&self.global_path, expected_version, |json| {
-            json.insert(FILE_SIDEBAR_KEY.into(), serde_json::to_value(layout)?);
+        self.save_value(None, Some(expected_version), FILE_SIDEBAR_KEY, Some(layout))
+    }
+
+    pub fn save_theme(&self, expected_version: &str, theme: Theme) -> Result<(), String> {
+        self.save_value(None, Some(expected_version), THEME_KEY, Some(theme))
+    }
+
+    pub(crate) fn save_value(
+        &self,
+        checkout: Option<&Path>,
+        expected_version: Option<&str>,
+        key: &str,
+        value: Option<impl Serialize>,
+    ) -> Result<(), String> {
+        let _cache = self.last_valid.lock().unwrap();
+        let path = self.path(checkout);
+        validate_path(&path, checkout.is_some())?;
+        edit_settings(&path, expected_version, |json| {
+            if let Some(value) = value {
+                json.insert(key.into(), serde_json::to_value(value)?);
+            } else {
+                json.remove(key);
+            }
             Ok(())
-        })?;
-        cache.preferences.file_sidebar_layout = layout;
-        Ok(())
+        })
+    }
+
+    pub(crate) fn read_policy(
+        &self,
+        checkout: Option<&Path>,
+        key: &str,
+    ) -> Result<Option<u32>, String> {
+        let path = self.path(checkout);
+        validate_path(&path, checkout.is_some())?;
+        let read = || {
+            let contents = read_file(&path).map_err(|error| error.to_string())?;
+            let mut json = read_object(contents.as_deref()).map_err(|error| error.to_string())?;
+            read_number(&mut json, key)
+        };
+        read().map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    pub(crate) fn migrate(
+        &self,
+        checkout: Option<&Path>,
+        days: Option<u32>,
+        seconds: Option<u32>,
+    ) -> Result<(), String> {
+        let _cache = self.last_valid.lock().unwrap();
+        let path = self.path(checkout);
+        let legacy = path.with_file_name(LEGACY_SETTINGS_FILE);
+        validate_path(&path, checkout.is_some())?;
+        validate_path(&legacy, checkout.is_some())?;
+        let mut values = read_file(&legacy)
+            .map_err(|error| format!("{}: {error}", legacy.display()))
+            .and_then(|contents| {
+                read_object(contents.as_deref())
+                    .map_err(|error| format!("{}: {error}", legacy.display()))
+            })?;
+        for (key, value) in [(RETENTION_KEY, days), (FETCH_KEY, seconds)] {
+            if let Some(value) = value {
+                values.entry(key).or_insert(Value::from(value));
+            }
+        }
+        if values.is_empty() {
+            return Ok(());
+        }
+        edit_settings(&path, None, |json| {
+            for (key, value) in values {
+                json.entry(key).or_insert(value);
+            }
+            Ok(())
+        })
+    }
+
+    fn path(&self, checkout: Option<&Path>) -> PathBuf {
+        checkout.map_or_else(|| self.global_path.clone(), |path| path.join(SETTINGS_PATH))
     }
 }
 
@@ -226,16 +318,20 @@ fn populate_rules(tier: RuleSettings, custom: Option<&CustomRules>) -> RuleSetti
 
 fn edit_settings(
     path: &Path,
-    expected_version: &str,
+    expected_version: Option<&str>,
     edit: impl FnOnce(&mut Map<String, Value>) -> serde_json::Result<()>,
 ) -> Result<(), String> {
     let describe = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let contents = read_file(path).map_err(|error| describe(&error))?;
-    if version(&contents) != expected_version {
+    if expected_version.is_some_and(|expected| version(&contents) != expected) {
         return Err(describe(&"Settings changed on disk. Reload before saving."));
     }
-    let mut json = read_object(contents.as_deref()).map_err(|error| describe(&error))?;
+    let original = read_object(contents.as_deref()).map_err(|error| describe(&error))?;
+    let mut json = original.clone();
     edit(&mut json).map_err(|error| describe(&error))?;
+    if json == original {
+        return Ok(());
+    }
     let directory = path.parent().expect("settings path has a parent directory");
     fs::create_dir_all(directory).map_err(|error| describe(&error))?;
     let mut file = NamedTempFile::new_in(directory).map_err(|error| describe(&error))?;
@@ -249,6 +345,9 @@ fn edit_settings(
     if size > SETTINGS_LIMIT {
         return Err(describe(&SETTINGS_SIZE_ERROR));
     }
+    file.as_file()
+        .sync_all()
+        .map_err(|error| describe(&error))?;
     if read_file(path).map_err(|error| describe(&error))? != contents {
         return Err(describe(&"Settings changed on disk. Reload before saving."));
     }
@@ -256,20 +355,35 @@ fn edit_settings(
     Ok(())
 }
 
-fn read_tier(
-    cache: &mut HashMap<PathBuf, CustomRules>,
-    path: PathBuf,
-    preferences: Option<&mut Preferences>,
-) -> RuleSettings {
-    let contents = read_file(&path).map_err(|error| error.to_string());
+fn read_tier(cache: &mut SettingsCache, path: PathBuf, project: bool) -> RuleSettings {
+    let contents = validate_path(&path, project)
+        .and_then(|()| read_file(&path).map_err(|error| error.to_string()));
     let version_on_disk = contents.as_ref().ok().map(version);
-    let mut layout_error = None;
+    let preferences = cache.preferences.entry(path.clone()).or_default();
+    let mut preference_error = None;
     let rules = contents.and_then(|contents| {
         let mut json = read_object(contents.as_deref()).map_err(|error| error.to_string())?;
-        if let Some(preferences) = preferences {
-            let diff_error = read_preference(&mut json, LAYOUT_KEY, &mut preferences.default_layout);
-            let sidebar_error = read_preference(&mut json, FILE_SIDEBAR_KEY, &mut preferences.file_sidebar_layout);
-            layout_error = diff_error.or(sidebar_error).map(|error| format!("{}: {error}", path.display()));
+        if !project {
+            let diff_error =
+                read_preference(&mut json, LAYOUT_KEY, &mut preferences.default_layout);
+            let sidebar_error = read_preference(
+                &mut json,
+                FILE_SIDEBAR_KEY,
+                &mut preferences.file_sidebar_layout,
+            );
+            let theme_error = read_preference(&mut json, THEME_KEY, &mut preferences.theme);
+            preference_error = diff_error.or(sidebar_error).or(theme_error);
+        }
+        for (key, current) in [
+            (RETENTION_KEY, &mut preferences.retention_days),
+            (FETCH_KEY, &mut preferences.fetch_seconds),
+        ] {
+            match read_number(&mut json, key) {
+                Ok(value) => *current = value,
+                Err(error) => {
+                    preference_error.get_or_insert(error);
+                }
+            }
         }
         json.remove(RULES_KEY)
             .map(|value| {
@@ -287,19 +401,55 @@ fn read_tier(
     });
     let error = match rules {
         Ok(rules) => {
-            cache_rules(cache, &path, rules);
+            cache_rules(&mut cache.rules, &path, rules);
             None
         }
         Err(error) => Some(format!("{}: {error}", path.display())),
     };
     RuleSettings {
-        custom: cache.contains_key(&path),
+        custom: cache.rules.contains_key(&path),
+        error: error
+            .or_else(|| preference_error.map(|error| format!("{}: {error}", path.display()))),
         path,
         version: version_on_disk,
-        error: error.or(layout_error),
         rules: Vec::new(),
         groups: Vec::new(),
+        review_inactivity_days: preferences
+            .retention_days
+            .or((!project).then_some(DEFAULT_RETENTION_DAYS)),
+        git_fetch_interval_seconds: preferences
+            .fetch_seconds
+            .or((!project).then_some(DEFAULT_FETCH_SECONDS)),
     }
+}
+
+fn read_number(json: &mut Map<String, Value>, key: &str) -> Result<Option<u32>, String> {
+    let Some(value) = json.remove(key) else {
+        return Ok(None);
+    };
+    let value: u32 =
+        serde_json::from_value(value).map_err(|error| format!("Invalid {key}: {error}"))?;
+    if (key == RETENTION_KEY && value == 0) || (key == FETCH_KEY && (1..30).contains(&value)) {
+        return Err(format!("Invalid {key}: {value} is out of range"));
+    }
+    Ok(Some(value))
+}
+
+pub(crate) fn validate_path(path: &Path, project: bool) -> Result<(), String> {
+    if !project {
+        return Ok(());
+    }
+    for candidate in [path.parent().expect("settings directory"), path] {
+        match candidate.symlink_metadata() {
+            Ok(metadata) if metadata.is_symlink() => {
+                return Err("Project settings cannot use symbolic links.".into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Cannot inspect project settings: {error}")),
+        }
+    }
+    Ok(())
 }
 
 fn read_preference<T: serde::de::DeserializeOwned + Default>(

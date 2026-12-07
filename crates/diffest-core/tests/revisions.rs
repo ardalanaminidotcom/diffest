@@ -1456,22 +1456,24 @@ fn pinned_commit_progress_expires_with_project_limits_and_clears_on_completion()
     };
 
     assert_eq!(app.review_retention(Some(&checkout)).unwrap().days, 7);
-    app.save_review_retention(Some(&checkout), Some(14))
+    app.save_review_retention(Some(&checkout), Some(14), None)
         .unwrap();
     mark_first();
     app.leave_comparison_review().unwrap();
     age(8);
-    app.save_review_retention(None, Some(3)).unwrap();
+    let global_settings = temp.path().join(".diffest");
+    fs::create_dir_all(&global_settings).unwrap();
+    fs::write(global_settings.join("diffest.json"), r#"{"reviewInactivityDays":3}"#).unwrap();
     assert_eq!(open().progress.unwrap().reviewed_files, [0]);
     app.leave_comparison_review().unwrap();
     age(4);
-    let inherited = app.save_review_retention(Some(&checkout), None).unwrap();
+    let inherited = app.save_review_retention(Some(&checkout), None, None).unwrap();
     assert_eq!(inherited.days, 3);
     assert_eq!(inherited.override_days, None);
 
     let id = mark_first();
     age(10);
-    app.save_review_retention(None, Some(1)).unwrap();
+    app.save_review_retention(None, Some(1), None).unwrap();
     let completed = app
         .mark_comparison_file(&checkout, id, 1, true)
         .unwrap()
@@ -1717,21 +1719,101 @@ fn git_fetch_intervals_persist_global_and_project_disable_independently() {
     let project = app.register_project(&main).unwrap().project.id;
 
     assert_eq!(app.git_fetch_settings().unwrap().global_seconds, 60);
-    assert!(app.save_git_fetch_interval(Some(project), Some(29)).is_err());
-    assert!(app.save_git_fetch_interval(Some(project + 1), Some(60)).is_err());
-    assert!(app.save_git_fetch_interval(None, None).is_err());
+    assert!(app.save_git_fetch_interval(Some(project), Some(29), None).is_err());
+    assert!(app.save_git_fetch_interval(Some(project + 1), Some(60), None).is_err());
+    assert!(app.save_git_fetch_interval(None, None, None).is_err());
 
-    app.save_git_fetch_interval(None, Some(0)).unwrap();
-    app.save_git_fetch_interval(Some(project), Some(30)).unwrap();
+    app.save_git_fetch_interval(None, Some(0), None).unwrap();
+    app.save_git_fetch_interval(Some(project), Some(30), None).unwrap();
     let app = Application::new(database);
     let settings = app.git_fetch_settings().unwrap();
     assert_eq!(settings.global_seconds, 0);
     assert_eq!(settings.project_seconds.get(&project), Some(&30));
 
-    app.save_git_fetch_interval(Some(project), Some(0)).unwrap();
-    app.save_git_fetch_interval(None, Some(60)).unwrap();
+    app.save_git_fetch_interval(Some(project), Some(0), None).unwrap();
+    app.save_git_fetch_interval(None, Some(60), None).unwrap();
     assert_eq!(app.git_fetch_settings().unwrap().project_seconds.get(&project), Some(&0));
-    let settings = app.save_git_fetch_interval(Some(project), None).unwrap();
+    let settings = app.save_git_fetch_interval(Some(project), None, None).unwrap();
     assert_eq!(settings.global_seconds, 60);
     assert!(settings.project_seconds.is_empty());
+}
+
+#[test]
+fn settings_migrate_once_and_use_manual_json_edits_after_restart() {
+    use diffest_core::category_settings::Theme;
+    use serde_json::{Value, json};
+
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().join("reviews.sqlite3");
+    let main = init_project(temp.path());
+    let app = Application::new(database.clone());
+    let project = app.register_project(&main).unwrap().project.id;
+    let global_dir = temp.path().join(".diffest");
+    let project_dir = main.join(".diffest");
+    fs::create_dir(&global_dir).unwrap();
+    fs::create_dir(&project_dir).unwrap();
+    fs::write(
+        global_dir.join("settings.json"),
+        r#"{"defaultDiffLayout":"split","fileSidebarLayout":"flat","customKey":true}"#,
+    ).unwrap();
+    fs::write(
+        global_dir.join("diffest.json"),
+        r#"{"theme":"dark","gitFetchIntervalSeconds":90}"#,
+    ).unwrap();
+    fs::write(
+        project_dir.join("settings.json"),
+        r#"{"categoryRules":[{"glob":"*.rs","category":"Rust","subcategory":null}]}"#,
+    ).unwrap();
+    let legacy = rusqlite::Connection::open(&database).unwrap();
+    for (scope, days, seconds) in [(0, 12, 60), (project, 21, 0)] {
+        legacy.execute("INSERT INTO review_retention VALUES (?1, ?2)", rusqlite::params![scope, days]).unwrap();
+        legacy.execute("INSERT INTO git_fetch_intervals VALUES (?1, ?2)", rusqlite::params![scope, seconds]).unwrap();
+    }
+    drop(legacy);
+
+    let read_json = |path: &Path| -> Value {
+        serde_json::from_slice(&fs::read(path.join("diffest.json")).unwrap()).unwrap()
+    };
+    let settings = app.read_settings(Some(&main), &["file.rs".into()]).unwrap();
+    assert_eq!(settings.theme, Theme::Dark);
+    assert_eq!(settings.categories[0].category, "Rust");
+    assert_eq!(read_json(&global_dir), json!({
+        "theme": "dark",
+        "gitFetchIntervalSeconds": 90,
+        "reviewInactivityDays": 12,
+        "defaultDiffLayout": "split",
+        "fileSidebarLayout": "flat",
+        "customKey": true,
+    }));
+    assert_eq!(read_json(&project_dir)["gitFetchIntervalSeconds"], 0);
+    assert_eq!(read_json(&project_dir)["reviewInactivityDays"], 21);
+    assert_eq!(app.git_fetch_settings().unwrap().project_seconds.get(&project), Some(&0));
+    assert_eq!(app.review_retention(Some(&main)).unwrap().days, 21);
+
+    let stale_version = settings.global.version.as_deref().unwrap();
+    let updated = json!({
+        "theme": "light",
+        "gitFetchIntervalSeconds": 180,
+        "reviewInactivityDays": 15,
+        "customKey": "manual"
+    });
+    fs::write(global_dir.join("diffest.json"), updated.to_string()).unwrap();
+    assert!(app.settings().save_theme(stale_version, Theme::System).unwrap_err().contains("changed on disk"));
+    let version = settings.project.unwrap().version.unwrap();
+    app.save_git_fetch_interval(Some(project), None, Some(&version)).unwrap();
+    let version = app.read_settings(Some(&main), &[]).unwrap().project.unwrap().version.unwrap();
+    app.save_review_retention(Some(&main), None, Some(&version)).unwrap();
+    drop(app);
+
+    let reopened = Application::new(database);
+    let settings = reopened.read_settings(Some(&main), &[]).unwrap();
+    assert_eq!(settings.theme, Theme::Light);
+    assert_eq!(reopened.git_fetch_settings().unwrap().global_seconds, 180);
+    assert!(reopened.git_fetch_settings().unwrap().project_seconds.is_empty());
+    assert_eq!(reopened.review_retention(Some(&main)).unwrap().days, 15);
+    assert_eq!(read_json(&global_dir), updated);
+    let version = settings.global.version.unwrap();
+    reopened.settings().save_theme(&version, Theme::System).unwrap();
+    assert_eq!(read_json(&global_dir)["theme"], "system");
+    assert_eq!(read_json(&global_dir)["customKey"], "manual");
 }

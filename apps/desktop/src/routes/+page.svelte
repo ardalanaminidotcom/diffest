@@ -16,6 +16,7 @@ import type {
   StageWorktreePatchResult,
   WorktreePatch,
 } from "../lib/revisions.js";
+import type { Theme } from "../lib/theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import downloadIcon from "@iconify-icons/lucide/download";
 import gitBranch from "@iconify-icons/lucide/git-branch";
@@ -50,7 +51,6 @@ import ProjectList from "../lib/project-list.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
-import { type Theme, readTheme, saveTheme } from "../lib/theme.js";
 import Button from "../lib/ui/button.svelte";
 import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
 import Picker from "../lib/ui/picker.svelte";
@@ -160,7 +160,6 @@ let backgroundFetchError = $state("");
 let fetchScheduleStart = $state(0);
 let gitFetchSettings = $state.raw<GitFetchSettings>();
 let gitFetchSettingsError = $state("");
-let savingGitFetchInterval = $state(false);
 const fetches = new ProjectFetches((checkout, background) => {
   const parameters = {
     checkout,
@@ -275,8 +274,7 @@ let preferredFilesWidth = $state(filesDefaultWidth);
 const projectsWidth = $derived(Math.min(preferredProjectsWidth, projectsMaxWidth));
 const filesWidth = $derived(Math.min(preferredFilesWidth, filesMaxWidth));
 let settingsOpen = $state(false);
-let theme = $state(readTheme());
-let themeError = $state("");
+let theme = $state<Theme>("system");
 let settingsFileIndex: number | null = null;
 const drafts: Record<string, CategoryRuleDraft | null> = {};
 let settingsAnnouncement = $state("");
@@ -372,6 +370,7 @@ async function loadReviewSettings(checkout: string | null, filePaths: string[]):
     };
     defaultLayout = settings.defaultDiffLayout ?? "unified";
     fileSidebarLayout = settings.fileSidebarLayout ?? "hierarchy";
+    theme = settings.theme ?? "system";
     settingsAnnouncement = [settings.global.error, settings.project?.error].filter(Boolean).join(" ");
   } catch (error_) {
     if (request === pendingSettingsRead) {
@@ -414,16 +413,12 @@ function openSettings(): void {
   settingsOpen = true;
 }
 
-async function saveGitFetchInterval(projectId: number | null, seconds: number | null): Promise<void> {
-  savingGitFetchInterval = true;
-  try {
-    gitFetchSettings = await invoke<GitFetchSettings>("save_git_fetch_interval", {
-      projectId,
-      seconds,
-    });
-  } finally {
-    savingGitFetchInterval = false;
-  }
+async function saveGitFetchInterval(projectId: number | null, seconds: number | null, version: string): Promise<void> {
+  gitFetchSettings = await invoke<GitFetchSettings>("save_git_fetch_interval", {
+    projectId,
+    seconds,
+    version,
+  });
 }
 
 async function closeSettings(): Promise<void> {
@@ -434,16 +429,6 @@ async function closeSettings(): Promise<void> {
 
   settingsFileIndex = null;
   settingsButton?.focus({ preventScroll: true });
-}
-
-function changeTheme(next: Theme): void {
-  try {
-    saveTheme(next);
-    theme = next;
-    themeError = "";
-  } catch {
-    themeError = "Could not save the theme. Try again.";
-  }
 }
 
 $effect(() => {
@@ -1012,6 +997,7 @@ async function undoProjectRemoval(): Promise<void> {
     upsertProject(project);
     projectUndo = null;
     projectAnnouncement = `${ project.name } restored.`;
+    await loadGitFetchSettings();
     if ((wasActive || activeProjectId === null) && project.worktrees.length > 0) await selectProject(project);
   });
   await tick();
@@ -1026,6 +1012,7 @@ function addProject(): void {
     const { project } = registration;
     upsertProject(project);
     if (projectUndo?.project.id === project.id) projectUndo = null;
+    await loadGitFetchSettings();
     await openWorktree(registration.checkout, project.id);
   });
 }
@@ -1512,8 +1499,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 </div>
 {#if settingsOpen}
   <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings}
-    {gitFetchSettings} {gitFetchSettingsError} {savingGitFetchInterval} onsavefetchinterval={saveGitFetchInterval}
-    {theme} {themeError} onchangetheme={changeTheme}>
+    onsavefetchinterval={saveGitFetchInterval}>
     {#snippet updates()}
       {#if updatesEnabled}
         <div class="mt-5 flex flex-wrap items-center gap-3 border-t border-divider pt-4">

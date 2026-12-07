@@ -99,8 +99,9 @@ async fn save_git_fetch_interval(
     app: State<'_, Application>,
     project_id: Option<i64>,
     seconds: Option<u32>,
+    version: String,
 ) -> Result<GitFetchSettings, String> {
-    app.save_git_fetch_interval(project_id, seconds)
+    app.save_git_fetch_interval(project_id, seconds, Some(&version))
 }
 
 #[tauri::command]
@@ -219,28 +220,17 @@ async fn set_commit_file_reviewed(
 }
 
 #[tauri::command]
-async fn read_review_retention(
-    app: State<'_, Application>,
-    main_checkout: Option<PathBuf>,
-) -> Result<ReviewRetention, String> {
-    let checkout = main_checkout
-        .as_deref()
-        .map(|path| app.require_registered_checkout(path, true))
-        .transpose()?;
-    app.review_retention(checkout.as_deref())
-}
-
-#[tauri::command]
 async fn save_review_retention(
     app: State<'_, Application>,
     main_checkout: Option<PathBuf>,
     days: Option<u32>,
+    version: String,
 ) -> Result<ReviewRetention, String> {
     let checkout = main_checkout
         .as_deref()
         .map(|path| app.require_registered_checkout(path, true))
         .transpose()?;
-    app.save_review_retention(checkout.as_deref(), days)
+    app.save_review_retention(checkout.as_deref(), days, Some(&version))
 }
 
 #[tauri::command]
@@ -397,8 +387,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let database = app.path().app_data_dir()?.join("diffest.sqlite3");
-            app.manage(Application::new(database));
-            app.manage(CategorySettings::new(&app.path().home_dir()?));
+            let settings = CategorySettings::new(&app.path().home_dir()?);
+            app.manage(Application::with_settings(database, settings));
             let config = app
                 .config()
                 .app
@@ -444,7 +434,6 @@ pub fn run() {
             start_commit_review,
             comparison_update,
             leave_comparison_review,
-            read_review_retention,
             save_review_retention,
             set_commit_file_reviewed,
             open_worktree_review,
@@ -459,6 +448,7 @@ pub fn run() {
             category_settings::save_category_settings,
             category_settings::save_default_diff_layout,
             category_settings::save_file_sidebar_layout,
+            category_settings::save_theme,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

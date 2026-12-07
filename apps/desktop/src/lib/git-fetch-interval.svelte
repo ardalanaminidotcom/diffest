@@ -1,19 +1,20 @@
 <script lang="ts">
-import { type GitFetchSettings, maxFetchSeconds, minFetchSeconds } from "./project-fetch.js";
+import { maxFetchSeconds, minFetchSeconds } from "./project-fetch.js";
 import Button from "./ui/button.svelte";
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 interface Properties {
-  settings: GitFetchSettings;
+  globalSeconds: number;
+  override: number | null;
+  disabled: boolean;
   projectId: number | null;
   saving: boolean;
   onsave(projectId: number | null, seconds: number | null): Promise<void>;
 }
 /* eslint-enable @stylistic/key-spacing */
 
-const { settings, projectId, saving, onsave }: Properties = $props();
-const override = $derived(projectId === null ? null : settings.projectSeconds[projectId] ?? null);
-const effective = $derived(override ?? settings.globalSeconds);
+const { globalSeconds, override, projectId, saving, disabled, onsave }: Properties = $props();
+const effective = $derived(override ?? globalSeconds);
 let seconds = $state<number>();
 let error = $state("");
 let edited = false;
@@ -26,7 +27,7 @@ $effect(() => {
 });
 
 async function save(interval: number | null): Promise<void> {
-  if (saving) return;
+  if (saving || disabled) return;
 
   error = "";
   try {
@@ -39,7 +40,7 @@ async function save(interval: number | null): Promise<void> {
 }
 
 function saveInput(): void {
-  if (saving) return;
+  if (saving || disabled) return;
   if (!valid || typeof seconds !== "number") {
     error = `Enter 0 or a whole number from ${ minFetchSeconds } to ${ maxFetchSeconds.toLocaleString() } seconds.`;
     return;
@@ -68,7 +69,7 @@ function saveInput(): void {
   <div class="grid justify-items-start gap-1.5">
     <div class="flex flex-wrap items-center gap-[0.35rem]">
       <input id="git-fetch-interval" type="number" class="ui-input inline-20" min="0" max={maxFetchSeconds} step="1"
-        bind:value={seconds} readonly={saving} required aria-invalid={!!error && !valid}
+        bind:value={seconds} readonly={saving || disabled} required aria-invalid={!!error && !valid}
         aria-describedby={error ? "git-fetch-help git-fetch-error" : "git-fetch-help"}
         oninput={() => {
           edited = true;
@@ -77,7 +78,7 @@ function saveInput(): void {
       <span class="text-muted">seconds</span>
     </div>
     {#if override !== null}
-      <Button disabled={saving} onclick={() => save(null)}>Use global setting</Button>
+      <Button disabled={saving || disabled} onclick={() => save(null)}>Use global setting</Button>
     {/if}
   </div>
 </form>

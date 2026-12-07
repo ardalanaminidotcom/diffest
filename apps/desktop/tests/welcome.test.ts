@@ -1,3 +1,4 @@
+import type { GitFetchSettings } from "../src/lib/project-fetch.js";
 import type { CommitHistoryPage } from "../src/lib/revisions.js";
 import { invoke } from "@tauri-apps/api/core";
 import { flushSync, mount, unmount } from "svelte";
@@ -81,6 +82,12 @@ beforeEach(() => {
   diffContext.mockReset().mockResolvedValue(null);
   worktreeStatus.mockReset().mockResolvedValue(false);
   const retention = new Map<unknown, number>([[null, 7]]);
+  const settingProjects = new Map<unknown, number>();
+  let theme = "system";
+  let fetchSettings: GitFetchSettings = {
+    globalSeconds : 0,
+    projectSeconds: {},
+  };
   loadWorktreePatches = false;
   updatesEnabled = false;
   checkUpdate.mockReset();
@@ -93,8 +100,20 @@ beforeEach(() => {
     if (command === "desktop_updates_enabled") return updatesEnabled;
     if (command === "restart_after_update" || command === "show_after_failed_update") return null;
     if (command === "checkout_home_prefix") return checkoutHomePrefix;
-    const readsFetchSettings = command === "read_git_fetch_settings";
-    if (readsFetchSettings || command === "save_git_fetch_interval") return gitFetchSettings(command, parameters);
+    if (command === "list_projects") {
+      const loaded = await revisionCommands(command, parameters);
+      const registered = Array.isArray(loaded) ? loaded : [];
+      for (const project of registered) settingProjects.set(project.mainCheckout, project.id);
+      return loaded;
+    }
+    if (command === "read_git_fetch_settings" || command === "save_git_fetch_interval") {
+      fetchSettings = await gitFetchSettings(command, parameters);
+      return fetchSettings;
+    }
+    if (command === "save_theme") {
+      if (parameters && "theme" in parameters) theme = String(parameters.theme);
+      return null;
+    }
 
     if (command === "read_review_layout" || command === "set_review_layout") return layoutCommands(command, parameters);
 
@@ -150,13 +169,11 @@ beforeEach(() => {
     if (command === "leave_comparison_review") return null;
     if (command === "comparison_update") return comparisonStatus(parameters);
     if (command === "worktree_update") return worktreeStatus(parameters);
-    if (command === "read_review_retention" || command === "save_review_retention") {
+    if (command === "save_review_retention") {
       const mainCheckout = parameters && "mainCheckout" in parameters ? parameters.mainCheckout : null;
       const days = parameters && "days" in parameters ? parameters.days : null;
-      if (command === "save_review_retention") {
-        if (typeof days === "number") retention.set(mainCheckout, days);
-        else retention.delete(mainCheckout);
-      }
+      if (typeof days === "number") retention.set(mainCheckout, days);
+      else retention.delete(mainCheckout);
       const overrideDays = retention.get(mainCheckout) ?? null;
       return {
         days: overrideDays ?? retention.get(null),
@@ -168,17 +185,29 @@ beforeEach(() => {
     const filePaths = parameters && "paths" in parameters ? parameters.paths : null;
     const paths: unknown[] = Array.isArray(filePaths) ? filePaths : [];
     if (paths.includes("pnpm-lock.yaml")) await pendingCategorization;
+    const checkout = parameters && "mainCheckout" in parameters ? parameters.mainCheckout : null;
+    const settingsProject = settingProjects.get(checkout);
+    const fetchOverride = typeof settingsProject === "number" ? fetchSettings.projectSeconds[settingsProject] : null;
+    const global = {
+      path                   : "/home/demo/.diffest/diffest.json",
+      version                : "missing",
+      error                  : null,
+      custom                 : false,
+      rules                  : [],
+      reviewInactivityDays   : retention.get(null),
+      gitFetchIntervalSeconds: fetchSettings.globalSeconds,
+    };
+    const project = {
+      ...global,
+      reviewInactivityDays   : retention.get(checkout) ?? null,
+      gitFetchIntervalSeconds: fetchOverride ?? null,
+    };
     return {
-      global: {
-        path   : "/home/demo/.diffest/settings.json",
-        version: "missing",
-        error  : null,
-        custom : false,
-        rules  : [],
-      },
+      global,
+      theme,
       defaultDiffLayout,
       fileSidebarLayout,
-      project   : null,
+      project   : checkout === null ? null : project,
       categories: paths.map(path => ({
         category   : fixtureCategories.get(path) ?? "Source",
         subcategory: path === "after.txt" ? "Unit" : null,
@@ -206,37 +235,37 @@ function element(target: HTMLElement, selector: string): HTMLElement {
   return item;
 }
 
-it("restores the theme in General Settings after reopening Diffest", async () => {
+it("restores the theme from settings after reopening Diffest", async () => {
   revisionCommands.mockResolvedValue([]);
   const target = document.createElement("div");
   document.body.append(target);
   const page = mount(Page, { target });
-  onTestFinished(() => {
-    target.remove();
-    globalThis.localStorage.clear();
-  });
+  onTestFinished(() => target.remove());
 
-  function themeChoices(container: HTMLElement): HTMLElement {
+  async function themeChoices(container: HTMLElement): Promise<HTMLElement> {
     element(container, "#projects button[title=Settings]").click();
     flushSync();
-    return element(container, "main[aria-label=Settings] [role=group][aria-label=Theme]");
+    return vi.waitFor(() => element(container, "main[aria-label=Settings] [role=group][aria-label=Theme]"));
   }
 
   try {
     flushSync();
-    const choices = themeChoices(target);
+    const choices = await themeChoices(target);
     expect(element(choices, "[aria-pressed=true]").textContent).toBe("System");
     const dark = [...choices.querySelectorAll("button")].find(button => button.textContent === "Dark");
     expect(dark).toBeDefined();
     dark?.click();
-    flushSync();
-    expect(element(choices, "[aria-pressed=true]").textContent).toBe("Dark");
+    await vi.waitFor(() => expect(element(choices, "[aria-pressed=true]").textContent).toBe("Dark"));
+    expect(invoke).toHaveBeenCalledWith("save_theme", {
+      version: "missing",
+      theme  : "dark",
+    });
   } finally {
     await unmount(page);
   }
 
   const restarted = render();
-  expect(element(themeChoices(restarted), "[aria-pressed=true]").textContent).toBe("Dark");
+  expect(element(await themeChoices(restarted), "[aria-pressed=true]").textContent).toBe("Dark");
   expect(document.documentElement.dataset.theme).toBe("dark");
 });
 
@@ -561,13 +590,7 @@ it("saves an interval override of zero and can restore inheritance", async () =>
       projectSeconds: { [project.id]: 0 },
     })
     .mockResolvedValueOnce(inherited);
-  revisionCommands.mockResolvedValueOnce([
-    {
-      ...project,
-      mainCheckout: null,
-      worktrees   : [linked],
-    },
-  ]);
+  revisionCommands.mockResolvedValueOnce([project]);
   const target = render();
   await vi.waitFor(() => element(target, projectRow));
   element(target, "#projects button[title=Settings]").click();
@@ -592,12 +615,14 @@ it("saves an interval override of zero and can restore inheritance", async () =>
   expect(gitFetchSettings).toHaveBeenCalledWith("save_git_fetch_interval", {
     projectId: project.id,
     seconds  : 0,
+    version  : "missing",
   });
   element(screen, "form:has(#git-fetch-interval) button").click();
   await vi.waitFor(() => expect(field.value).toBe(String(interval)));
   expect(gitFetchSettings).toHaveBeenLastCalledWith("save_git_fetch_interval", {
     projectId: project.id,
     seconds  : null,
+    version  : "missing",
   });
 });
 
@@ -2649,6 +2674,7 @@ it("scopes the dedicated settings screen and returns to the same review position
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("save_review_retention", {
     mainCheckout: otherProject.mainCheckout,
     days        : 21,
+    version     : "missing",
   }));
   const reset = [...screen.querySelectorAll("button")]
     .find(button => button.textContent.trim() === "Use global setting");

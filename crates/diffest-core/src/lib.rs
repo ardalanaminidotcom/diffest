@@ -2,20 +2,21 @@ pub mod category_settings;
 mod commit_history;
 mod comparison_reviews;
 mod diff_layout;
-mod fetch_settings;
 mod file_details;
 mod git;
 mod reviews;
+mod settings;
 mod worktree_review;
 
 pub use commit_history::CommitHistoryPage;
 pub use comparison_reviews::{ComparisonUpdate, ReviewRetention, ReviewSelection};
 pub use diff_layout::DiffLayout;
-pub use fetch_settings::GitFetchSettings;
 pub use file_details::{FileDetails, FileDetailsSource};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
+pub use settings::GitFetchSettings;
 pub use worktree_review::{PatchSide, PatchVersion, StageWorktreePatchResult, WorktreePatch};
 
+use category_settings::{CategorySettings, SETTINGS_PATH, validate_path};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -27,6 +28,7 @@ use std::{
 
 pub struct Application {
     database: PathBuf,
+    settings: CategorySettings,
     active_review: Mutex<Option<i64>>,
     active_snapshot: Mutex<Option<Arc<ActiveSnapshot>>>,
     commit_history: Mutex<Option<commit_history::CommitHistory>>,
@@ -186,12 +188,22 @@ impl Project {
 
 impl Application {
     pub fn new(database: PathBuf) -> Self {
+        let settings = CategorySettings::new(database.parent().unwrap_or_else(|| Path::new(".")));
+        Self::with_settings(database, settings)
+    }
+
+    pub fn with_settings(database: PathBuf, settings: CategorySettings) -> Self {
         Self {
             database,
+            settings,
             active_review: Default::default(),
             active_snapshot: Default::default(),
             commit_history: Default::default(),
         }
+    }
+
+    pub fn settings(&self) -> &CategorySettings {
+        &self.settings
     }
 
     pub fn register_project(&self, checkout: &Path) -> Result<Registration, String> {
@@ -371,16 +383,7 @@ impl Application {
             return Err(denied.into());
         }
         if require_main {
-            for path in [root.join(".diffest"), root.join(".diffest/settings.json")] {
-                match path.symlink_metadata() {
-                    Ok(metadata) if metadata.is_symlink() => {
-                        return Err("Project settings cannot use symbolic links.".into());
-                    }
-                    Ok(_) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(format!("Cannot inspect project settings: {error}")),
-                }
-            }
+            validate_path(&root.join(SETTINGS_PATH), true)?;
         }
         Ok(root)
     }
@@ -524,7 +527,7 @@ impl Application {
             connection.execute_batch(diff_layout::SCHEMA)?;
             connection.execute_batch(comparison_reviews::SCHEMA)?;
             connection.execute_batch(worktree_review::SCHEMA)?;
-            connection.execute_batch(fetch_settings::SCHEMA)?;
+            connection.execute_batch(settings::SCHEMA)?;
             Ok::<_, rusqlite::Error>(connection)
         };
         open_database().map_err(|error| format!("Cannot open {}: {error}", self.database.display()))

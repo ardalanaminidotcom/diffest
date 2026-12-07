@@ -3,7 +3,6 @@
 import type {
   Categorization, CategoryRule, CategoryRuleDraft, FileCategory, FileSidebarLayout,
 } from "./category-settings.js";
-import type { GitFetchSettings } from "./project-fetch.js";
 import type { DiffLayout, Project, ReviewRetention } from "./revisions.js";
 import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
@@ -26,20 +25,13 @@ interface Properties {
   sidebarWidth: number;
   onback(): void;
   onsaved(): Promise<void>;
-  gitFetchSettings: GitFetchSettings | undefined;
-  gitFetchSettingsError: string;
-  savingGitFetchInterval: boolean;
-  onsavefetchinterval(projectId: number | null, seconds: number | null): Promise<void>;
-  theme: Theme;
-  themeError: string;
-  onchangetheme(theme: Theme): void;
+  onsavefetchinterval(projectId: number | null, seconds: number | null, version: string): Promise<void>;
   updates?: Snippet;
 }
 
 let {
   projects, drafts, sidebarWidth, onback, onsaved, updates,
-  gitFetchSettings, gitFetchSettingsError, savingGitFetchInterval, onsavefetchinterval,
-  theme, themeError, onchangetheme,
+  onsavefetchinterval,
 }: Properties = $props();
 let scope = $state("");
 let section = $state<"general" | "categories">("general");
@@ -73,15 +65,17 @@ async function load(mainCheckout: string | null): Promise<void> {
     if (retentionWrite) await retentionWrite.catch(() => null);
     if (request !== pendingRead) return;
 
-    const [response, reviewRetention] = await Promise.all([
-      invoke<Categorization>("read_category_settings", {
-        mainCheckout,
-        paths: [],
-      }),
-      invoke<ReviewRetention>("read_review_retention", { mainCheckout }),
-    ]);
+    const response = await invoke<Categorization>("read_category_settings", {
+      mainCheckout,
+      paths: [],
+    });
     if (request !== pendingRead) return;
 
+    const overrideDays = (mainCheckout === null ? response.global : response.project)?.reviewInactivityDays ?? null;
+    const reviewRetention = {
+      days: overrideDays ?? response.global.reviewInactivityDays ?? 7,
+      overrideDays,
+    };
     const pristine = retentionDays === retention?.days;
     if (loadedCheckout !== mainCheckout || pristine) retentionDays = reviewRetention.days;
     loadedCheckout = mainCheckout;
@@ -125,7 +119,8 @@ function saveRules(version: string, rules: CategoryRule[] | null, groups: FileCa
 }
 
 async function changeRetention(days: number | null): Promise<void> {
-  if (saving || retentionWrite) return;
+  const version = tier?.version;
+  if (saving || retentionWrite || !version) return;
 
   const mainCheckout = checkout;
   pendingRead++;
@@ -134,11 +129,13 @@ async function changeRetention(days: number | null): Promise<void> {
     retentionWrite = invoke<ReviewRetention>("save_review_retention", {
       mainCheckout,
       days,
+      version,
     });
     const saved = await retentionWrite;
     if (mainCheckout === checkout) {
       retention = saved;
       retentionDays = saved.days;
+      await load(mainCheckout);
     }
   } catch (error_) {
     if (mainCheckout === checkout) retentionError = String(error_);
@@ -165,7 +162,10 @@ async function useGlobalRetention(): Promise<void> {
 }
 
 async function saveFetchInterval(projectId: number | null, seconds: number | null): Promise<void> {
-  fetchIntervalWrite = onsavefetchinterval(projectId, seconds);
+  const version = tier?.version;
+  if (saving || retentionWrite || !version) return;
+
+  fetchIntervalWrite = persist(onsavefetchinterval(projectId, seconds, version));
   try {
     await fetchIntervalWrite;
   } finally {
@@ -183,9 +183,23 @@ async function afterSettingsSave(action: () => void): Promise<void> {
   action();
 }
 
+async function changeTheme(theme: Theme): Promise<void> {
+  const version = tier?.version;
+  if (saving || retentionWrite || !version || theme === currentSettings?.theme) return;
+
+  try {
+    await persist(invoke("save_theme", {
+      version,
+      theme,
+    }));
+  } catch (error_) {
+    error = String(error_);
+  }
+}
+
 async function changeLayout(layout: DiffLayout): Promise<void> {
   const version = tier?.version;
-  if (saving || !version || layout === currentSettings?.defaultDiffLayout) return;
+  if (saving || retentionWrite || !version || layout === currentSettings?.defaultDiffLayout) return;
 
   try {
     const parameters = {
@@ -200,7 +214,7 @@ async function changeLayout(layout: DiffLayout): Promise<void> {
 
 async function changeFileSidebarLayout(layout: FileSidebarLayout): Promise<void> {
   const version = tier?.version;
-  if (saving || !version || layout === (currentSettings?.fileSidebarLayout ?? "hierarchy")) return;
+  if (saving || retentionWrite || !version || layout === (currentSettings?.fileSidebarLayout ?? "hierarchy")) return;
 
   try {
     await persist(invoke("save_file_sidebar_layout", {
@@ -305,16 +319,16 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
       <section class="mx-auto box-border max-w-[54rem] px-6 py-[1.7rem] compact:px-[0.7rem]" aria-labelledby="settings-section-title">
         {#if showGeneral}
           <h1 id="settings-section-title" class="m-0 mbe-[1.3rem] text-[1.6rem] tracking-tight">General</h1>
-          {#if scope === ""}
+          {#if scope === "" && currentSettings}
             <div class={setting}>
               <div>
                 <h2 class="m-0 text-[0.95rem]">Theme</h2>
                 <p class={description}>System follows your device appearance.</p>
-                {#if themeError}<p class={errorMessage} role="alert">{themeError}</p>{/if}
               </div>
               <div class="ui-segmented grid-cols-3 justify-self-start" role="group" aria-label="Theme">
                 {#each themes as [option, label] (option)}
-                  <Button variant="segment" aria-pressed={theme === option} onclick={() => onchangetheme(option)}>{label}</Button>
+                  <Button variant="segment" aria-pressed={currentSettings.theme === option}
+                    disabled={saving || retentionWrite !== null || !tier?.version} onclick={() => changeTheme(option)}>{label}</Button>
                 {/each}
               </div>
             </div>
@@ -354,24 +368,24 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
               <div class="flex flex-wrap items-center gap-[0.35rem]">
                 <input id="review-retention-days" class="ui-input inline-20" type="number" min="1" max={maxRetentionDays} step="1"
                   bind:value={retentionDays} aria-label="Review inactivity limit in days" required disabled={saving}
-                  readonly={retentionWrite !== null} aria-invalid={!!retentionError && !validDays}
+                  readonly={retentionWrite !== null || !tier?.version} aria-invalid={!!retentionError && !validDays}
                   aria-describedby={retentionError ? "retention-error" : undefined}
                   oninput={() => retentionError = ""}
                   onblur={saveRetention} />
                 <span class="text-muted">days</span>
                 {#if checkout !== null && retention.overrideDays !== null}
-                  <Button disabled={saving} onclick={useGlobalRetention}>Use global setting</Button>
+                  <Button disabled={saving || retentionWrite !== null || !tier?.version}
+                    onclick={useGlobalRetention}>Use global setting</Button>
                 {/if}
               </div>
             </form>
           {/if}
-          {#if gitFetchSettings}
+          {#if currentSettings}
             {#key scope}
-              <GitFetchInterval settings={gitFetchSettings} projectId={scope === "" ? null : Number(scope)}
-                saving={savingGitFetchInterval} onsave={saveFetchInterval} />
+              <GitFetchInterval globalSeconds={currentSettings.global.gitFetchIntervalSeconds ?? 60}
+                override={currentSettings.project?.gitFetchIntervalSeconds ?? null} projectId={scope === "" ? null : Number(scope)}
+                saving={saving || retentionWrite !== null} disabled={!tier?.version} onsave={saveFetchInterval} />
             {/key}
-          {:else if gitFetchSettingsError}
-            <p class={errorMessage} role="alert">Could not load the Git fetch interval. {gitFetchSettingsError}</p>
           {/if}
           {#if scope === ""}{@render updates?.()}{/if}
         {:else}
@@ -393,7 +407,7 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
         {#if error}
           <p class={errorMessage} role="alert">{error}</p>
         {:else if !canConfigureReview}
-          <p class={description}>Add the main checkout to configure review settings for this project.</p>
+          <p class={description}>Add the main checkout to configure this project's settings.</p>
         {:else if !currentSettings}
           <p class={description} role="status">Loading settings…</p>
         {/if}
