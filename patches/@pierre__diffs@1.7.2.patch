@@ -326,27 +326,3 @@ index 1cbc5759923c9004f461c66b03e225a1b07de975..54c85f885298d160716843694d36c739
 +export { createHostThemeStyleNode, removeHostThemeStyle, upsertHostThemeStyle };
  
  //# sourceMappingURL=hostTheme.js.map
-diff --git a/dist/utils/createFileHeaderElement.js b/dist/utils/createFileHeaderElement.js
---- a/dist/utils/createFileHeaderElement.js
-+++ b/dist/utils/createFileHeaderElement.js
-@@ -72,15 +72,15 @@
- 			additions += hunk.additionLines;
- 			deletions += hunk.deletionLines;
- 		}
-+		if (additions > 0 || deletions === 0) children.push(createHastElement({
-+			tagName: "span",
-+			children: [createTextNodeElement(`+${i18n.formatNumber(additions)}`)],
-+			properties: { "data-additions-count": "" }
-+		}));
- 		if (deletions > 0 || additions === 0) children.push(createHastElement({
- 			tagName: "span",
- 			children: [createTextNodeElement(`-${i18n.formatNumber(deletions)}`)],
- 			properties: { "data-deletions-count": "" }
--		}));
--		if (additions > 0 || deletions === 0) children.push(createHastElement({
--			tagName: "span",
--			children: [createTextNodeElement(`+${i18n.formatNumber(additions)}`)],
--			properties: { "data-additions-count": "" }
- 		}));
- 	}
- 	children.push(createHastElement({
