@@ -19,6 +19,8 @@ Diffest reads global preferences from `~/.diffest/settings.json` and project pre
 
 Omit a project key to inherit its global value. Diffest imports the legacy review inactivity limit and Git fetch interval from SQLite once per scope. Existing keys in `settings.json` take precedence.
 
+Automatic fetching pauses for a project when its main checkout is unavailable.
+
 Run `pnpm build` to build and bundle the app for your current platform. Run `pnpm --filter @diffest/desktop check` and `pnpm test:coverage --reporter=minimal` to check the Svelte frontend and its tests.
 
 Run `cargo test -p diffest-core` to test project registration and comparisons against temporary Git repositories and SQLite databases.

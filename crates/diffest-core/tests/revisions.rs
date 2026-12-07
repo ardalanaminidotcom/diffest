@@ -1815,6 +1815,36 @@ fn git_fetch_intervals_persist_global_and_project_disable_independently() {
 }
 
 #[test]
+fn git_fetch_stays_disabled_when_only_the_linked_worktree_is_available() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = temp.path().join("main");
+    fs::create_dir(&main).unwrap();
+    git(
+        &main,
+        &["init", "-b", "main", "--separate-git-dir", "../git-storage"],
+    );
+    configure_user(&main);
+    git(&main, &["commit", "--allow-empty", "-m", "Initial"]);
+    git(&main, &["worktree", "add", "-b", "topic", "../linked"]);
+    let linked = temp.path().join("linked").canonicalize().unwrap();
+    let database = temp.path().join("reviews.sqlite3");
+    let app = Application::new(database.clone());
+    let id = app.register_project(&main).unwrap().project.id;
+    app.save_git_fetch_interval(Some(id), Some(0), None).unwrap();
+
+    let offline = temp.path().join("offline");
+    fs::rename(&main, &offline).unwrap();
+    let reopened = Application::new(database);
+    let project = reopened.list_projects().unwrap().pop().unwrap();
+    assert!(project.main_checkout.is_none());
+    assert_eq!(project.worktrees[0].path, linked);
+
+    let settings = reopened.git_fetch_settings().unwrap();
+    assert_eq!(settings.global_seconds, 60);
+    assert_eq!(settings.project_seconds.get(&id), Some(&0));
+}
+
+#[test]
 fn settings_migrate_once_and_use_manual_json_edits_after_restart() {
     use diffest_core::category_settings::Theme;
     use serde_json::{Value, json};

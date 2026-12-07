@@ -83,6 +83,8 @@ impl Application {
         let mut project_seconds = BTreeMap::new();
         for (id, main, common) in projects {
             let Some(checkout) = main_settings_checkout(&main, &common) else {
+                // The unreachable checkout may have automatic fetching disabled.
+                project_seconds.insert(id, 0);
                 continue;
             };
             let seconds = self
