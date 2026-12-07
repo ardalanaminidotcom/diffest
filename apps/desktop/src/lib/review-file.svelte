@@ -55,7 +55,7 @@ interface Properties {
   checkout: string;
   comparison: Comparison | null;
   binary: boolean;
-  defaultDiffLayout: DiffLayout;
+  diffLayout: DiffLayout;
   imageLayoutOverride?: ImageLayout | undefined;
   theme: Theme;
   onimagelayout(layout: ImageLayout): void;
@@ -69,7 +69,7 @@ interface Properties {
 
 const {
   entry, position, host, slots, checkout, comparison, binary, sizeChange, modes, busy, ontoggle, onreview, onstage,
-  defaultDiffLayout, imageLayoutOverride, theme, onimagelayout,
+  diffLayout, imageLayoutOverride, theme, onimagelayout,
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
 const name = $derived(fileName(file.path));
@@ -80,7 +80,7 @@ let openingViewer = $state(false);
 let selectedSide = $state<ImageSide>("after");
 let reveal = $state(defaultImageReveal);
 const source = $derived(fileDetailsSource(file, comparison, patch?.fingerprint ?? null));
-const imageLayout = $derived(imageLayoutOverride ?? defaultImageLayout(defaultDiffLayout));
+const imageLayout = $derived(imageLayoutOverride ?? defaultImageLayout(diffLayout));
 const imageSide = $derived(availableImageSide(details, selectedSide));
 const imagePair = $derived(details !== null && hasImagePair(details));
 const canExpand = $derived(!!details?.[imageSide]?.preview);
@@ -176,7 +176,7 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
       <span class="rounded-[5px] border border-divider px-[0.38rem] py-[0.15rem] text-[0.75rem]">{text}</span>
     {/snippet}
     {#if imagePair}
-      <Picker id={"image-layout-" + index} label="Image layout" value={imageLayout} groups={imageLayoutChoices}
+      <Picker id={"image-layout-" + index} label="Image layout" value={imageLayout} groups={imageLayoutChoices} portalMenu
         onselect={value => onimagelayout(value as ImageLayout)} />
     {/if}
     {#if canExpand}

@@ -43,6 +43,7 @@ interface Properties {
   minMenuWidth?: number;
   iconOnly?: boolean | "quiet";
   actionMenu?: boolean;
+  portalMenu?: boolean;
   displayValue?: string;
   icon?: Snippet;
   optionIcon?: Snippet<[Choice]>;
@@ -53,7 +54,7 @@ interface Properties {
 
 let {
   id, label, value, groups, placeholder = "", disabled = false, title, class: classes,
-  minMenuWidth = 0, iconOnly = false, actionMenu = false, displayValue,
+  minMenuWidth = 0, iconOnly = false, actionMenu = false, portalMenu = false, displayValue,
   icon, optionIcon, trigger = $bindable(), onselect,
 }: Properties = $props();
 const selected = $derived(groups.flatMap(group => group.choices).find(choice => choice.value === value));
@@ -106,8 +107,16 @@ function close(returnFocus = false): void {
   if (returnFocus) trigger?.focus({ preventScroll: true });
 }
 
-function dismissOutside(event: PointerEvent): void {
-  if (open && event.target instanceof globalThis.Node && !root.contains(event.target)) close();
+function dismissOutside(target: EventTarget | null): void {
+  if (open && target instanceof globalThis.Node && !root.contains(target) && !menu.contains(target)) close();
+}
+
+function mountMenu(node: HTMLDivElement): { destroy(): void; } | undefined {
+  if (!portalMenu) return;
+
+  // Escape the positioned and clipped ancestors of a picker in a diff header.
+  node.ownerDocument.body.append(node);
+  return { destroy: () => node.remove() };
 }
 
 function options(): HTMLButtonElement[] {
@@ -237,7 +246,7 @@ $effect(() => {
   {/each}
 {/snippet}
 
-<svelte:window onpointerdown={dismissOutside} onresize={position} />
+<svelte:window onpointerdown={event => dismissOutside(event.target)} onresize={position} />
 <svelte:document onscrollcapture={(event) => {
   if (event.target !== menu) position();
 }} />
@@ -245,7 +254,7 @@ $effect(() => {
 <div class={["ui-picker", classes]} bind:this={root} role="group" aria-label={label}
   onfocusout={event => {
     // Some webviews blur a button without reporting the option being pressed.
-    if (event.relatedTarget instanceof globalThis.Node && !root.contains(event.relatedTarget)) close();
+    dismissOutside(event.relatedTarget);
   }}>
   <Button {id} variant={iconOnly === "quiet" ? "quiet" : iconOnly ? "icon" : "default"} class={iconOnly ? "" : "ui-picker-trigger"} aria-label={label}
     aria-haspopup={popupRole} aria-expanded={open} aria-controls={`${ id }-options`}
@@ -259,6 +268,7 @@ $effect(() => {
   {#if searchGroup && selected?.detail}<span id={`${ id }-detail`} hidden>{selected.detail}</span>{/if}
   <div id={`${ id }-options`} class={["ui-picker-menu", open && searchGroup && "flex flex-col"]}
     role={popupRole} aria-label={label} hidden={!open} bind:this={menu}
+    use:mountMenu onfocusout={portalMenu ? event => dismissOutside(event.relatedTarget) : undefined}
     style:left={`${ left }px`} style:top={`${ top }px`} style:width={`${ width }px`} style:max-height={`${ maxHeight }px`}>
     {#each groups as group (group.label)}
       {#if group === searchGroup && group.search}

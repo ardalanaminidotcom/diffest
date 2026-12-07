@@ -29,7 +29,6 @@ interface Properties {
   comparison: Comparison | null;
   checkout: string;
   layout: DiffLayout;
-  defaultDiffLayout: DiffLayout;
   theme: Theme;
   patches: ReviewPatch[];
   sizeChange(index: number): number | null;
@@ -58,7 +57,7 @@ interface FilePosition {
 }
 
 const {
-  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, defaultDiffLayout, theme, patches,
+  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, theme, patches,
   sizeChange, busy, onactivefile, onscroll, onreview, onstage,
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
@@ -243,8 +242,8 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
         get comparison() {
           return comparison;
         },
-        get defaultDiffLayout() {
-          return defaultDiffLayout;
+        get diffLayout() {
+          return layout;
         },
         get imageLayoutOverride() {
           return imageLayouts.get(id);
@@ -406,8 +405,13 @@ onMount(() => {
   });
 
   let previousEntries = new Map<string, ReviewEntry>();
+  let previousLayout: DiffLayout | null = null;
   const stop = $effect.root(() => {
     $effect(() => {
+      if (previousLayout !== layout) {
+        imageLayouts.clear();
+        previousLayout = layout;
+      }
       view.setOptions({
         ...options,
         diffStyle: layout,
