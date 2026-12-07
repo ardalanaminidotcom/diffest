@@ -1,60 +1,53 @@
 # Diffest
 
-Diffest desktop application.
+Diffest is a desktop app for reviewing Git changes. Compare local or remote branches, inspect commits, or review uncommitted changes. Group related files and mark them as viewed so you can pick up where you left off.
+
+[Downloads](https://github.com/ardalanaminidotcom/diffest/releases) · [Report an issue](https://github.com/ardalanaminidotcom/diffest/issues)
+
+![Diffest reviewing a sample project with a highlighted diff and two of four files marked as viewed](docs/diffest-review.png)
+
+## Install Diffest
+
+Check [GitHub Releases](https://github.com/ardalanaminidotcom/diffest/releases) for installers. Choose the file that matches your operating system and processor.
+
+| Platform | Installer |
+| --- | --- |
+| macOS | Apple Silicon `.dmg` for M-series Macs or Universal `.dmg` for Intel and M-series Macs |
+| Windows | `.exe` or `.msi` for x64 or ARM64 |
+| Linux | `.AppImage`, `.deb`, or `.rpm` for x64 or ARM64 |
 
 > [!WARNING]
-> **Before you download Diffest:** The desktop installers do not have trusted publisher signatures. Windows installers and Linux packages are unsigned. macOS builds are ad-hoc signed and are not notarized. There is currently no active plan to add publisher signing.
->
-> Download Diffest only from the official Diffest website or this repository’s [GitHub Releases](https://github.com/ardalanaminidotcom/diffest/releases). Avoid mirrors and third-party download sites. macOS Gatekeeper and Windows SmartScreen may warn you, and your system may block installation. If you can’t verify where the file came from or your system blocks it, skip installation. Keep your security protections enabled.
+> Windows installers and Linux packages are unsigned. macOS builds use ad-hoc signing and lack notarization. macOS Gatekeeper or Windows SmartScreen may warn you or block installation. Download from the official release page and keep your system's security protections enabled.
 
-## Cargo workspace
+Diffest uses the Git installation on your computer. Make sure `git --version` works in your terminal before opening a project.
 
-The desktop app in `apps/desktop/src-tauri` shares the root `Cargo.lock`, release profile, and `target/` directory with other workspace members. Run `cargo new --lib crates/my-crate` from the repository root to create and register a library crate. A default `pnpm build` writes Tauri bundles to `target/release/bundle/`.
+## Review your first changes
 
-## Desktop CI and releases
+1. Open Diffest. Click **+** beside **Projects** and choose a local Git checkout with uncommitted changes.
+2. Select **Worktree** to see staged and unstaged changes.
+3. Select a file in **Files** to jump to its diff. Use the checkbox beside the file to mark it as viewed and track what you have left to review.
 
-Create a GitHub Actions environment named `build` with the maintainers as required reviewers and leave its secrets empty. If the environment restricts refs, allow `refs/pull/*/merge`. Enable approval for all external fork workflows and keep code-owner review required on `main`. Review changes to workflows and build scripts before approving them. The existing required **Build** check passes only after all six platform-specific **Build (…)** checks pass. Keep **Build** and up-to-date branches required in the `main` ruleset, and verify the approval flow on a fork PR. Lint and tests must pass before the native jobs request approval.
+Use **Commit** to inspect a commit from the current branch's history. If your repository has linked worktrees, switch between them with the picker next to the project name.
 
-### Updater signing setup
+### Compare branches
 
-Create a GitHub Actions environment named `release-signing` with the maintainers as required reviewers. Restrict deployments to desktop release tags matching `@diffest/desktop@v*`. The release build jobs request approval after the tag and its commit pass verification.
+In **Range**, choose a local or remote branch in each of the **Source** and **Target** pickers. Use **Fetch** to refresh the remote branch list, then select two branches such as `origin/main` and `origin/feature`. This lets you review a remote branch before checking it out or pulling its changes. Turn on **Compare since divergence** to compare from their common ancestor.
 
-Generate the updater keypair once on a trusted machine. Choose a password when prompted.
+## Make reviews easier to scan
 
-```sh
-mkdir -p "$HOME/.tauri"
-pnpm --filter @diffest/desktop tauri signer generate -w "$HOME/.tauri/diffest.key"
-```
+- **Pick up where you left off.** Diffest saves your viewed marks locally. Set how long inactive reviews are kept in **Settings → General**.
+- **Review related files together.** Use **Settings → File categories** to group files by path patterns across all projects or within a single project.
+- **Choose a diff layout.** Use unified view to scan changes in one column or split view to compare the old and new code side by side.
 
-In `release-signing`, set the environment configuration variable `TAURI_SIGNING_PUBLIC_KEY` to the contents of `diffest.key.pub`. Set the environment secrets `TAURI_SIGNING_PRIVATE_KEY` to the contents of `diffest.key` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to its password. Keep a recoverable backup of the private key and password outside GitHub. Release builds embed the public key. Reuse the same pair on subsequent releases so installed copies can verify their updates.
+See the [settings file reference](apps/desktop/README.md#settings-files) to configure Diffest through JSON.
 
-### Publishing a desktop release
+## Update Diffest
 
-To prepare a release, configure Git commit and tag signing with a signing key registered on GitHub. A release maintainer needs permission to push directly to `main` through the ruleset that requires PRs and checks.
+On macOS, Windows, and Linux AppImage installs, look for the update button beside the Diffest name when a new version is available. For Debian and RPM installs, download the newer package from GitHub Releases and install it with your system package tools.
 
-```sh
-git switch main
-git pull --ff-only origin main
-pnpm release:desktop 0.1.0
-git show --stat HEAD
-git show --stat @diffest/desktop@v0.1.0
-```
+## Contribute
 
-The script updates the Desktop manifests and Cargo lockfile, then creates a signed release commit with DCO sign-off and a signed annotated tag. If a commit hook fails, fix the issue and review the staged changes before making the signed release commit. If tag signing fails after the commit succeeds, sign the tag on that commit after correcting the signing setup. Review both refs before pushing them in the same operation.
-
-```sh
-git push --atomic origin main refs/tags/@diffest/desktop@v0.1.0
-```
-
-**CD** builds two ad-hoc-signed macOS DMGs (Apple Silicon and Universal, which also runs on Intel), unsigned Windows NSIS and MSI installers for x64 and ARM64, and Linux AppImage, Debian, and RPM packages for x64 and ARM64. The workflow also attaches the two matching macOS update archives, signatures for all eight supported update payloads, and `latest.json`. Review and publish the completed GitHub draft as **Latest** after the workflow verifies its 23 assets. The stable update feed follows GitHub’s **Latest** release. The first updater-enabled release is installed manually. Subsequent releases can update macOS, Windows NSIS/MSI, and Linux AppImage installs in place. Debian and RPM packages are updated through system package tools. Re-run failed jobs in the tag-triggered **CD** run to retry infrastructure failures. Use a new version for source fixes. Keep the repository’s **Immutable releases** setting enabled so publication locks the tag and assets. To verify a downloaded installer against the published release, run `gh release verify-asset @diffest/desktop@v0.1.0 PATH_TO_INSTALLER --repo ardalanaminidotcom/diffest`.
-
-## 3rd Party Agent Skills Reference
-
-- Included:
-  - [karpathy-guidelines](.agents/skills/karpathy-guidelines/SKILL.md) is copied from [andrej-karpathy-skills GitHub repository](https://github.com/multica-ai/andrej-karpathy-skills)
-- Recommended:
-  - [ponytail](https://ponytail.dev)
-  - [caveman](https://www.getcaveman.dev)
+See the [desktop app README](apps/desktop/README.md) to build Diffest from source. Diffest is open source under the [Apache License 2.0](LICENSE).
 
 ## AI Contributions
 

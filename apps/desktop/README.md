@@ -1,8 +1,67 @@
-# Diffest Desktop
+# Diffest desktop development
 
-Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. From the repository root, run `pnpm install`, then `pnpm --filter @diffest/desktop dev` to start the desktop app.
+See the [Diffest README](../../README.md) for installation and usage.
 
-Diffest uses the `git` executable on your `PATH`. Select **+** beside **Projects** and choose a local Git checkout folder. The Projects sidebar lists each project and its main checkout directory. Select a project, then use the worktree dropdown next to its name in the header to review a different checkout.
+## Local setup
+
+Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. Install Git and make sure the `git` executable is on your `PATH`. Run these commands from the repository root.
+
+```sh
+pnpm install
+pnpm --filter @diffest/desktop dev
+```
+
+## Build and test
+
+Run these commands from the repository root.
+
+| Command | Purpose |
+| --- | --- |
+| `pnpm build` | Build and bundle the desktop app for your current platform. |
+| `pnpm --filter @diffest/desktop check` | Check the Svelte frontend. |
+| `pnpm test:coverage --reporter=minimal` | Run the JavaScript and TypeScript tests with coverage. |
+| `cargo test -p diffest-core` | Test the Rust core against temporary Git repositories and SQLite databases. |
+
+## Cargo workspace
+
+The desktop app in `apps/desktop/src-tauri` shares the root `Cargo.lock`, release profile, and `target/` directory with other workspace members. Run `cargo new --lib crates/my-crate` from the repository root to create and register a library crate. A default `pnpm build` writes Tauri bundles to `target/release/bundle/`.
+
+## Desktop CI and releases
+
+Create a GitHub Actions environment named `build` with the maintainers as required reviewers and leave its secrets empty. If the environment restricts refs, allow `refs/pull/*/merge`. Enable approval for all external fork workflows and keep code-owner review required on `main`. Review changes to workflows and build scripts before approving them. The existing required **Build** check passes only after all six platform-specific **Build (…)** checks pass. Keep **Build** and up-to-date branches required in the `main` ruleset, and verify the approval flow on a fork PR. Lint and tests must pass before the native jobs request approval.
+
+### Updater signing setup
+
+Create a GitHub Actions environment named `release-signing` with the maintainers as required reviewers. Restrict deployments to desktop release tags matching `@diffest/desktop@v*`. The release build jobs request approval after the tag and its commit pass verification.
+
+Generate the updater keypair once on a trusted machine. Choose a password when prompted.
+
+```sh
+mkdir -p "$HOME/.tauri"
+pnpm --filter @diffest/desktop tauri signer generate -w "$HOME/.tauri/diffest.key"
+```
+
+In `release-signing`, set the environment configuration variable `TAURI_SIGNING_PUBLIC_KEY` to the contents of `diffest.key.pub`. Set the environment secrets `TAURI_SIGNING_PRIVATE_KEY` to the contents of `diffest.key` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to its password. Keep a recoverable backup of the private key and password outside GitHub. Release builds embed the public key. Reuse the same pair on subsequent releases so installed copies can verify their updates.
+
+### Publishing a desktop release
+
+To prepare a release, configure Git commit and tag signing with a signing key registered on GitHub. A release maintainer needs permission to push directly to `main` through the ruleset that requires PRs and checks.
+
+```sh
+git switch main
+git pull --ff-only origin main
+pnpm release:desktop 0.1.0
+git show --stat HEAD
+git show --stat @diffest/desktop@v0.1.0
+```
+
+The script updates the Desktop manifests and Cargo lockfile, then creates a signed release commit with DCO sign-off and a signed annotated tag. If a commit hook fails, fix the issue and review the staged changes before making the signed release commit. If tag signing fails after the commit succeeds, sign the tag on that commit after correcting the signing setup. Review both refs before pushing them in the same operation.
+
+```sh
+git push --atomic origin main refs/tags/@diffest/desktop@v0.1.0
+```
+
+**CD** builds two ad-hoc-signed macOS DMGs (Apple Silicon and Universal, which also runs on Intel), unsigned Windows NSIS and MSI installers for x64 and ARM64, and Linux AppImage, Debian, and RPM packages for x64 and ARM64. The workflow also attaches the two matching macOS update archives, signatures for all eight supported update payloads, and `latest.json`. Review and publish the completed GitHub draft as **Latest** after the workflow verifies its 23 assets. The stable update feed follows GitHub’s **Latest** release. The first updater-enabled release is installed manually. Subsequent releases can update macOS, Windows NSIS/MSI, and Linux AppImage installs in place. Debian and RPM packages are updated through system package tools. Re-run failed jobs in the tag-triggered **CD** run to retry infrastructure failures. Use a new version for source fixes. Keep the repository’s **Immutable releases** setting enabled so publication locks the tag and assets. To verify a downloaded installer against the published release, run `gh release verify-asset @diffest/desktop@v0.1.0 PATH_TO_INSTALLER --repo ardalanaminidotcom/diffest`.
 
 ## Settings files
 
@@ -21,10 +80,6 @@ Omit a project key to inherit its global value. Diffest imports the legacy revie
 
 Automatic fetching pauses for a project when its main checkout is unavailable.
 
-Run `pnpm build` to build and bundle the app for your current platform. Run `pnpm --filter @diffest/desktop check` and `pnpm test:coverage --reporter=minimal` to check the Svelte frontend and its tests.
-
-Run `cargo test -p diffest-core` to test project registration and comparisons against temporary Git repositories and SQLite databases.
-
-## Recommended IDE Setup
+## Recommended IDE setup
 
 [VS Code](https://code.visualstudio.com/) + [Svelte](https://marketplace.visualstudio.com/items?itemName=svelte.svelte-vscode) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer).
