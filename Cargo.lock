@@ -643,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "diffest-desktop"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "diffest-core",
  "notify",
