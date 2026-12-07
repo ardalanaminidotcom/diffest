@@ -180,8 +180,8 @@ export default component$(() => {
             <img
               src={reviewImage}
               alt="A Git diff in Diffest with two of four files marked as viewed."
-              width="1280"
-              height="680"
+              width="1360"
+              height="860"
               fetchPriority="high"
             />
           </div>
