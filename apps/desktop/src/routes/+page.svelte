@@ -50,6 +50,7 @@ import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import ReviewStream from "../lib/review-stream.svelte";
+import { getReviewWorkerPool } from "../lib/review-worker-pool.js";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
 import { type Theme, watchTheme } from "../lib/theme.js";
 import Button from "../lib/ui/button.svelte";
@@ -888,6 +889,7 @@ async function updateFetchedBranches(
 async function readOpeningCheckout(checkout: string, projectId: number, fallback = false): Promise<OpeningCheckout> {
   const startedAt = Date.now();
   const opening = invoke<Revisions>("open_worktree", { checkout });
+  getReviewWorkerPool();
   const retryFetch = fallback && !!fetches.pending(projectId);
   const fetching = fetches.onOpen(projectId, checkout, fetchInterval(gitFetchSettings, projectId));
 

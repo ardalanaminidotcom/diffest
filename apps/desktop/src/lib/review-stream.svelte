@@ -15,8 +15,8 @@ import { SvelteMap } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
 import { type FileDetails, fileDetailsSource } from "./file-details.js";
 import { type ReviewPatch, hydrateReviewDiff } from "./patch.js";
-import { createReviewDiffPool } from "./review-diff-pool.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
+import { getReviewWorkerPool } from "./review-worker-pool.js";
 
 interface Properties {
   files: ChangedFile[];
@@ -303,11 +303,6 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
   onactivefile(order[Math.max(0, low - 1)]);
 }
 
-function createWorker(): Worker {
-  // eslint-disable-next-line no-undef -- Vite recognizes the browser Worker and URL constructors here.
-  return new Worker(new URL("./review-diff-worker.ts", import.meta.url), { type: "module" });
-}
-
 onMount(() => {
   const binaryStyles = new globalThis.CSSStyleSheet();
 
@@ -383,8 +378,7 @@ onMount(() => {
       }
     },
   };
-  const workers = typeof globalThis.Worker === "function" ? createReviewDiffPool(createWorker) : void 0;
-  const view = new CodeView(options, workers);
+  const view = new CodeView(options, getReviewWorkerPool());
   viewer = view;
   view.setup(root);
   const unsubscribe = view.subscribeToScroll((scrollTop) => {
@@ -427,7 +421,6 @@ onMount(() => {
     stop();
     unsubscribe();
     view.cleanUp();
-    workers?.dispose();
     viewer = null;
   };
 });
