@@ -1,6 +1,7 @@
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 
 import type { DiffLayout } from "./revisions.js";
+import type { Theme } from "./theme.js";
 
 interface FileCategory {
   category: string;
@@ -24,6 +25,8 @@ interface RuleSettings {
   custom: boolean;
   rules: CategoryRule[];
   groups: FileCategory[];
+  reviewInactivityDays: number | null;
+  gitFetchIntervalSeconds: number | null;
 }
 
 type FileSidebarLayout = "hierarchy" | "flat";
@@ -31,6 +34,7 @@ type FileSidebarLayout = "hierarchy" | "flat";
 interface Categorization {
   defaultDiffLayout: DiffLayout;
   fileSidebarLayout?: FileSidebarLayout;
+  theme: Theme;
   global: RuleSettings;
   project: RuleSettings | null;
   categories: FileCategory[];
