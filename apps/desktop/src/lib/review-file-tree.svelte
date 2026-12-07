@@ -273,6 +273,12 @@ $effect(() => {
   const { tree, data } = mounted;
   const key = data.fileKeys[selected];
   setSelection(tree, key);
+  if (key) {
+    tree.scrollToPath(key, {
+      offset: "nearest",
+      focus : false,
+    });
+  }
 });
 
 $effect(() => {

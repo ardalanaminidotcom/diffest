@@ -37,6 +37,7 @@
 [data-file-tree-virtualized-scroll] { --trees-scrollbar-thumb-current: var(--trees-scrollbar-thumb); }
 [data-item-section="spacing-item"] { opacity: 1; }
 [data-item-section="decoration"] { min-width: max-content; font: 10px ui-monospace, monospace; }
+[data-review-kind="file"] [data-item-section="decoration"] { margin-inline-start: 8px; }
 [data-item-section="decoration"] > span { display: flex; gap: 4px; }
 [data-review-staging] [data-item-section="decoration"] > span > :first-child { font-family: var(--trees-font-family); }
 

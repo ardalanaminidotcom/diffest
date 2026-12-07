@@ -72,6 +72,7 @@ let checkoutHomePrefix: string | null;
 const gitFetchSettings = vi.fn();
 const defaultViewportHeight = 700;
 let viewportHeight = defaultViewportHeight;
+let sidebarViewportHeight = defaultViewportHeight;
 beforeEach(() => {
   // Happy DOM does not lay out the scroll viewport.
   const width = 900;
@@ -79,11 +80,12 @@ beforeEach(() => {
   const rowMargin = 8;
   const sidebarRowWidth = 256;
   viewportHeight = defaultViewportHeight;
+  sidebarViewportHeight = defaultViewportHeight;
   const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
   measure.mockImplementation(function measureViewport(this: HTMLElement) {
     if (this.classList.contains("file-stream")) return new DOMRect(0, 0, width, viewportHeight);
     const fileTreeViewport = this.hasAttribute("data-file-tree-virtualized-scroll");
-    if (fileTreeViewport) return new DOMRect(0, 0, sidebarWidth, defaultViewportHeight);
+    if (fileTreeViewport) return new DOMRect(0, 0, sidebarWidth, sidebarViewportHeight);
 
     if (this.matches("button[role=treeitem]")) {
       const rowHeight = 32;
@@ -3256,9 +3258,11 @@ it("applies global layout changes to an inherited review and reopens an explicit
   await vi.waitFor(() => expect(unified()).toBeTruthy());
 });
 
-it("highlights the file reached by scrolling the diff pane", async () => {
+it("reveals the file reached by scrolling the diff pane without moving focus", async () => {
   const shortViewportHeight = 110;
+  const shortSidebarHeight = 96;
   viewportHeight = shortViewportHeight;
+  sidebarViewportHeight = shortSidebarHeight;
   const patches = ["one.txt", "after.txt", "two.txt"].map(path => ({
     path,
     status      : "M",
@@ -3286,6 +3290,10 @@ it("highlights the file reached by scrolling the diff pane", async () => {
   expect(activeFile()).toBe("one.txt");
 
   const stream = element(target, "[aria-label='File diffs']");
+  const tree = sidebarTree(target);
+  if (!tree) throw new Error("Missing Files tree");
+  const sidebar = element(tree, "[data-file-tree-virtualized-scroll]");
+  stream.focus();
   function scroll(top: number): void {
     stream.scrollTop = top;
     stream.dispatchEvent(new Event("scroll"));
@@ -3294,10 +3302,13 @@ it("highlights the file reached by scrolling the diff pane", async () => {
 
   const middle = 100;
   const beyondEnd = 10_000;
+  expect(sidebar.scrollTop).toBe(0);
   scroll(middle);
   await vi.waitFor(() => expect(activeFile()).toBe("two.txt"));
   scroll(beyondEnd);
   await vi.waitFor(() => expect(activeFile()).toBe("after.txt"));
+  await vi.waitFor(() => expect(sidebar.scrollTop).toBeGreaterThan(0));
+  expect(document.activeElement).toBe(stream);
   scroll(0);
   await vi.waitFor(() => expect(activeFile()).toBe("one.txt"));
 });
