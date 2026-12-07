@@ -38,7 +38,7 @@ cargo:
   enabled: true
 
 allowBuilds:
-  esbuild: true
+  esbuild: false
   "@parcel/watcher": false
   lefthook: false
   sharp: false
