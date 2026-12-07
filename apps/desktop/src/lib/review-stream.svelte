@@ -332,10 +332,16 @@ onMount(() => {
         mounted.delete(id);
         return;
       }
+      const shadow = host.shadowRoot;
+
+      // Pierre renders removals first when it creates or replaces the header.
+      const removedCount = shadow?.querySelector("[data-diffs-header] > [data-metadata] > [data-deletions-count]");
+      const addedCount = removedCount?.nextElementSibling;
+      if (removedCount && addedCount?.hasAttribute("data-additions-count")) removedCount.before(addedCount);
+
       if (phase === "mount") {
         const initial = entries.get(id);
         if (initial) {
-          const shadow = host.shadowRoot;
           if (shadow) {
             const styles = shadow.adoptedStyleSheets.filter(sheet => sheet !== binaryStyles);
             shadow.adoptedStyleSheets = patches[initial.index].binary ? [...styles, binaryStyles] : styles;
