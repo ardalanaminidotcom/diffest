@@ -11,7 +11,7 @@
     "url": "https://github.com/ardalanaminidotcom/diffest/issues"
   },
   "scripts": {
-    "typecheck": "tsrs --noEmit",
+    "typecheck": "tsrs --noEmit && pnpm --filter @diffest/website check",
     "build": "pnpm -r run --if-present build",
     "release:desktop": "node scripts/release-desktop.mjs",
     "lint": "oxlint",

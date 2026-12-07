@@ -38,8 +38,10 @@ cargo:
   enabled: true
 
 allowBuilds:
+  esbuild: true
   "@parcel/watcher": false
   lefthook: false
+  sharp: false
   unrs-resolver: false
 
 # Keep release style-src strict while Pierre requires inline CSS.

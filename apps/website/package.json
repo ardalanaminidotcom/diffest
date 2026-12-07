@@ -1,0 +1,21 @@
+{
+  "name": "@diffest/website",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --mode ssr",
+    "build": "vite build && vite build --config adapters/static/vite.config.ts",
+    "preview": "vite preview",
+    "check": "tsrs --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@builder.io/qwik": "1.20.4",
+    "@builder.io/qwik-city": "1.20.4"
+  },
+  "devDependencies": {
+    "vite": "7.3.8"
+  }
+}
