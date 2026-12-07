@@ -165,12 +165,15 @@ let fetchScheduleStart = $state(0);
 let gitFetchSettings = $state.raw<GitFetchSettings>();
 let gitFetchSettingsError = $state("");
 let savingGitFetchInterval = $state(false);
-const fetches = new ProjectFetches((checkout, background) => {
+const fetches = new ProjectFetches(async (checkout, background) => {
   const parameters = {
     checkout,
     ...background && { background },
   };
-  return invoke<Revisions>("fetch_revisions", parameters);
+  return {
+    checkout,
+    revisions: await invoke<Revisions>("fetch_revisions", parameters),
+  };
 });
 const projectFetchSeconds = $derived.by(() => {
   if (typeof activeProjectId !== "number") return 0;
@@ -824,35 +827,63 @@ function chooseCommit(commit: string): void {
   if (commit !== selectedCommit || !comparison) void run(() => displayCommit(commit));
 }
 
-async function updateFetchedBranches(project: number, fetching: Promise<Revisions>): Promise<void> {
-  try {
-    const { branches, remoteBranches, syncedRemoteBranches, tags, defaultBranch } = await fetching;
-    if (activeProjectId !== project || !revisions) return;
-
-    // These refs are shared across linked worktrees; HEAD and currentBranch are not.
-    revisions = {
-      ...revisions,
-      branches,
-      remoteBranches,
-      syncedRemoteBranches,
-      tags,
-      defaultBranch,
-    };
-    backgroundFetchError = "";
-    await checkComparisonUpdate();
-  } catch (error_) {
-    if (activeProjectId === project && projectFetchSeconds > 0) backgroundFetchError = String(error_);
-  }
+/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+interface CheckoutFetch {
+  checkout: string;
+  revisions: Revisions;
 }
 
-/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 interface OpeningCheckout {
   next: Revisions;
-  fetching: Promise<Revisions> | null;
+  fetching: Promise<CheckoutFetch> | null;
   retryFetch: boolean;
   startedAt: number;
 }
 /* eslint-enable @stylistic/key-spacing */
+
+function sameCheckoutHead(current: Revisions, next: Revisions): boolean {
+  return current.currentBranch === next.currentBranch && (current.headCommit ?? null) === (next.headCommit ?? null);
+}
+
+async function updateFetchedBranches(
+  project: number,
+  checkout: string,
+  fetching: Promise<CheckoutFetch>,
+): Promise<void> {
+  const isActive = (): boolean => activeProjectId === project && checkout === activeCheckout;
+  try {
+    const fetched = await fetching;
+    let next = fetched.checkout === checkout ? fetched.revisions : null;
+    while (isActive() && revisions) {
+      const previous = revisions;
+      if (!next || !sameCheckoutHead(previous, next)) {
+        // eslint-disable-next-line no-await-in-loop -- A concurrent HEAD refresh can require a fresh snapshot.
+        next = await invoke<Revisions>("open_worktree", { checkout }).catch(() => null);
+        if (!isActive()) return;
+        if (revisions !== previous) {
+          next = null;
+          continue;
+        }
+      }
+      const { branches, remoteBranches, syncedRemoteBranches, tags, defaultBranch } = next ?? fetched.revisions;
+
+      // Refs are project-wide, but the incoming count belongs to the active checkout's HEAD.
+      revisions = {
+        ...previous,
+        branches,
+        remoteBranches,
+        syncedRemoteBranches,
+        tags,
+        defaultBranch,
+        upstreamBehind: next && sameCheckoutHead(previous, next) ? next.upstreamBehind : previous.upstreamBehind,
+      };
+      backgroundFetchError = "";
+      return checkComparisonUpdate();
+    }
+  } catch (error_) {
+    if (activeProjectId === project && projectFetchSeconds > 0) backgroundFetchError = String(error_);
+  }
+}
 
 async function readOpeningCheckout(checkout: string, projectId: number, fallback = false): Promise<OpeningCheckout> {
   const startedAt = Date.now();
@@ -871,7 +902,11 @@ async function readOpeningCheckout(checkout: string, projectId: number, fallback
   };
 }
 
-async function retryOpenFetch(checkout: string, projectId: number, fetching: Promise<Revisions>): Promise<Revisions> {
+async function retryOpenFetch(
+  checkout: string,
+  projectId: number,
+  fetching: Promise<CheckoutFetch>,
+): Promise<CheckoutFetch> {
   try {
     return await fetching;
   } catch (error_) {
@@ -893,7 +928,8 @@ $effect(() => {
   return scheduleProjectFetch(seconds, () => {
     if (syncing || fetches.pending(project)) return;
 
-    void updateFetchedBranches(project, fetches.start(project, activeCheckout, true));
+    const checkout = activeCheckout;
+    void updateFetchedBranches(project, checkout, fetches.start(project, checkout, true));
   }, fetchScheduleStart);
 });
 
@@ -911,7 +947,7 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
   applyCheckoutRevisions(checkout, nextRevisions);
   if (fetching) {
     const result = opening.retryFetch ? retryOpenFetch(checkout, projectId, fetching) : fetching;
-    void updateFetchedBranches(projectId, result);
+    void updateFetchedBranches(projectId, checkout, result);
   }
   lastCheckouts.set(projectId, checkout);
   const { defaultBranch, currentBranch } = nextRevisions;
@@ -1159,9 +1195,12 @@ function synchronize(action: GitAction): void {
       const pending = fetches.pending(project);
       if (fetching) {
         const shared = await pending?.catch(() => null);
-        revisions = shared
-          ? await invoke<Revisions>("open_worktree", { checkout })
-          : await fetches.start(project, checkout, false);
+        if (shared) {
+          revisions = await invoke<Revisions>("open_worktree", { checkout });
+        } else {
+          const fetched = await fetches.start(project, checkout, false);
+          revisions = fetched.revisions;
+        }
       } else {
         await pending?.catch(() => null);
         revisions = await invoke<Revisions>("pull_revisions", {
@@ -1344,7 +1383,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     {#if revisions}
       <div class="flex items-center gap-[0.45rem]">
         <GitActions {busy} {syncing} {backgroundFetchError}
-          canPull={!!revisions.currentBranch && revisions.hasHead} onaction={synchronize} />
+          canPull={!!revisions.currentBranch && revisions.hasHead} upstreamBehind={revisions.upstreamBehind ?? 0} onaction={synchronize} />
       </div>
     {/if}
   </header>

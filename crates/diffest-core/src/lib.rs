@@ -83,6 +83,7 @@ pub struct Revisions {
     pub current_branch: Option<String>,
     pub has_head: bool,
     pub head_commit: Option<String>,
+    pub upstream_behind: usize,
 }
 
 #[derive(Serialize)]

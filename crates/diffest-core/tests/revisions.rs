@@ -1642,6 +1642,7 @@ fn checkout_switches_only_to_local_branches_and_reports_detached_head() {
     app.register_project(&checkout).unwrap();
     let revisions = app.open_worktree(&checkout).unwrap();
     assert_eq!(revisions.current_branch, None);
+    assert_eq!(revisions.upstream_behind, 0);
     assert_eq!(revisions.head_commit.unwrap(), git(&checkout, &["rev-parse", "HEAD"]));
     assert!(app.pull_revisions(&checkout, false).is_err());
     assert!(app.switch_branch(&checkout, "HEAD").is_err());
@@ -1662,13 +1663,22 @@ fn pull_updates_the_current_branch_and_can_rebase_local_commits() {
 
     git(&upstream, &["commit", "--allow-empty", "-m", "Upstream"]);
     let tip = git(&upstream, &["rev-parse", "HEAD"]);
+    assert_eq!(app.open_worktree(&checkout).unwrap().upstream_behind, 0);
+    assert_eq!(
+        app.fetch_background_revisions(&checkout).unwrap().upstream_behind,
+        1
+    );
     let pulled = app.pull_revisions(&checkout, false).unwrap();
     assert_eq!(pulled.head_commit.as_deref(), Some(tip.as_str()));
+    assert_eq!(pulled.upstream_behind, 0);
 
     fs::write(checkout.join("local.txt"), "local\n").unwrap();
     git(&checkout, &["add", "local.txt"]);
     git(&checkout, &["commit", "-m", "Local change"]);
+    assert_eq!(app.open_worktree(&checkout).unwrap().upstream_behind, 0);
     git(&upstream, &["commit", "--allow-empty", "-m", "New upstream"]);
+    git(&upstream, &["commit", "--allow-empty", "-m", "Another upstream commit"]);
+    assert_eq!(app.fetch_revisions(&checkout).unwrap().upstream_behind, 2);
     let tip = git(&upstream, &["rev-parse", "HEAD"]);
     let rebased = app.pull_revisions(&checkout, true).unwrap();
     assert_eq!(rebased.current_branch.as_deref(), Some("refs/heads/main"));

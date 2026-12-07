@@ -47,6 +47,7 @@ interface Revisions {
   currentBranch: string | null;
   hasHead: boolean;
   headCommit?: string | null;
+  upstreamBehind?: number;
 }
 
 interface ChangedFile {
