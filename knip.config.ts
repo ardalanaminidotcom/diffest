@@ -4,5 +4,6 @@ export default {
   workspaces: {
     "."           : {},
     "apps/desktop": {},
+    "apps/website": {},
   },
 } satisfies KnipConfig;
