@@ -11,6 +11,16 @@ pnpm install
 pnpm --filter @diffest/desktop dev
 ```
 
+### GitHub pull request development
+
+Enable Device Flow on a test GitHub App and grant **Pull requests: Read and write**. Install the App on the test repository and authorize it as a GitHub user who can review there. Set the App’s public Client ID for local development or in the release environment variable `DIFFEST_GITHUB_CLIENT_ID`. On Linux, the signed-in desktop session needs a Secret Service provider such as GNOME Keyring or KWallet.
+
+```sh
+DIFFEST_GITHUB_CLIENT_ID=YOUR_CLIENT_ID pnpm --filter @diffest/desktop dev
+```
+
+In Projects, choose **Connect GitHub**, enter the device code in the browser, and open a repository from **Browse GitHub**. Open a small PR, mark a file viewed in Diffest, and confirm the change in GitHub. Unmark it in GitHub, then focus Diffest and check that progress updates. Push to the test PR and confirm the original diff stays visible until you choose **Refresh**.
+
 ## Build and test
 
 Run these commands from the repository root.

@@ -1,0 +1,613 @@
+use super::{ACCESS_ERROR, API, GitHub, GitHubError, PAGE_SIZE, Repository, Result, paged};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use tauri::State;
+
+const PR_MISSING: &str =
+    "GitHub could not open this pull request. Check the PR number and the GitHub App’s access.";
+const VIEWED_FORBIDDEN: &str = "GitHub could not read or update viewed files. Check that the GitHub App has Pull requests write access.";
+const REVISION_CHANGED: &str =
+    "The pull request changed while its files were loading. Refresh to open the latest revision.";
+const MAX_PULL_FILES: usize = 3_000;
+const SEARCH_PAGES: usize = 10;
+const WRITE_BATCH_SIZE: usize = 20;
+
+#[derive(Deserialize, Serialize)]
+pub struct PullSummary {
+    number: u32,
+    title: String,
+    draft: bool,
+}
+
+#[derive(Deserialize)]
+struct RequestedPull {
+    number: u32,
+}
+
+#[derive(Deserialize)]
+struct RequestedPulls {
+    items: Vec<RequestedPull>,
+}
+
+#[derive(Deserialize)]
+struct Branch {
+    sha: String,
+    #[serde(rename = "ref")]
+    name: String,
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Pull {
+    #[serde(flatten)]
+    summary: PullSummary,
+    node_id: String,
+    body: Option<String>,
+    user: Option<Author>,
+    base: Branch,
+    head: Branch,
+    state: String,
+    merged: bool,
+    changed_files: usize,
+    updated_at: String,
+}
+
+impl Pull {
+    fn revision(&self) -> Revision {
+        Revision {
+            base: self.base.sha.clone(),
+            head: self.head.sha.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PullFile {
+    filename: String,
+    previous_filename: Option<String>,
+    status: String,
+    patch: Option<String>,
+    additions: u32,
+    deletions: u32,
+    contents_url: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangedFile {
+    path: String,
+    previous_path: Option<String>,
+    status: char,
+    patch: String,
+    additions: u32,
+    deletions: u32,
+}
+
+impl From<PullFile> for ChangedFile {
+    fn from(file: PullFile) -> Self {
+        let status = match file.status.as_str() {
+            "added" => 'A',
+            "removed" => 'D',
+            "renamed" => 'R',
+            "copied" => 'C',
+            _ => 'M',
+        };
+        Self {
+            path: file.filename,
+            previous_path: file.previous_filename,
+            status,
+            patch: file.patch.unwrap_or_default(),
+            additions: file.additions,
+            deletions: file.deletions,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Revision {
+    base: String,
+    head: String,
+}
+
+#[derive(Serialize)]
+pub struct ViewedState {
+    revision: Revision,
+    viewed: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    #[serde(flatten)]
+    summary: PullSummary,
+    #[serde(flatten)]
+    viewed: ViewedState,
+    id: String,
+    description: Option<String>,
+    author: String,
+    base_branch: String,
+    head_branch: String,
+    state: String,
+    files: Vec<ChangedFile>,
+    changed_files: usize,
+}
+
+#[derive(Deserialize)]
+struct GraphQl<T> {
+    data: Option<T>,
+    #[serde(default)]
+    errors: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewedFile {
+    path: String,
+    viewer_viewed_state: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FilePage {
+    nodes: Vec<ViewedFile>,
+    page_info: PageInfo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewedPull {
+    id: String,
+    base_ref_oid: String,
+    head_ref_oid: String,
+    files: Option<FilePage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewedRepository {
+    pull_request: Option<ViewedPull>,
+}
+
+#[derive(Deserialize)]
+struct ViewedPage {
+    repository: Option<ViewedRepository>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewedMutation {
+    pull_request: Option<Revision>,
+}
+
+struct ViewedSnapshot {
+    id: String,
+    revision: Revision,
+    files: Vec<ViewedFile>,
+}
+
+impl ViewedSnapshot {
+    fn into_state(self) -> ViewedState {
+        ViewedState {
+            revision: self.revision,
+            viewed: self
+                .files
+                .into_iter()
+                .filter(|file| file.viewer_viewed_state == "VIEWED")
+                .map(|file| file.path)
+                .collect(),
+        }
+    }
+}
+
+impl GitHub {
+    async fn graphql<T: DeserializeOwned>(
+        &self,
+        token: &str,
+        query: &str,
+        variables: Value,
+    ) -> Result<T> {
+        let result: GraphQl<T> = self
+            .json(
+                self.api_request(self.client.post(format!("{API}/graphql")), token)
+                    .json(&json!({ "query": query, "variables": variables })),
+                VIEWED_FORBIDDEN,
+            )
+            .await?;
+        if !result.errors.is_empty() {
+            return Err(GitHubError::new(VIEWED_FORBIDDEN));
+        }
+        result
+            .data
+            .ok_or_else(|| GitHubError::new(VIEWED_FORBIDDEN))
+    }
+
+    async fn requested_pulls(
+        &self,
+        token: &str,
+        login: &str,
+        repository: &Repository,
+    ) -> Result<HashSet<u32>> {
+        let query = format!(
+            "repo:{} is:pr is:open review-requested:{login}",
+            repository.full_name
+        );
+        let mut numbers = HashSet::new();
+        // GitHub Search exposes up to 1,000 results.
+        for page in 1..=SEARCH_PAGES {
+            let result: RequestedPulls = self
+                .json(
+                    paged(
+                        self.get("/search/issues", token).query(&[("q", &query)]),
+                        page,
+                    ),
+                    ACCESS_ERROR,
+                )
+                .await?;
+            let count = result.items.len();
+            numbers.extend(result.items.into_iter().map(|pull| pull.number));
+            if count < PAGE_SIZE {
+                break;
+            }
+        }
+        Ok(numbers)
+    }
+
+    async fn pull_list(
+        &self,
+        token: &str,
+        repository: &Repository,
+        requested: Option<HashSet<u32>>,
+    ) -> Result<Vec<PullSummary>> {
+        let mut pulls = Vec::new();
+        let mut seen = HashSet::new();
+        let path = format!("/repos/{}/pulls", repository.full_name);
+        for page in 1.. {
+            let list: Vec<PullSummary> = self
+                .json(
+                    paged(self.get(&path, token).query(&[("state", "open")]), page),
+                    ACCESS_ERROR,
+                )
+                .await?;
+            let count = list.len();
+            pulls.extend(list.into_iter().filter(|pull| {
+                requested
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&pull.number))
+                    && seen.insert(pull.number)
+            }));
+            if count < PAGE_SIZE
+                || requested
+                    .as_ref()
+                    .is_some_and(|ids| ids.len() == pulls.len())
+            {
+                break;
+            }
+        }
+        Ok(pulls)
+    }
+
+    async fn pull(&self, token: &str, repository: &Repository, number: u32) -> Result<Pull> {
+        let path = format!("/repos/{}/pulls/{number}", repository.full_name);
+        self.json(self.get(&path, token), PR_MISSING).await
+    }
+
+    async fn pull_files(
+        &self,
+        token: &str,
+        repository: &Repository,
+        pull: &Pull,
+    ) -> Result<Vec<ChangedFile>> {
+        let path = format!(
+            "/repos/{}/pulls/{}/files",
+            repository.full_name, pull.summary.number
+        );
+        let mut seen = HashSet::new();
+        let mut files = Vec::new();
+        for page in 1..=pull.changed_files.min(MAX_PULL_FILES).div_ceil(PAGE_SIZE) {
+            let list: Vec<PullFile> = self
+                .json(paged(self.get(&path, token), page), PR_MISSING)
+                .await?;
+            let count = list.len();
+            // GitHub references the head for existing files and the comparison base for deletions.
+            if list.iter().any(|file| {
+                file.status != "removed"
+                    && file.contents_url.rsplit_once("?ref=").map(|(_, sha)| sha)
+                        != Some(pull.head.sha.as_str())
+            }) {
+                return Err(GitHubError::new(REVISION_CHANGED));
+            }
+            files.extend(
+                list.into_iter()
+                    .filter(|file| seen.insert(file.filename.clone()))
+                    .map(ChangedFile::from),
+            );
+            if count < PAGE_SIZE {
+                break;
+            }
+        }
+        Ok(files)
+    }
+
+    async fn viewed_snapshot(
+        &self,
+        token: &str,
+        repository: &Repository,
+        number: u32,
+        expected: &Revision,
+    ) -> Result<ViewedSnapshot> {
+        let (owner, name) = repository
+            .full_name
+            .split_once('/')
+            .ok_or_else(|| GitHubError::new(ACCESS_ERROR))?;
+        let query = "query Viewed($owner: String!, $name: String!, $number: Int!, $after: String) {
+            repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                    id baseRefOid headRefOid
+                    files(first: 100, after: $after) {
+                        nodes { path viewerViewedState }
+                        pageInfo { hasNextPage endCursor }
+                    }
+                }
+            }
+        }";
+        let mut after = None;
+        let mut files = Vec::new();
+        for _ in 0..MAX_PULL_FILES.div_ceil(PAGE_SIZE) {
+            let data: ViewedPage = self
+                .graphql(
+                    token,
+                    query,
+                    json!({
+                        "owner": owner, "name": name, "number": number, "after": after,
+                    }),
+                )
+                .await?;
+            let pull = data
+                .repository
+                .and_then(|repo| repo.pull_request)
+                .ok_or_else(|| GitHubError::new(PR_MISSING))?;
+            let revision = Revision {
+                base: pull.base_ref_oid,
+                head: pull.head_ref_oid,
+            };
+            if revision != *expected {
+                return Ok(ViewedSnapshot {
+                    id: pull.id,
+                    revision,
+                    files: Vec::new(),
+                });
+            }
+            let page = pull
+                .files
+                .ok_or_else(|| GitHubError::new(VIEWED_FORBIDDEN))?;
+            files.extend(page.nodes);
+            if !page.page_info.has_next_page || files.len() >= MAX_PULL_FILES {
+                return Ok(ViewedSnapshot {
+                    id: pull.id,
+                    revision,
+                    files,
+                });
+            }
+            after = page.page_info.end_cursor;
+            if after.is_none() {
+                break;
+            }
+        }
+        Err(GitHubError::new(
+            "GitHub could not finish loading viewed files. Try again.",
+        ))
+    }
+
+    async fn set_viewed_batch(
+        &self,
+        token: &str,
+        id: &str,
+        batch: &[&str],
+        viewed: bool,
+        expected: &Revision,
+    ) -> Result<Option<Revision>> {
+        let mutation = if viewed {
+            "markFileAsViewed"
+        } else {
+            "unmarkFileAsViewed"
+        };
+        let mut params = String::from("$id: ID!");
+        let mut fields = String::new();
+        let mut variables = serde_json::Map::from_iter([("id".to_owned(), json!(id))]);
+        for (index, path) in batch.iter().enumerate() {
+            use std::fmt::Write as _;
+            let _ = write!(params, ", $path{index}: String!");
+            let _ = write!(
+                fields,
+                "file{index}: {mutation}(input: {{ pullRequestId: $id, path: $path{index} }}) {{ pullRequest {{ base: baseRefOid head: headRefOid }} }} "
+            );
+            variables.insert(format!("path{index}"), json!(path));
+        }
+        let query = format!("mutation SetViewed({params}) {{ {fields} }}");
+        let updates: HashMap<String, ViewedMutation> = self
+            .graphql(token, &query, Value::Object(variables))
+            .await?;
+        if updates.len() != batch.len()
+            || updates.values().any(|update| update.pull_request.is_none())
+        {
+            return Err(GitHubError::new(VIEWED_FORBIDDEN));
+        }
+        Ok(updates
+            .into_values()
+            .filter_map(|update| update.pull_request)
+            .find(|revision| revision != expected))
+    }
+}
+
+#[tauri::command]
+pub async fn github_pulls(
+    github: State<'_, GitHub>,
+    account_id: u64,
+    repository: Repository,
+    requested: bool,
+) -> Result<Vec<PullSummary>> {
+    let session = github.session(account_id).await?;
+    let token = &session.access_token;
+    github.verify_repository(token, &repository).await?;
+    let requested = if requested {
+        Some(
+            github
+                .requested_pulls(token, &session.account.login, &repository)
+                .await?,
+        )
+    } else {
+        None
+    };
+    if requested.as_ref().is_some_and(HashSet::is_empty) {
+        return Ok(Vec::new());
+    }
+    github.pull_list(token, &repository, requested).await
+}
+
+#[tauri::command]
+pub async fn github_open_pull(
+    github: State<'_, GitHub>,
+    account_id: u64,
+    repository: Repository,
+    number: u32,
+) -> Result<Review> {
+    let session = github.session(account_id).await?;
+    let token = &session.access_token;
+    github.verify_repository(token, &repository).await?;
+    let pull = github.pull(token, &repository, number).await?;
+    let revision = pull.revision();
+    let files = github.pull_files(token, &repository, &pull).await?;
+    // The files endpoint follows the live PR. Check both SHAs again before displaying its patch.
+    let snapshot = github
+        .viewed_snapshot(token, &repository, number, &revision)
+        .await?;
+    if snapshot.id != pull.node_id || snapshot.revision != revision {
+        return Err(GitHubError::new(REVISION_CHANGED));
+    }
+    let current = github.pull(token, &repository, number).await?;
+    if current.revision() != revision
+        || current.changed_files != pull.changed_files
+        || current.updated_at != pull.updated_at
+    {
+        return Err(GitHubError::new(REVISION_CHANGED));
+    }
+    let state = if current.merged {
+        "merged".to_owned()
+    } else {
+        current.state
+    };
+    Ok(Review {
+        summary: current.summary,
+        viewed: snapshot.into_state(),
+        id: current.node_id,
+        description: current.body,
+        author: current
+            .user
+            .map_or_else(|| "ghost".to_owned(), |user| user.login),
+        base_branch: current.base.name,
+        head_branch: current.head.label.unwrap_or(current.head.name),
+        state,
+        files,
+        changed_files: current.changed_files,
+    })
+}
+
+#[tauri::command]
+pub async fn github_viewed(
+    github: State<'_, GitHub>,
+    account_id: u64,
+    repository: Repository,
+    number: u32,
+    revision: Revision,
+) -> Result<ViewedState> {
+    let session = github.session(account_id).await?;
+    let token = &session.access_token;
+    github.verify_repository(token, &repository).await?;
+    Ok(github
+        .viewed_snapshot(token, &repository, number, &revision)
+        .await?
+        .into_state())
+}
+
+#[tauri::command]
+pub async fn github_set_viewed(
+    github: State<'_, GitHub>,
+    account_id: u64,
+    repository: Repository,
+    number: u32,
+    revision: Revision,
+    paths: Vec<String>,
+    viewed: bool,
+) -> Result<ViewedState> {
+    let (session, account_epoch) = {
+        let auth = github.auth.lock().await;
+        let session = github
+            .current_credentials(Some(account_id))
+            .await?
+            .ok_or_else(GitHubError::expired)?;
+        (session, auth.account_epoch)
+    };
+    let token = &session.access_token;
+    github.verify_repository(token, &repository).await?;
+    let snapshot = github
+        .viewed_snapshot(token, &repository, number, &revision)
+        .await?;
+    if snapshot.revision != revision {
+        return Ok(snapshot.into_state());
+    }
+
+    let path_set: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut changes = Vec::new();
+    let mut matched = 0;
+    for file in &snapshot.files {
+        if path_set.contains(file.path.as_str()) {
+            matched += 1;
+            if (file.viewer_viewed_state == "VIEWED") != viewed {
+                changes.push(file.path.clone());
+            }
+        }
+    }
+    if matched != path_set.len() {
+        return Err(GitHubError::new(
+            "GitHub could not find a file in this revision. Refresh the pull request and try again.",
+        ));
+    }
+
+    let changes: Vec<&str> = changes.iter().map(String::as_str).collect();
+    if changes.is_empty() {
+        return Ok(snapshot.into_state());
+    }
+    for batch in changes.chunks(WRITE_BATCH_SIZE) {
+        // A switch can cancel remaining batches without changing the actor of an in-flight write.
+        let auth = github.auth.lock().await;
+        if auth.account_epoch != account_epoch {
+            return Err(GitHubError::new("The active GitHub account changed."));
+        }
+        if let Some(revision) = github
+            .set_viewed_batch(token, &snapshot.id, batch, viewed, &revision)
+            .await?
+        {
+            return Ok(ViewedState {
+                revision,
+                viewed: Vec::new(),
+            });
+        }
+    }
+    Ok(github
+        .viewed_snapshot(token, &repository, number, &revision)
+        .await?
+        .into_state())
+}

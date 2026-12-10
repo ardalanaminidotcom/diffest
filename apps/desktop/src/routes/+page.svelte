@@ -1,4 +1,5 @@
 <script lang="ts">
+import type { GitHubProject } from "../lib/github.js";
 import type {
   ChangedFile,
   CommitHistoryPage,
@@ -42,6 +43,8 @@ import CategorySettings from "../lib/category-settings.svelte";
 import { type FileDetails, fileDetailsSource, fileSizeChange } from "../lib/file-details.js";
 import { directoryTree, hierarchyOrder } from "../lib/file-hierarchy.js";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
+import GitHubProjects from "../lib/github-projects.svelte";
+import GitHubReview from "../lib/github-review.svelte";
 import { parseReviewPatch } from "../lib/patch.js";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
 import ProjectList from "../lib/project-list.svelte";
@@ -115,6 +118,8 @@ let undoProjectButton = $state<HTMLButtonElement>();
 let checkoutHomePrefix = $state<string | null>(null);
 let activeCheckout = $state("");
 let activeProjectId = $state<number | null>(null);
+let githubProject = $state.raw<GitHubProject | null>(null);
+let githubProjects = $state<ReturnType<typeof GitHubProjects>>();
 const reviewSessions = new ReviewSessions();
 let reviewRestoreIncomplete = $state(false);
 let restoredRangeAfterFetch = $state.raw<ReviewSelection | null>(null);
@@ -294,7 +299,8 @@ function reviewFileKey(file: ChangedFile, index: number): string {
 }
 
 function saveActiveReview(): void {
-  if (busy || activeProjectId === null || !activeCheckout || positionToRestore || reviewRestoreIncomplete) return;
+  if (githubProject || busy || activeProjectId === null || !activeCheckout
+    || positionToRestore || reviewRestoreIncomplete) return;
 
   const index = selectedIndex;
   const file = files[index];
@@ -1165,6 +1171,7 @@ onMount(() => {
 });
 
 async function openProject(project: Project): Promise<void> {
+  githubProject = null;
   if (project.id !== activeProjectId && project.worktrees.length > 0) await run(() => selectProject(project));
 }
 
@@ -1287,6 +1294,7 @@ function addProject(): void {
   void run(async () => {
     const registration = await invoke<Registration | null>("register_project");
     if (registration === null) return;
+    githubProject = null;
     const { project } = registration;
     upsertProject(project);
     if (projectUndo?.project.id === project.id) projectUndo = null;
@@ -1471,6 +1479,14 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 }
 </script>
 
+{#snippet resizeFiles()}
+  {#if !filesCollapsed}
+    <SidebarResizer side="right" controls="changed-files" label="Files sidebar width" width={filesWidth}
+      minWidth={filesMinWidth} maxWidth={filesMaxWidth} defaultWidth={filesDefaultWidth}
+      onresize={width => { preferredFilesWidth = width; }} />
+  {/if}
+{/snippet}
+
 <svelte:window bind:innerWidth={windowWidth} onfocus={() => {
   if (activeCheckout) headRefreshRequests++;
   void refreshReviewSettings();
@@ -1495,7 +1511,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       </Button>
     {/snippet}
     {#snippet files()}
-      {#if revisions}
+      {#if revisions || githubProject}
         <Button variant="quiet" class="sidebar-toggle" bind:element={filesToggleButton} aria-controls="changed-files"
           aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
           disabled={settingsOpen} onclick={(event) => {
@@ -1512,7 +1528,11 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   <header class="app-bar relative z-4 col-start-2 row-start-2 box-border grid min-h-(--ui-toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
     content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
     <div class="flex min-w-0 flex-wrap items-center gap-[0.45rem]">
-      {#if activeProject}
+      {#if githubProject}
+        <span class="truncate font-[650] text-foreground" title={githubProject.repository.fullName}>{githubProject.repository.fullName}</span>
+        <span class="truncate text-[0.85rem] text-muted">Reviewing as @{githubProject.account.login}</span>
+        <Button variant="text" class="ms-auto" onclick={() => { githubProject = null; }}>Close project</Button>
+      {:else if activeProject}
         {@const project = activeProject}
         <span class="max-w-[min(14rem,17vw)] truncate font-[650] text-foreground" title={project.name}>{project.name}</span>
         <div class="flex min-w-0 max-w-full items-center gap-1 [&>.ui-picker]:min-w-[4.25rem]">
@@ -1534,6 +1554,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {:else}
         <span class="truncate text-muted">Local Git review</span>
       {/if}
+      {#if !githubProject}
       <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-[0.45rem]">
         <span class="sr-only" role="status">{canRefreshReview && comparisonUpdate !== "branch_deleted"
           ? "Review update available" : ""}</span>
@@ -1551,8 +1572,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           <DiffLayoutControl value={layout} label="Diff layout" disabled={busy} onselect={switchLayout} />
         {/if}
       </div>
+      {/if}
     </div>
-    {#if revisions}
+    {#if revisions && !githubProject}
       <div class="flex items-center gap-[0.45rem]">
         <GitActions {busy} {syncing} {backgroundFetchError}
           canPull={!!revisions.currentBranch && revisions.hasHead} upstreamBehind={revisions.upstreamBehind ?? 0} onaction={synchronize} />
@@ -1581,16 +1603,29 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] bg-surface"
       aria-label="Projects" inert={projectsCollapsed}>
       <header class="workspace-sidebar-header font-bold">
-        <ProjectSearch {projects} {activeProjectId} {checkoutLabel} disabled={busy || projectsCollapsed || settingsOpen}
+        <ProjectSearch {projects} activeProjectId={githubProject ? null : activeProjectId} {checkoutLabel}
+          disabled={busy || projectsCollapsed || settingsOpen}
           onopen={openSearchResult} />
         <Button variant="quiet" aria-label="Add Project" title="Add Project"
           onclick={addProject} disabled={busy}>
           <Icon icon={plus} class="ui-icon" aria-hidden="true" />
         </Button>
       </header>
-      <ProjectList bind:this={projectList} {projects} {pinnedProjectIds} {activeProjectId} {busy} {checkoutLabel}
-        onopen={project => void openProject(project)} onclose={project => void closeProject(project)} onpins={saveProjectPins} onrename={renameProject}
-        onremove={project => void removeProject(project)} />
+      <div class="min-h-0 overflow-auto overscroll-none">
+        <ProjectList bind:this={projectList} {projects} {pinnedProjectIds} activeProjectId={githubProject ? null : activeProjectId} {busy} {checkoutLabel}
+          onopen={project => void openProject(project)} onclose={project => void closeProject(project)} onpins={saveProjectPins} onrename={renameProject}
+          onremove={project => void removeProject(project)} />
+        <GitHubProjects bind:this={githubProjects} active={githubProject}
+          onopen={project => {
+            if (!githubProject) {
+              saveActiveReview();
+              const position = reviewStream?.filePosition(selectedIndex);
+              if (position) positionToRestore = { index: selectedIndex, ...position };
+            }
+            githubProject = project;
+            filesCollapsed = false;
+          }} onaccount={() => { githubProject = null; }} />
+      </div>
       <div>
         <span class="sr-only" role="status">{projectAnnouncement}</span>
         {#if projectUndo}
@@ -1642,13 +1677,18 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 
   <section class={[
     "relative col-start-2 row-start-3 flex min-h-0 min-w-0 flex-col",
-    !files.length && "overflow-auto overscroll-none",
-  ]} aria-label="Review workspace" aria-busy={busy}>
+    !githubProject && !files.length && "overflow-auto overscroll-none",
+  ]} aria-label="Review workspace" aria-busy={!githubProject && busy}>
     <span class="sr-only" aria-live="polite">{settingsAnnouncement}</span>
-    {#if error}
+    {#if error && !githubProject}
       <p class="m-0 bg-removed px-[0.85rem] py-[0.55rem] wrap-anywhere text-removed-ink" role="alert">{error}</p>
     {/if}
-    {#if revisions}
+    {#if githubProject}
+      {#key githubProject}
+        <GitHubReview project={githubProject} collapsed={filesCollapsed} visible={!settingsOpen} {filesWidth}
+          {fileSidebarLayout} {defaultLayout} {theme} resize={resizeFiles} onexpired={() => githubProjects?.sessionExpired()} />
+      {/key}
+    {:else if revisions}
       <div class={[
         "grid min-h-0 min-w-0 flex-1 transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
         "has-[[data-resizing]]:transition-none",
@@ -1718,11 +1758,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             {/if}
           </aside>
         </div>
-        {#if !filesCollapsed}
-          <SidebarResizer side="right" controls="changed-files" label="Files sidebar width" width={filesWidth}
-            minWidth={filesMinWidth} maxWidth={filesMaxWidth} defaultWidth={filesDefaultWidth}
-            onresize={width => { preferredFilesWidth = width; }} />
-        {/if}
+        {@render resizeFiles()}
       </div>
     {:else}
       <div class="p-5">

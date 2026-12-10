@@ -21,13 +21,14 @@ function parseFiles(patch: string): FileDiffMetadata[] {
   return parsePatchFiles(patch, { throwOnError: true }).flatMap(result => result.files);
 }
 
-function parseReviewPatch(file: ChangedFile): ReviewPatch {
+function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): ReviewPatch {
   const { patch, path, previousPath } = file;
   const name = fileName(path);
   const modes = patch.match(/^(?:old|new) mode [0-7]{6}$/gmu)?.join("\n") ?? "";
   const previewFile = /\.(?:gif|jpe?g|pdf|png|webp)$/iu;
   const symlink = /^(?:(?:(?:old|new) mode|(?:new|deleted) file mode)|index [\da-f]+\.\.[\da-f]+) 120000$/mu.test(patch);
-  const previewByExtension = !symlink && (previewFile.test(path) || previewFile.test(previousPath ?? ""));
+  const previewByExtension = inferBinaryByExtension && !symlink
+    && (previewFile.test(path) || previewFile.test(previousPath ?? ""));
   const binary = /^(?:Binary files .* differ|GIT binary patch)$/mu.test(patch) || previewByExtension;
   if (binary) {
     return {

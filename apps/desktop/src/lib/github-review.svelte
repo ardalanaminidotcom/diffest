@@ -1,0 +1,401 @@
+<script lang="ts">
+/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+import type { DiffLayout } from "./revisions.js";
+import type { Theme } from "./theme.js";
+import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import check from "@iconify-icons/lucide/check";
+import { invoke } from "@tauri-apps/api/core";
+import { type Snippet, onMount } from "svelte";
+import { type FileSidebarLayout, groupFiles } from "./category-settings.js";
+import { directoryTree, hierarchyOrder } from "./file-hierarchy.js";
+import {
+  type GitHubProject, type GitHubPull, type GitHubReview, type GitHubViewedState,
+  githubError, githubSessionExpired, sameGitHubRevision,
+} from "./github.js";
+import { parseReviewPatch } from "./patch.js";
+import ReviewFileTree from "./review-file-tree.svelte";
+import ReviewStream from "./review-stream.svelte";
+import Button from "./ui/button.svelte";
+import DiffLayoutControl from "./ui/diff-layout-control.svelte";
+
+interface Properties {
+  project: GitHubProject;
+  collapsed: boolean;
+  visible: boolean;
+  filesWidth: number;
+  fileSidebarLayout: FileSidebarLayout;
+  defaultLayout: DiffLayout;
+  theme: Theme;
+  resize: Snippet;
+  onexpired(): void;
+}
+
+interface ViewedWrite {
+  paths: string[];
+  viewed: boolean;
+}
+
+const {
+  project, collapsed, visible, filesWidth, fileSidebarLayout, defaultLayout, theme, resize, onexpired,
+}: Properties = $props();
+
+let override = $state<DiffLayout | null>(null);
+const layout = $derived(override ?? defaultLayout);
+let number = $state<number | null>(null);
+let pulls = $state.raw<GitHubPull[]>([]);
+let review = $state.raw<GitHubReview | null>(null);
+let viewedPaths = $state.raw<string[]>([]);
+let loadingPulls = $state(false);
+let loadingReview = $state(false);
+let writing = $state(false);
+let outdated = $state(false);
+let requested = $state(false);
+let unviewed = $state(false);
+let search = $state("");
+let pickerError = $state("");
+let reviewError = $state("");
+let syncError = $state("");
+let failedWrite = $state.raw<{
+  change: ViewedWrite;
+  message: string;
+} | null>(null);
+let stream = $state<ReturnType<typeof ReviewStream>>();
+let selected = $state(0);
+let listRequest = 0;
+let reviewRequest = 0;
+let viewEpoch = 0;
+let syncingEpoch: number | null = null;
+let disposed = false;
+
+const keepAliveMs = 45_000;
+const scope = $derived({
+  accountId : project.account.id,
+  repository: project.repository,
+});
+const results = $derived.by(() => {
+  const query = search.trim().toLowerCase();
+  const digits = /^#?(\d+)$/u.exec(query);
+  if (!query) return pulls;
+  if (digits) return pulls.filter(pull => String(pull.number).startsWith(digits[1] ?? ""));
+  return pulls.filter(pull => pull.title.toLowerCase().includes(query));
+});
+const files = $derived(review?.files ?? []);
+const paths = $derived(files.map(file => file.path));
+const viewed = $derived.by(() => {
+  const viewedPathSet = new Set(viewedPaths);
+  return new Set(paths.flatMap((path, index) => viewedPathSet.has(path) ? [index] : []));
+});
+const categories = $derived(paths.map(() => ({
+  category   : "Source",
+  subcategory: null,
+})));
+const filteredGroups = $derived.by(() => {
+  const groups = groupFiles(paths, categories);
+  const source = groups.get("Source");
+  const members = source?.get(null);
+  if (unviewed && members) source?.set(null, members.filter(index => !viewed.has(index)));
+  return groups;
+});
+const indices = $derived(paths.map((_, index) => index));
+const order = $derived(fileSidebarLayout === "flat" ? indices : hierarchyOrder(directoryTree(paths, indices)));
+
+// GitHub can return a text patch for an image path, such as a Git LFS pointer change.
+const patches = $derived(files.map(file => parseReviewPatch(file, false)));
+const missing = $derived(files.filter((file, index) => !file.patch
+  || patches[index].added < file.additions || patches[index].removed < file.deletions));
+const reviewKey = $derived(review ? `${ review.id }/${ review.revision.base }/${ review.revision.head }` : "");
+
+function failure(error: unknown): string {
+  if (githubSessionExpired(error)) onexpired();
+  return githubError(error);
+}
+
+async function loadPulls(filter: boolean): Promise<void> {
+  const request = ++listRequest;
+  requested = filter;
+  loadingPulls = true;
+  pulls = [];
+  pickerError = "";
+  try {
+    const list = await invoke<GitHubPull[]>("github_pulls", {
+      ...scope,
+      requested: filter,
+    });
+    if (!disposed && request === listRequest) pulls = list;
+  } catch (error) {
+    if (!disposed && request === listRequest) pickerError = failure(error);
+  } finally {
+    if (!disposed && request === listRequest) loadingPulls = false;
+  }
+}
+
+async function openPull(next: number): Promise<void> {
+  if (number !== next) {
+    review = null;
+    viewedPaths = [];
+    outdated = false;
+  }
+  number = next;
+  const request = ++reviewRequest;
+  viewEpoch++;
+  loadingReview = true;
+  writing = false;
+  failedWrite = null;
+  reviewError = "";
+  syncError = "";
+  try {
+    const opened = await invoke<GitHubReview>("github_open_pull", {
+      ...scope,
+      number: next,
+    });
+    if (disposed || request !== reviewRequest) return;
+
+    if (!review || !sameGitHubRevision(review.revision, opened.revision)) selected = 0;
+    review = opened;
+    viewedPaths = opened.viewed;
+    outdated = false;
+  } catch (error) {
+    if (!disposed && request === reviewRequest) reviewError = failure(error);
+  } finally {
+    if (!disposed && request === reviewRequest) loadingReview = false;
+  }
+}
+
+function applyViewed(current: GitHubReview, latest: GitHubViewedState): void {
+  outdated = !sameGitHubRevision(current.revision, latest.revision);
+  if (!outdated) viewedPaths = latest.viewed;
+}
+
+async function syncViewed(): Promise<void> {
+  const current = review;
+  const epoch = viewEpoch;
+  if (!current || syncingEpoch === epoch || writing || loadingReview || !visible || globalThis.document.hidden) return;
+
+  syncingEpoch = epoch;
+  try {
+    const latest = await invoke<GitHubViewedState>("github_viewed", {
+      ...scope,
+      number  : current.number,
+      revision: current.revision,
+    });
+    if (disposed || epoch !== viewEpoch) return;
+
+    syncError = "";
+    applyViewed(current, latest);
+  } catch (error) {
+    if (!disposed && epoch === viewEpoch) syncError = failure(error);
+  } finally {
+    if (syncingEpoch === epoch) syncingEpoch = null;
+  }
+}
+
+async function writeViewed(change: ViewedWrite): Promise<void> {
+  const current = review;
+  if (!current || writing || loadingReview || outdated) return;
+
+  const epoch = ++viewEpoch;
+  writing = true;
+  failedWrite = null;
+  syncError = "";
+  try {
+    const latest = await invoke<GitHubViewedState>("github_set_viewed", {
+      ...scope,
+      number  : current.number,
+      revision: current.revision,
+      ...change,
+    });
+    if (!disposed && epoch === viewEpoch) applyViewed(current, latest);
+  } catch (error) {
+    if (disposed || epoch !== viewEpoch) return;
+
+    failedWrite = {
+      change,
+      message: failure(error),
+    };
+
+    // A group write can partially succeed before GitHub returns an error.
+    writing = false;
+    await syncViewed();
+  } finally {
+    if (!disposed && epoch === viewEpoch) writing = false;
+  }
+}
+
+function mark(fileIndices: number[], checked: boolean): void {
+  void writeViewed({
+    paths : fileIndices.map(index => paths[index]),
+    viewed: checked,
+  });
+}
+
+onMount(() => {
+  void loadPulls(false);
+  if (project.number !== null) void openPull(project.number);
+
+  const timer = globalThis.setInterval(() => void syncViewed(), keepAliveMs);
+  return () => {
+    disposed = true;
+    globalThis.clearInterval(timer);
+  };
+});
+</script>
+
+<svelte:window onfocus={() => void syncViewed()} />
+<svelte:document onvisibilitychange={() => void syncViewed()} />
+
+<div class={[
+  "grid min-h-0 min-w-0 flex-1 transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
+  "has-[[data-resizing]]:transition-none",
+  collapsed ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_var(--files-width)]",
+]} style:--files-width={`${ filesWidth }px`}>
+  <div class="flex min-h-0 min-w-0 flex-col">
+    {#if review}
+      <header class="max-h-[40%] overflow-auto border-be border-divider bg-toolbar px-4 py-3">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <h2 class="m-0 min-w-0 text-[1.1rem] wrap-anywhere">{review.title} <span class="font-normal text-muted">#{review.number}</span></h2>
+          <a class="shrink-0 text-accent underline underline-offset-2" href={`https://github.com/${ project.repository.fullName }/pull/${ review.number }`}
+            onclick={event => {
+              event.preventDefault();
+              void invoke("github_open_on_web", { repository: project.repository, number: review?.number })
+                .catch((error: unknown) => { reviewError = failure(error); });
+            }}>Open on GitHub</a>
+        </div>
+        <p class="m-0 mt-1 text-[0.85rem] wrap-anywhere text-muted">
+          {review.state === "merged" ? "Merged" : review.state === "closed" ? "Closed" : review.draft ? "Draft" : "Open"}
+          · @{review.author} · <code>{review.headBranch}</code> → <code>{review.baseBranch}</code>
+        </p>
+        {#if review.description}
+          <p class="my-2 max-w-[75ch] whitespace-pre-wrap wrap-anywhere">{review.description}</p>
+        {/if}
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <span class="text-[0.85rem] text-muted" title={`Base ${ review.revision.base } · Head ${ review.revision.head }`}>
+            Base <code>{review.revision.base.slice(0, 7)}</code> · Head <code>{review.revision.head.slice(0, 7)}</code>
+          </span>
+          <div class="ms-auto flex flex-wrap items-center gap-2">
+            {#if outdated}<span class="text-accent" role="status">New changes available</span>{/if}
+            <Button disabled={loadingReview || writing} onclick={() => void openPull(review?.number ?? 0)}>
+              {loadingReview ? "Refreshing…" : "Refresh"}
+            </Button>
+            {#if files.length}
+              <DiffLayoutControl value={layout} label="Diff layout" disabled={false} onselect={next => { override = next; }} />
+            {/if}
+          </div>
+        </div>
+        {#if missing.length || files.length < review.changedFiles}
+          <details class="mt-2 text-[0.85rem]">
+            <summary>Some changed content is unavailable from GitHub</summary>
+            {#if files.length < review.changedFiles}
+              <p class="m-0">
+                GitHub returned {files.length} of {review.changedFiles} changed files.
+              </p>
+            {/if}
+            {#if missing.length}
+              <p class="m-0">GitHub omitted some or all patch lines for these files.</p>
+              <ul class="m-0 list-disc ps-5">
+                {#each missing as file (file.path)}<li class="wrap-anywhere">{file.path}</li>{/each}
+              </ul>
+            {/if}
+          </details>
+        {/if}
+      </header>
+    {/if}
+    {#if reviewError}
+      <div class="flex items-center justify-between gap-2 bg-removed px-4 py-2 text-removed-ink" role="alert">
+        <span class="wrap-anywhere">{reviewError}</span>
+        {#if review === null && number !== null}
+          <Button onclick={() => { if (number !== null) void openPull(number); }}>Retry</Button>
+        {/if}
+      </div>
+    {/if}
+    {#if review && files.length}
+      {#key reviewKey}
+        <ReviewStream {files} {order} {categories} reviewedFiles={viewed} worktree={null}
+          comparison={null} checkout="" {theme} {layout} {patches} sizeChange={() => null}
+          busy={loadingReview || writing || outdated} onactivefile={index => { selected = index; }}
+          onscroll={() => {}} onreview={index => mark([index], !viewed.has(index))} onstage={() => {}} bind:this={stream} />
+      {/key}
+    {:else if !reviewError}
+      <div class="p-5" role="status">
+        {loadingReview ? "Loading pull request…" : review ? "No changed files." : "Choose a pull request from PRs."}
+      </div>
+    {/if}
+  </div>
+
+  <div class="col-start-2 row-start-1 flex min-h-0 min-w-0 justify-end overflow-clip">
+    <aside id="changed-files" class="box-border flex w-[max(100%,var(--files-width))] flex-none flex-col overflow-auto overscroll-none
+      border-s border-divider bg-surface" aria-label="File sidebar" inert={collapsed}>
+      <section class="grid gap-2 border-be border-divider px-3 py-2" aria-label="Pull requests">
+        <h2 class="m-0 border-be border-divider pb-1 text-[0.9rem]">PRs</h2>
+        <label class="grid gap-1 text-[0.85rem]">
+          Search open PRs
+          <input type="search" class="ui-input min-w-0" placeholder="Title or number" bind:value={search} />
+        </label>
+        <label class="flex items-center gap-2 text-[0.85rem]">
+          <span class="ui-checkbox-control">
+            <input class="ui-checkbox" type="checkbox" checked={requested} onchange={event => void loadPulls(event.currentTarget.checked)} />
+            <Icon icon={check} class="ui-checkbox-check" aria-hidden="true" />
+          </span>
+          Requested reviews
+        </label>
+        {#if pickerError}
+          <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">{pickerError}</p>
+          <Button onclick={() => void loadPulls(requested)}>Retry PR list</Button>
+        {:else if loadingPulls}
+          <p class="m-0 text-[0.85rem] text-muted" role="status">Loading pull requests…</p>
+        {:else if results.length === 0}
+          <p class="m-0 text-[0.85rem] text-muted">No matching open pull requests.</p>
+        {:else}
+          <ul class="m-0 max-h-44 list-none overflow-auto p-0" aria-label="Open pull requests">
+            {#each results as pull (pull.number)}
+              <li>
+                <Button variant="row" class="block w-full truncate" aria-current={number === pull.number ? "true" : undefined}
+                  title={`#${ pull.number } ${ pull.title }`} onclick={() => { if (number !== pull.number || !review) void openPull(pull.number); }}>
+                  <span class="text-muted">#{pull.number}</span> {pull.title}
+                  {#if pull.draft}<span class="text-muted"> · Draft</span>{/if}
+                </Button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+      <header class="sticky top-0 z-1 border-be border-divider bg-surface px-3 pt-3 pb-2">
+        <strong>Files <span class="font-normal text-muted">{files.length}</span></strong>
+        {#if review && files.length}
+          <p class="m-0 text-[0.85rem] text-muted" role="status">{viewed.size} of {files.length} viewed</p>
+          <progress class="my-1 block h-[0.2rem] w-full appearance-none overflow-hidden rounded-xs border-0 bg-divider
+            [&::-webkit-progress-bar]:bg-divider [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent"
+            aria-label="Review progress" value={viewed.size} max={files.length}></progress>
+          <label class="flex items-center gap-2 text-[0.85rem]">
+            <span class="ui-checkbox-control">
+              <input class="ui-checkbox" type="checkbox" bind:checked={unviewed} />
+              <Icon icon={check} class="ui-checkbox-check" aria-hidden="true" />
+            </span>
+            Unviewed only
+          </label>
+        {/if}
+        {#if syncError}
+          <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">{syncError}</p>
+        {/if}
+        {#if failedWrite && !outdated}
+          <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">Could not save the viewed change. {failedWrite.message}</p>
+          <Button onclick={() => { if (failedWrite) void writeViewed(failedWrite.change); }}>Retry viewed change</Button>
+        {:else if syncError}
+          <Button onclick={() => void syncViewed()}>Retry sync</Button>
+        {/if}
+      </header>
+      {#if files.length && (!unviewed || viewed.size < files.length)}
+        {#key reviewKey}
+          <ReviewFileTree layout={fileSidebarLayout} groups={filteredGroups} {paths} {files} worktree={null}
+            patchSummaries={patches} sizeChange={() => null} {selected} {viewed} disabled={loadingReview || writing || outdated}
+            onselect={index => {
+              selected = index;
+              stream?.jumpTo(index);
+            }} onreview={mark} />
+        {/key}
+      {:else if files.length}
+        <p class="m-0 px-3 py-2 text-[0.85rem] text-muted">All files viewed.</p>
+      {/if}
+    </aside>
+  </div>
+  {@render resize()}
+</div>

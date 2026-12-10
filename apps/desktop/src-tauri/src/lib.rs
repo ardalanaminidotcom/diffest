@@ -1,4 +1,5 @@
 mod category_settings;
+mod github;
 mod image_viewer;
 
 use diffest_core::category_settings::CategorySettings;
@@ -476,6 +477,7 @@ pub fn run() {
             app.manage(Application::with_settings(database, settings));
             app.manage(WorktreeWatcher::default());
             app.manage(image_viewer::ImageViewers::default());
+            app.manage(github::GitHub::new()?);
             let config = app
                 .config()
                 .app
@@ -509,6 +511,18 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            github::github_session,
+            github::github_begin_sign_in,
+            github::github_poll_sign_in,
+            github::github_cancel_sign_in,
+            github::github_sign_out,
+            github::github_open_device_page,
+            github::github_open_on_web,
+            github::github_repositories,
+            github::pulls::github_pulls,
+            github::pulls::github_open_pull,
+            github::pulls::github_viewed,
+            github::pulls::github_set_viewed,
             desktop_updates_enabled,
             restart_after_update,
             show_after_failed_update,
