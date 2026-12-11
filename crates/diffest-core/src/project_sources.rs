@@ -1,5 +1,5 @@
 use crate::{Application, Project, Registration, git, restore_project_sidebar};
-use rusqlite::params;
+use rusqlite::{TransactionBehavior, params};
 use serde::Serialize;
 use std::{
     fs,
@@ -60,8 +60,18 @@ impl Application {
             return Err("Enter a GitHub repository in owner/repository form.".into());
         }
         let mut db = self.connect()?;
-        let mut register = || {
-            let transaction = db.transaction()?;
+        let transaction = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| format!("Cannot add GitHub repository: {error}"))?;
+        if let Some(project) = Self::read_projects(&transaction)?.into_iter().find(|project| {
+            !project.worktrees.is_empty()
+                && project.github_repository.as_ref().is_some_and(|repository| {
+                    repository.full_name.eq_ignore_ascii_case(full_name)
+                })
+        }) {
+            return Ok(project);
+        }
+        let register = || {
             // Existing project IDs key pinning, renames, and removal. The GitHub key cannot collide
             // with the canonical absolute filesystem paths used for local projects.
             let id = transaction.query_row(

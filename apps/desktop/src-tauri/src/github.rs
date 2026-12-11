@@ -4,7 +4,7 @@ use diffest_core::{Application, Project};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::Mutex;
 
 const API: &str = "https://api.github.com";
@@ -628,7 +628,7 @@ pub async fn github_repositories(
 #[tauri::command]
 pub async fn github_add_project(
     github: State<'_, GitHub>,
-    app: State<'_, Application>,
+    handle: AppHandle,
     account_id: u64,
     repository: Repository,
 ) -> Result<Project> {
@@ -636,8 +636,17 @@ pub async fn github_add_project(
     github
         .verify_repository(&session.access_token, &repository)
         .await?;
-    app.register_github_project(account_id, repository.id, &repository.full_name)
-        .map_err(|_| GitHubError::new("Cannot save this GitHub repository in Projects."))
+    let save_error = "Cannot save this GitHub repository in Projects.";
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<Application>().register_github_project(
+            account_id,
+            repository.id,
+            &repository.full_name,
+        )
+    })
+    .await
+    .map_err(|_| GitHubError::new(save_error))?
+    .map_err(|_| GitHubError::new(save_error))
 }
 
 #[tauri::command]

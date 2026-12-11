@@ -464,6 +464,10 @@ fn github_repositories_share_the_sidebar_with_local_checkouts() {
     let database = temp.path().join("diffest.sqlite3");
     let app = Application::new(database.clone());
     let local = app.register_project(&checkout).unwrap().project;
+    let reused = app.register_github_project(7, 41, "ACME/Local").unwrap();
+    assert_eq!(reused.id, local.id);
+    assert_eq!(reused.main_checkout.as_deref(), Some(checkout.as_path()));
+    assert_eq!(app.list_projects().unwrap().len(), 1);
     let remote = app.register_github_project(7, 42, "acme/remote").unwrap();
     assert_ne!(local.id, remote.id);
     assert!(remote.main_checkout.is_none());

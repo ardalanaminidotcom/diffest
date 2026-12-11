@@ -25,6 +25,11 @@ interface GitHubPull {
   draft: boolean;
 }
 
+interface GitHubPullCatalog {
+  pulls: GitHubPull[];
+  requested: number[] | null;
+}
+
 interface GitHubRevision {
   base: string;
   head: string;
@@ -107,6 +112,6 @@ function parseGitHubRepositoryUrl(input: string): string | null {
 
 export { githubError, githubSessionExpired, parseGitHubPullUrl, parseGitHubRepositoryUrl, sameGitHubRevision };
 export type {
-  GitHubAccount, GitHubDeviceCode, GitHubDevicePoll, GitHubProject, GitHubPull, GitHubRepository, GitHubReview,
-  GitHubViewedState,
+  GitHubAccount, GitHubDeviceCode, GitHubDevicePoll, GitHubProject, GitHubPull, GitHubPullCatalog,
+  GitHubRepository, GitHubReview, GitHubViewedState,
 };

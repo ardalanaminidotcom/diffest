@@ -244,7 +244,9 @@ export { focusActions, focusProject };
       }}
       ondrop={event => drop(event, project.id)}>
       <div class={[
-        "relative flex min-w-0 items-center gap-0.5 rounded-(--ui-control-radius) border pe-0.5",
+        "project-row relative grid min-w-0 rounded-(--ui-control-radius) border",
+        isPinned && "pinned",
+        renamedId === project.id && "editing",
         selected ? "border-selection-border bg-selection" : "border-transparent hover:bg-hover",
         dragged?.id === project.id && "opacity-50",
         dropTarget?.id === project.id && "before:pointer-events-none before:absolute before:inset-x-0 before:z-1 before:h-0.5 before:rounded before:bg-accent",
@@ -277,7 +279,7 @@ export { focusActions, focusProject };
           </form>
         {:else}
           {#if isPinned}
-            <Button id={gripId(project.id)} variant="quiet" class="w-5 shrink-0 px-0 enabled:cursor-grab active:cursor-grabbing"
+            <Button id={gripId(project.id)} variant="quiet" class="project-grip w-5 shrink-0 px-0 enabled:cursor-grab active:cursor-grabbing"
               aria-label={`Reorder ${ project.name }`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
               title="Drag to reorder. Press Alt + Up or Down to move using the keyboard."
               disabled={busy} draggable={!busy} ondragstart={event => dragStart(event, project)} ondragend={endDrag}
@@ -289,7 +291,7 @@ export { focusActions, focusProject };
               <Icon icon={gripVertical} class="ui-icon" aria-hidden="true" />
             </Button>
           {/if}
-          <Button id={`project-open-${ project.id }`} variant="row" class="block min-w-0 flex-1 border-transparent py-1.5 [&[aria-current]]:bg-transparent"
+          <Button id={`project-open-${ project.id }`} variant="row" class="project-open min-w-0 border-transparent [&[aria-current]]:bg-transparent"
             title={checkout ?? repository ?? project.name} aria-current={selected ? "true" : undefined}
             onclick={() => onopen(project)} disabled={busy || !canOpenProject(project)}>
             <strong class="block truncate">{project.name}</strong>
@@ -297,24 +299,22 @@ export { focusActions, focusProject };
               <small class="block truncate text-[0.85rem] text-muted">{detail}</small>
             {/if}
           </Button>
-          <div class="grid shrink-0 auto-rows-max justify-items-center self-start">
-            <Picker id={actionId(project.id)} label={`Actions for ${ project.name }`} value="" groups={actions(isPinned ? index : -1, selected)}
-              iconOnly="quiet" actionMenu minMenuWidth={168} disabled={busy}
-              class="[&_button[value=remove]]:text-removed-ink"
-              onselect={value => select(project, isPinned ? index : -1, value)}>
-              {#snippet icon()}
-                <Icon icon={ellipsis} class="ui-icon" aria-hidden="true" />
-              {/snippet}
-              {#snippet optionIcon(choice)}
-                <Icon icon={actionIcons[choice.value as keyof typeof actionIcons]} class="ui-icon" aria-hidden="true" />
-              {/snippet}
-            </Picker>
-            {#if repository}
-              <span role="img" aria-label="GitHub repository" title={repository} class="text-muted">
-                <Icon icon={githubIcon} class="block size-3.5 -translate-y-1" aria-hidden="true" />
-              </span>
-            {/if}
-          </div>
+          <Picker id={actionId(project.id)} label={`Actions for ${ project.name }`} value="" groups={actions(isPinned ? index : -1, selected)}
+            iconOnly="quiet" actionMenu minMenuWidth={168} disabled={busy}
+            class="project-actions [&_button[value=remove]]:text-removed-ink"
+            onselect={value => select(project, isPinned ? index : -1, value)}>
+            {#snippet icon()}
+              <Icon icon={ellipsis} class="ui-icon" aria-hidden="true" />
+            {/snippet}
+            {#snippet optionIcon(choice)}
+              <Icon icon={actionIcons[choice.value as keyof typeof actionIcons]} class="ui-icon" aria-hidden="true" />
+            {/snippet}
+          </Picker>
+          {#if repository}
+            <span role="img" aria-label="GitHub repository" title={repository} class="github-indicator grid place-items-center text-muted">
+              <Icon icon={githubIcon} class="block size-3.5" aria-hidden="true" />
+            </span>
+          {/if}
         {/if}
       </div>
       {#if project.worktreeError}
@@ -343,3 +343,33 @@ export { focusActions, focusProject };
     </ul>
   {/if}
 </div>
+
+<style>
+  .project-row {
+    grid-template-columns: minmax(0, 1fr) var(--ui-control-height);
+    grid-template-rows: 24px 16px;
+    row-gap: 3px;
+    padding: 6px 4px 6px 0;
+  }
+
+  .project-row.pinned {
+    grid-template-columns: 20px minmax(0, 1fr) var(--ui-control-height);
+    column-gap: 2px;
+  }
+
+  .project-row.editing { display: block; padding: 0 2px 0 0; }
+  .project-row :global(.project-grip) { grid-row: 1 / 3; align-self: center; }
+
+  .project-row :global(.project-open) {
+    display: grid;
+    grid-column: -3;
+    grid-row: 1 / 3;
+    grid-template-rows: subgrid;
+    align-items: center;
+    padding-block: 0;
+  }
+
+  .project-row :global(.project-actions) { grid-column: -2; grid-row: 1; align-self: center; }
+  .project-row :global(.project-actions > button:focus-visible) { outline-offset: -4px; }
+  .github-indicator { grid-column: -2; grid-row: 2; }
+</style>

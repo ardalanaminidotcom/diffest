@@ -5,11 +5,11 @@ import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import check from "@iconify-icons/lucide/check";
 import { invoke } from "@tauri-apps/api/core";
-import { type Snippet, onMount } from "svelte";
+import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type FileSidebarLayout, groupFiles } from "./category-settings.js";
 import { directoryTree, hierarchyOrder } from "./file-hierarchy.js";
 import {
-  type GitHubProject, type GitHubPull, type GitHubReview, type GitHubViewedState,
+  type GitHubProject, type GitHubPull, type GitHubPullCatalog, type GitHubReview, type GitHubViewedState,
   githubError, githubSessionExpired, sameGitHubRevision,
 } from "./github.js";
 import { parseReviewPatch } from "./patch.js";
@@ -17,9 +17,11 @@ import ReviewFileTree from "./review-file-tree.svelte";
 import ReviewStream from "./review-stream.svelte";
 import Button from "./ui/button.svelte";
 import DiffLayoutControl from "./ui/diff-layout-control.svelte";
+import Picker, { type Choice } from "./ui/picker.svelte";
 
 interface Properties {
   project: GitHubProject;
+  active: boolean;
   collapsed: boolean;
   visible: boolean;
   filesWidth: number;
@@ -27,6 +29,8 @@ interface Properties {
   defaultLayout: DiffLayout;
   theme: Theme;
   resize: Snippet;
+  reviewTabs?: Snippet;
+  onpull(number: number): void;
   onexpired(): void;
 }
 
@@ -35,23 +39,28 @@ interface ViewedWrite {
   viewed: boolean;
 }
 
+interface ReviewScrollPosition {
+  index: number;
+  offset: number;
+  collapsed: boolean | null;
+}
+
 const {
-  project, collapsed, visible, filesWidth, fileSidebarLayout, defaultLayout, theme, resize, onexpired,
+  project, active, collapsed, visible, filesWidth, fileSidebarLayout, defaultLayout, theme,
+  resize, reviewTabs, onpull, onexpired,
 }: Properties = $props();
 
 let override = $state<DiffLayout | null>(null);
 const layout = $derived(override ?? defaultLayout);
 let number = $state<number | null>(null);
-let pulls = $state.raw<GitHubPull[]>([]);
+let catalog = $state.raw<GitHubPullCatalog | null>(null);
 let review = $state.raw<GitHubReview | null>(null);
 let viewedPaths = $state.raw<string[]>([]);
 let loadingPulls = $state(false);
 let loadingReview = $state(false);
 let writing = $state(false);
 let outdated = $state(false);
-let requested = $state(false);
 let unviewed = $state(false);
-let search = $state("");
 let pickerError = $state("");
 let reviewError = $state("");
 let syncError = $state("");
@@ -60,6 +69,7 @@ let failedWrite = $state.raw<{
   message: string;
 } | null>(null);
 let stream = $state<ReturnType<typeof ReviewStream>>();
+let retainedScroll = $state.raw<ReviewScrollPosition | null>(null);
 let selected = $state(0);
 let listRequest = 0;
 let reviewRequest = 0;
@@ -72,12 +82,40 @@ const scope = $derived({
   accountId : project.account.id,
   repository: project.repository,
 });
-const results = $derived.by(() => {
-  const query = search.trim().toLowerCase();
-  const digits = /^#?(\d+)$/u.exec(query);
-  if (!query) return pulls;
-  if (digits) return pulls.filter(pull => String(pull.number).startsWith(digits[1] ?? ""));
-  return pulls.filter(pull => pull.title.toLowerCase().includes(query));
+function pullChoice(pull: GitHubPull): Choice {
+  return {
+    value: pull.number.toString(),
+    label: `#${ pull.number } ${ pull.title }`,
+    searchText: pull.title,
+    ...pull.draft && { hint: "Draft" },
+  };
+}
+function matchesPull(choice: Choice, query: string): boolean {
+  const digits = /^#?(\d+)$/u.exec(query)?.[1];
+  if (digits) return choice.value.startsWith(digits);
+  return choice.searchText?.toLowerCase().includes(query) ?? false;
+}
+const pullGroups = $derived.by(() => {
+  if (!catalog) return [];
+  if (catalog.requested === null) {
+    const group = {
+      label  : "Open pull requests",
+      choices: catalog.pulls.map(pullChoice),
+    };
+    return [group];
+  }
+
+  const numbers = new Set(catalog.requested);
+  return [
+    {
+      label: "Review requested",
+      choices: catalog.pulls.filter(item => numbers.has(item.number)).map(pullChoice),
+    },
+    {
+      label: "Other open PRs",
+      choices: catalog.pulls.filter(item => !numbers.has(item.number)).map(pullChoice),
+    },
+  ].filter(group => group.choices.length);
 });
 const files = $derived(review?.files ?? []);
 const paths = $derived(files.map(file => file.path));
@@ -110,18 +148,14 @@ function failure(error: unknown): string {
   return githubError(error);
 }
 
-async function loadPulls(filter: boolean): Promise<void> {
+async function loadPulls(): Promise<void> {
   const request = ++listRequest;
-  requested = filter;
   loadingPulls = true;
-  pulls = [];
+  catalog = null;
   pickerError = "";
   try {
-    const list = await invoke<GitHubPull[]>("github_pulls", {
-      ...scope,
-      requested: filter,
-    });
-    if (!disposed && request === listRequest) pulls = list;
+    const list = await invoke<GitHubPullCatalog>("github_pulls", scope);
+    if (!disposed && request === listRequest) catalog = list;
   } catch (error) {
     if (!disposed && request === listRequest) pickerError = failure(error);
   } finally {
@@ -154,6 +188,7 @@ async function openPull(next: number): Promise<void> {
     review = opened;
     viewedPaths = opened.viewed;
     outdated = false;
+    onpull(next);
   } catch (error) {
     if (!disposed && request === reviewRequest) reviewError = failure(error);
   } finally {
@@ -228,8 +263,38 @@ function mark(fileIndices: number[], checked: boolean): void {
   });
 }
 
+$effect.pre(() => {
+  if (!active) {
+    untrack(() => {
+      if (stream) {
+        const index = selected;
+        retainedScroll = {
+          index,
+          ...stream.filePosition(index),
+        };
+      }
+    });
+  }
+});
+
+$effect(() => {
+  const current = stream;
+  const position = retainedScroll;
+  if (!active || !current || !position) return;
+
+  void tick().then(async () => {
+    if (stream !== current || !active) return;
+    retainedScroll = null;
+    await current.restorePosition(position.index, position.offset, position.collapsed);
+  });
+});
+
+$effect(() => {
+  if (visible) untrack(() => void syncViewed());
+});
+
 onMount(() => {
-  void loadPulls(false);
+  void loadPulls();
   if (project.number !== null) void openPull(project.number);
 
   const timer = globalThis.setInterval(() => void syncViewed(), keepAliveMs);
@@ -240,9 +305,33 @@ onMount(() => {
 });
 </script>
 
+{#snippet pullPicker()}
+  {#if !reviewTabs}<h2 class="m-0 border-be border-divider pb-1 text-[0.9rem]">PRs</h2>{/if}
+  {#if pickerError}
+    <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">{pickerError}</p>
+    <Button onclick={() => void loadPulls()}>Retry PR list</Button>
+  {:else if loadingPulls}
+    <p class="m-0 text-[0.85rem] text-muted" role="status">Loading pull requests…</p>
+  {:else if !catalog?.pulls.length}
+    <p class="m-0 text-[0.85rem] text-muted" role="status">No open pull requests.</p>
+  {:else}
+    <Picker id="pull-request-picker" label="Open pull requests" value={number?.toString() ?? ""} groups={pullGroups}
+      placeholder="Select a pull request" minMenuWidth={224} disabled={writing}
+      search={{ label: "Title or number", emptyMessage: "No matching open pull requests", matches: matchesPull }} onselect={value => {
+        const next = Number(value);
+        if (number !== next || !review) void openPull(next);
+      }} />
+    {#if catalog.requested === null}
+      <p class="m-0 text-[0.85rem] text-muted" role="status">Review requests unavailable.</p>
+      <Button variant="text" class="justify-self-start" onclick={() => void loadPulls()}>Retry PR list</Button>
+    {/if}
+  {/if}
+{/snippet}
+
 <svelte:window onfocus={() => void syncViewed()} />
 <svelte:document onvisibilitychange={() => void syncViewed()} />
 
+{#if active}
 <div class={[
   "grid min-h-0 min-w-0 flex-1 transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
   "has-[[data-resizing]]:transition-none",
@@ -324,40 +413,17 @@ onMount(() => {
   <div class="col-start-2 row-start-1 flex min-h-0 min-w-0 justify-end overflow-clip">
     <aside id="changed-files" class="box-border flex w-[max(100%,var(--files-width))] flex-none flex-col overflow-auto overscroll-none
       border-s border-divider bg-surface" aria-label="File sidebar" inert={collapsed}>
-      <section class="grid gap-2 border-be border-divider px-3 py-2" aria-label="Pull requests">
-        <h2 class="m-0 border-be border-divider pb-1 text-[0.9rem]">PRs</h2>
-        <label class="grid gap-1 text-[0.85rem]">
-          Search open PRs
-          <input type="search" class="ui-input min-w-0" placeholder="Title or number" bind:value={search} />
-        </label>
-        <label class="flex items-center gap-2 text-[0.85rem]">
-          <span class="ui-checkbox-control">
-            <input class="ui-checkbox" type="checkbox" checked={requested} onchange={event => void loadPulls(event.currentTarget.checked)} />
-            <Icon icon={check} class="ui-checkbox-check" aria-hidden="true" />
-          </span>
-          Requested reviews
-        </label>
-        {#if pickerError}
-          <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">{pickerError}</p>
-          <Button onclick={() => void loadPulls(requested)}>Retry PR list</Button>
-        {:else if loadingPulls}
-          <p class="m-0 text-[0.85rem] text-muted" role="status">Loading pull requests…</p>
-        {:else if results.length === 0}
-          <p class="m-0 text-[0.85rem] text-muted">No matching open pull requests.</p>
-        {:else}
-          <ul class="m-0 max-h-44 list-none overflow-auto p-0" aria-label="Open pull requests">
-            {#each results as pull (pull.number)}
-              <li>
-                <Button variant="row" class="block w-full truncate" aria-current={number === pull.number ? "true" : undefined}
-                  title={`#${ pull.number } ${ pull.title }`} onclick={() => { if (number !== pull.number || !review) void openPull(pull.number); }}>
-                  <span class="text-muted">#{pull.number}</span> {pull.title}
-                  {#if pull.draft}<span class="text-muted"> · Draft</span>{/if}
-                </Button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </section>
+      {@render reviewTabs?.()}
+      {#if reviewTabs}
+        <div id="review-panel-pulls" class="grid gap-2 border-be border-divider px-3 py-2"
+          role="tabpanel" tabindex="0" aria-labelledby="review-tab-pulls">
+          {@render pullPicker()}
+        </div>
+      {:else}
+        <section class="grid gap-2 border-be border-divider px-3 py-2" aria-label="Pull requests">
+          {@render pullPicker()}
+        </section>
+      {/if}
       <header class="sticky top-0 z-1 border-be border-divider bg-surface px-3 pt-3 pb-2">
         <strong>Files <span class="font-normal text-muted">{files.length}</span></strong>
         {#if review && files.length}
@@ -399,3 +465,4 @@ onMount(() => {
   </div>
   {@render resize()}
 </div>
+{/if}

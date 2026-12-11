@@ -1,5 +1,5 @@
 <script lang="ts">
-import type { Registration } from "./revisions.js";
+import type { Project, Registration } from "./revisions.js";
 import { invoke } from "@tauri-apps/api/core";
 import { onMount, untrack } from "svelte";
 import {
@@ -13,6 +13,7 @@ interface Properties {
   mode: "github" | "clone";
   account: GitHubAccount | null;
   checkoutLabel(path: string): string;
+  projectForRepository(repository: GitHubRepository): Project | undefined;
   onadd(account: GitHubAccount, repository: GitHubRepository, number: number | null): Promise<void>;
   onclone(registration: Registration): void;
   onclose(): void;
@@ -21,7 +22,10 @@ interface Properties {
 }
 /* eslint-enable @stylistic/key-spacing */
 
-const { mode, account, checkoutLabel, onadd, onclone, onclose, onsettings, onexpired }: Properties = $props();
+const {
+  mode, account, checkoutLabel, projectForRepository, onadd, onclone,
+  onclose, onsettings, onexpired,
+}: Properties = $props();
 let dialog: HTMLDialogElement;
 let repositories = $state.raw<GitHubRepository[]>([]);
 let loading = $state(false);
@@ -37,6 +41,7 @@ const matches = $derived(repositories.filter(({ fullName }) => pasted
   ? fullName.toLowerCase() === search
   : fullName.toLowerCase().includes(search)));
 const selected = $derived(pasted ? matches[0] : matches.find(repository => repository.id === selectedId));
+const existingSelection = $derived(selected ? projectForRepository(selected) : null);
 
 let source = $state("");
 let parent = $state("");
@@ -152,6 +157,8 @@ async function clone(event: SubmitEvent): Promise<void> {
         {:else if matches.length}
           <ul class="m-0 grid max-h-52 list-none gap-0.5 overflow-auto p-0" aria-label="Authorized repositories">
             {#each matches as repository (repository.id)}
+              {@const existing = projectForRepository(repository)}
+              {@const checkout = existing?.mainCheckout ?? existing?.worktrees[0]?.path}
               <li>
                 <label class={[
                   "ui-button ui-button-row block w-full truncate focus-within:outline-2 focus-within:outline-accent",
@@ -161,6 +168,9 @@ async function clone(event: SubmitEvent): Promise<void> {
                   <input type="radio" class="sr-only" name="github-repository" value={repository.id} checked={selected?.id === repository.id}
                     disabled={pending} onchange={() => { selectedId = repository.id; error = ""; }} />
                   {repository.fullName}
+                  {#if existing}
+                    <small class="block truncate text-muted">Already added · {checkout ? checkoutLabel(checkout) : "GitHub"}</small>
+                  {/if}
                 </label>
               </li>
             {/each}
@@ -172,7 +182,7 @@ async function clone(event: SubmitEvent): Promise<void> {
           </p>
         {/if}
         {#if pull && selected}
-          <p class="m-0 text-muted">Open pull request #{pull.number} after adding this repository.</p>
+          <p class="m-0 text-muted">Open pull request #{pull.number}{existingSelection ? " in the existing project" : " after adding this repository"}.</p>
         {/if}
       </form>
     {:else}
@@ -209,7 +219,11 @@ async function clone(event: SubmitEvent): Promise<void> {
       </Button>
     {:else if account}
       <Button type="submit" form="add-project-form" variant="primary" disabled={pending || loading || !selected}>
-        {pending ? "Adding…" : pull ? "Add and open pull request" : "Add repository"}
+        {#if existingSelection}
+          {pending ? "Opening…" : "Open existing project"}
+        {:else}
+          {pending ? "Adding…" : pull ? "Add and open pull request" : "Add repository"}
+        {/if}
       </Button>
     {:else}
       <Button variant="primary" onclick={onsettings}>Open GitHub Settings</Button>

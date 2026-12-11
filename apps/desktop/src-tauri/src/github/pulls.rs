@@ -20,6 +20,12 @@ pub struct PullSummary {
     draft: bool,
 }
 
+#[derive(Serialize)]
+pub struct PullCatalog {
+    pulls: Vec<PullSummary>,
+    requested: Option<HashSet<u32>>,
+}
+
 #[derive(Deserialize)]
 struct RequestedPull {
     number: u32,
@@ -269,7 +275,6 @@ impl GitHub {
         &self,
         token: &str,
         repository: &Repository,
-        requested: Option<HashSet<u32>>,
     ) -> Result<Vec<PullSummary>> {
         let mut pulls = Vec::new();
         let mut seen = HashSet::new();
@@ -282,17 +287,8 @@ impl GitHub {
                 )
                 .await?;
             let count = list.len();
-            pulls.extend(list.into_iter().filter(|pull| {
-                requested
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(&pull.number))
-                    && seen.insert(pull.number)
-            }));
-            if count < PAGE_SIZE
-                || requested
-                    .as_ref()
-                    .is_some_and(|ids| ids.len() == pulls.len())
-            {
+            pulls.extend(list.into_iter().filter(|pull| seen.insert(pull.number)));
+            if count < PAGE_SIZE {
                 break;
             }
         }
@@ -457,24 +453,17 @@ pub async fn github_pulls(
     github: State<'_, GitHub>,
     account_id: u64,
     repository: Repository,
-    requested: bool,
-) -> Result<Vec<PullSummary>> {
+) -> Result<PullCatalog> {
     let session = github.session(account_id).await?;
     let token = &session.access_token;
     github.verify_repository(token, &repository).await?;
-    let requested = if requested {
-        Some(
-            github
-                .requested_pulls(token, &session.account.login, &repository)
-                .await?,
-        )
-    } else {
-        None
+    let pulls = github.pull_list(token, &repository).await?;
+    let requested = match github.requested_pulls(token, &session.account.login, &repository).await {
+        Ok(numbers) => Some(numbers),
+        Err(error) if error.kind == "session_expired" => return Err(error),
+        Err(_) => None,
     };
-    if requested.as_ref().is_some_and(HashSet::is_empty) {
-        return Ok(Vec::new());
-    }
-    github.pull_list(token, &repository, requested).await
+    Ok(PullCatalog { pulls, requested })
 }
 
 #[tauri::command]

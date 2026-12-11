@@ -347,7 +347,10 @@ impl Application {
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, String> {
-        let connection = self.connect()?;
+        Self::read_projects(&self.connect()?)
+    }
+
+    fn read_projects(connection: &Connection) -> Result<Vec<Project>, String> {
         let read_projects = || {
             let mut query = connection.prepare(
                 "SELECT id, common_directory, main_checkout, pin_position, name, account_id, repository_id, full_name
