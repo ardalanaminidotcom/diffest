@@ -43,6 +43,7 @@ import CategorySettings from "../lib/category-settings.svelte";
 import { type FileDetails, fileDetailsSource, fileSizeChange } from "../lib/file-details.js";
 import { directoryTree, hierarchyOrder } from "../lib/file-hierarchy.js";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
+import { GitHubConnection } from "../lib/github-connection.svelte.js";
 import GitHubProjects from "../lib/github-projects.svelte";
 import GitHubReview from "../lib/github-review.svelte";
 import { parseReviewPatch } from "../lib/patch.js";
@@ -119,7 +120,9 @@ let checkoutHomePrefix = $state<string | null>(null);
 let activeCheckout = $state("");
 let activeProjectId = $state<number | null>(null);
 let githubProject = $state.raw<GitHubProject | null>(null);
-let githubProjects = $state<ReturnType<typeof GitHubProjects>>();
+const githubConnection = new GitHubConnection(() => {
+  githubProject = null;
+});
 const reviewSessions = new ReviewSessions();
 let reviewRestoreIncomplete = $state(false);
 let restoredRangeAfterFetch = $state.raw<ReviewSelection | null>(null);
@@ -1121,6 +1124,7 @@ async function selectProject(...choices: Project[]): Promise<void> {
 }
 
 onMount(() => {
+  void githubConnection.restore();
   void invoke<boolean>("desktop_updates_enabled").then((enabled) => {
     updatesEnabled = enabled;
     void checkForAppUpdate(false);
@@ -1162,6 +1166,7 @@ onMount(() => {
   })
     .catch(() => null);
   return () => {
+    githubConnection.dispose();
     globalThis.clearInterval(timer);
     globalThis.clearInterval(localTimer);
     if (positionSaveTimer !== null) globalThis.clearTimeout(positionSaveTimer);
@@ -1615,16 +1620,20 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <ProjectList bind:this={projectList} {projects} {pinnedProjectIds} activeProjectId={githubProject ? null : activeProjectId} {busy} {checkoutLabel}
           onopen={project => void openProject(project)} onclose={project => void closeProject(project)} onpins={saveProjectPins} onrename={renameProject}
           onremove={project => void removeProject(project)} />
-        <GitHubProjects bind:this={githubProjects} active={githubProject}
-          onopen={project => {
-            if (!githubProject) {
-              saveActiveReview();
-              const position = reviewStream?.filePosition(selectedIndex);
-              if (position) positionToRestore = { index: selectedIndex, ...position };
-            }
-            githubProject = project;
-            filesCollapsed = false;
-          }} onaccount={() => { githubProject = null; }} />
+        {#if githubConnection.account}
+          {#key githubConnection.account}
+            <GitHubProjects account={githubConnection.account} active={githubProject}
+              onopen={project => {
+                if (!githubProject) {
+                  saveActiveReview();
+                  const position = reviewStream?.filePosition(selectedIndex);
+                  if (position) positionToRestore = { index: selectedIndex, ...position };
+                }
+                githubProject = project;
+                filesCollapsed = false;
+              }} onexpired={() => githubConnection.expire()} />
+          {/key}
+        {/if}
       </div>
       <div>
         <span class="sr-only" role="status">{projectAnnouncement}</span>
@@ -1686,7 +1695,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     {#if githubProject}
       {#key githubProject}
         <GitHubReview project={githubProject} collapsed={filesCollapsed} visible={!settingsOpen} {filesWidth}
-          {fileSidebarLayout} {defaultLayout} {theme} resize={resizeFiles} onexpired={() => githubProjects?.sessionExpired()} />
+          {fileSidebarLayout} {defaultLayout} {theme} resize={resizeFiles} onexpired={() => githubConnection.expire()} />
       {/key}
     {:else if revisions}
       <div class={[
@@ -1772,6 +1781,31 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 {#if settingsOpen}
   <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings}
     onsavefetchinterval={saveGitFetchInterval}>
+    {#snippet github()}
+      {#if githubConnection.device}
+        <p class="m-0 text-muted">Enter this code in your browser and authorize Diffest as the account you want to use.</p>
+        <p class="my-2 font-mono font-semibold" aria-label="GitHub device code">{githubConnection.device.userCode}</p>
+        <div class="flex flex-wrap gap-2">
+          <Button onclick={() => void githubConnection.openBrowser()}>Open browser</Button>
+          <Button variant="text" onclick={() => void githubConnection.cancel()}>Cancel</Button>
+        </div>
+      {:else if githubConnection.action}
+        <p class="m-0 text-muted" role="status">
+          {githubConnection.action === "signingOut" ? "Signing out…" : "Connecting to GitHub…"}
+        </p>
+      {:else if githubConnection.account}
+        <p class="m-0 wrap-anywhere" role="status">Connected as <strong>@{githubConnection.account.login}</strong></p>
+        <p class="mt-1 mb-3 text-muted">Browse authorized repositories in Projects.</p>
+        <div class="flex flex-wrap gap-2">
+          <Button onclick={() => void githubConnection.connect()}>Switch account</Button>
+          <Button variant="text" onclick={() => void githubConnection.disconnect()}>Sign out</Button>
+        </div>
+      {:else}
+        <p class="mt-0 mb-3 text-muted">Connect your account to browse repositories and review pull requests.</p>
+        <Button variant="primary" onclick={() => void githubConnection.connect()}>Connect GitHub</Button>
+      {/if}
+      {#if githubConnection.error}<p class="mb-0 mt-2 wrap-anywhere text-removed-ink" role="alert">{githubConnection.error}</p>{/if}
+    {/snippet}
     {#snippet updates()}
       {#if updatesEnabled}
         <div class="mt-5 flex flex-wrap items-center gap-3 border-t border-divider pt-4">

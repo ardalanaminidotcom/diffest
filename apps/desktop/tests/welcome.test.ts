@@ -418,6 +418,14 @@ function githubButton(target: ParentNode, label: string): HTMLButtonElement {
   return button;
 }
 
+async function openGitHubSettings(target: HTMLElement): Promise<HTMLElement> {
+  element(target, "#projects button[title=Settings]").click();
+  const settings = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
+  githubButton(settings, "GitHub").click();
+  await vi.waitFor(() => expect(element(settings, "h1").textContent).toBe("GitHub"));
+  return settings;
+}
+
 const githubAccount = {
   id   : 451,
   login: "reviewer",
@@ -531,7 +539,7 @@ it("opens an authorized GitHub repository in PRs without a checkout", async () =
   expect(target.querySelector(`#projects button[title='${ githubRepository.fullName }']`)).toBeNull();
 });
 
-it("connects with a device code, switches GitHub identities and signs out", async () => {
+it("manages GitHub in Settings and browses repositories from Projects", async () => {
   revisionCommands.mockResolvedValue([]);
   let account: typeof githubAccount | null = null;
   let attempt = 0;
@@ -577,23 +585,35 @@ it("connects with a device code, switches GitHub identities and signs out", asyn
   });
 
   const target = render();
-  await vi.waitFor(() => expect(target.textContent).toContain("Your GitHub session expired"));
-  githubButton(target, "Connect GitHub").click();
-  await vi.waitFor(() => expect(element(target, "[aria-label='GitHub device code']").textContent).toBe("ABCD-1234"));
+  const projects = element(target, "#projects");
+  expect(projects.textContent).not.toContain("Connect GitHub");
+  const settings = await openGitHubSettings(target);
+  await vi.waitFor(() => expect(settings.textContent).toContain("Your GitHub session expired"));
+  githubButton(settings, "Connect GitHub").click();
+  await vi.waitFor(() => expect(element(settings, "[aria-label='GitHub device code']").textContent).toBe("ABCD-1234"));
+  element(settings, "button[aria-label='Back to Review']").click();
+  await vi.waitFor(() => expect(settings.isConnected).toBe(false));
   authorize.resolve(null);
-  await vi.waitFor(() => expect(element(target, "[aria-label='GitHub projects']").textContent).toContain("@reviewer"));
   await browseGitHub(target);
-  githubButton(target, "Switch account").click();
-  const projects = element(target, "[aria-label='GitHub projects']");
-  await vi.waitFor(() => expect(projects.textContent).toContain("@work-reviewer"));
+  expect(projects.textContent).not.toContain("Switch account");
+  expect(projects.textContent).not.toContain("Sign out");
+
+  const accountSettings = await openGitHubSettings(target);
+  expect(accountSettings.textContent).toContain("@reviewer");
+  githubButton(accountSettings, "Switch account").click();
+  await vi.waitFor(() => expect(accountSettings.textContent).toContain("@work-reviewer"));
+  element(accountSettings, "button[aria-label='Back to Review']").click();
+  await vi.waitFor(() => expect(accountSettings.isConnected).toBe(false));
   await browseGitHub(target);
   const catalog = element(target, "[aria-label='Authorized repositories']");
   expect(catalog.textContent).toContain(otherGithubRepository.fullName);
   expect(target.textContent).not.toContain(githubRepository.fullName);
 
-  githubButton(target, "Sign out").click();
-  await vi.waitFor(() => expect(githubButton(target, "Connect GitHub")).toBeTruthy());
-  expect(target.textContent).not.toContain("@work-reviewer");
+  const signOutSettings = await openGitHubSettings(target);
+  githubButton(signOutSettings, "Sign out").click();
+  await vi.waitFor(() => expect(githubButton(signOutSettings, "Connect GitHub")).toBeTruthy());
+  expect(signOutSettings.textContent).not.toContain("@work-reviewer");
+  expect(projects.querySelector("[aria-label='GitHub repositories']")).toBeNull();
 });
 
 it("searches authorized repositories and opens a pull request from its GitHub URL", async () => {
@@ -796,9 +816,9 @@ it("ignores stale pull request results after changing pull requests, repositorie
   const newPull = await vi.waitFor(() => element(target, "button[title='#42 Fix the widget']"));
   newPull.click();
   await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(4));
-  await browseGitHub(target);
-  githubButton(target, "Switch account").click();
-  await vi.waitFor(() => expect(target.textContent).toContain("@new-reviewer"));
+  const settings = await openGitHubSettings(target);
+  githubButton(settings, "Switch account").click();
+  await vi.waitFor(() => expect(settings.textContent).toContain("@new-reviewer"));
   third.resolve(githubReview);
   await third.promise;
   flushSync();

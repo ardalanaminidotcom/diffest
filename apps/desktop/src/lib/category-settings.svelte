@@ -8,6 +8,7 @@ import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowLeft from "@iconify-icons/lucide/arrow-left";
 import folder from "@iconify-icons/lucide/folder";
+import githubIcon from "@iconify-icons/lucide/github";
 import globe from "@iconify-icons/lucide/globe";
 import slidersHorizontal from "@iconify-icons/lucide/sliders-horizontal";
 import { invoke } from "@tauri-apps/api/core";
@@ -27,14 +28,15 @@ interface Properties {
   onsaved(): Promise<void>;
   onsavefetchinterval(projectId: number | null, seconds: number | null, version: string): Promise<void>;
   updates?: Snippet;
+  github?: Snippet;
 }
 
 let {
-  projects, drafts, sidebarWidth, onback, onsaved, updates,
+  projects, drafts, sidebarWidth, onback, onsaved, updates, github,
   onsavefetchinterval,
 }: Properties = $props();
 let scope = $state("");
-let section = $state<"general" | "categories">("general");
+let section = $state<"general" | "categories" | "github">("general");
 const checkout = $derived(projects.find(project => project.id.toString() === scope)?.mainCheckout ?? null);
 const canConfigureReview = $derived(scope === "" || checkout !== null);
 
@@ -56,6 +58,7 @@ let scopePicker: HTMLButtonElement | undefined = $state();
 const currentSettings = $derived(canConfigureReview && loadedCheckout === checkout ? settings : null);
 const tier = $derived(checkout === null ? currentSettings?.global : currentSettings?.project);
 const showGeneral = $derived(section === "general");
+const showGitHub = $derived(section === "github");
 
 onMount(() => generalButton?.focus({ preventScroll: true }));
 
@@ -286,11 +289,18 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
         <Icon icon={slidersHorizontal} class="ui-icon" aria-hidden="true" />
         General
       </Button>
-      <Button variant="row" class={navButton} aria-current={!showGeneral ? "page" : undefined}
+      <Button variant="row" class={navButton} aria-current={section === "categories" ? "page" : undefined}
         disabled={saving} onclick={() => afterSettingsSave(() => section = "categories")}>
         <Icon icon={folder} class="ui-icon" aria-hidden="true" />
         File categories
       </Button>
+      {#if github}
+        <Button variant="row" class={navButton} aria-current={showGitHub ? "page" : undefined}
+          disabled={saving} onclick={() => afterSettingsSave(() => section = "github")}>
+          <Icon icon={githubIcon} class="ui-icon" aria-hidden="true" />
+          GitHub
+        </Button>
+      {/if}
     </nav>
     <footer class="workspace-sidebar-footer">
       <WorkspaceBrand />
@@ -304,16 +314,18 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
   <div class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)]">
     <header class="box-border flex min-h-(--ui-toolbar-height) items-center justify-between gap-[0.45rem] bg-toolbar px-[0.9rem] py-[0.35rem]">
       <strong class="text-[0.95rem]">Settings</strong>
-      <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350}
-        class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
-        onselect={value => void afterSettingsSave(() => scope = value)}>
-        {#snippet icon()}
-          {@render scopeIcon(scope !== "")}
-        {/snippet}
-        {#snippet optionIcon(choice)}
-          {@render scopeIcon(choice.value !== "")}
-        {/snippet}
-      </Picker>
+      {#if !showGitHub}
+        <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350}
+          class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
+          onselect={value => void afterSettingsSave(() => scope = value)}>
+          {#snippet icon()}
+            {@render scopeIcon(scope !== "")}
+          {/snippet}
+          {#snippet optionIcon(choice)}
+            {@render scopeIcon(choice.value !== "")}
+          {/snippet}
+        </Picker>
+      {/if}
     </header>
     <div class="min-w-0 overflow-auto overscroll-none [scrollbar-gutter:stable]">
       <section class="mx-auto box-border max-w-[54rem] px-6 py-[1.7rem] compact:px-[0.7rem]" aria-labelledby="settings-section-title">
@@ -388,6 +400,9 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
             {/key}
           {/if}
           {#if scope === ""}{@render updates?.()}{/if}
+        {:else if showGitHub}
+          <h1 id="settings-section-title" class="m-0 mbe-[1.3rem] text-[1.6rem] tracking-tight">GitHub</h1>
+          {@render github?.()}
         {:else}
           <h1 id="settings-section-title" class="m-0 text-[1.6rem] tracking-tight">File categories</h1>
           <p class={description}>Assign changed files to categories using glob patterns.</p>
@@ -404,18 +419,20 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
             {/key}
           {/if}
         {/if}
-        {#if error}
-          <p class={errorMessage} role="alert">{error}</p>
-        {:else if !canConfigureReview}
-          <p class={description}>Add the main checkout to configure this project's settings.</p>
-        {:else if !currentSettings}
-          <p class={description} role="status">Loading settings…</p>
-        {/if}
-        {#if tier?.error}
-          <p class={errorMessage} role="alert">{tier.error}</p>
-        {/if}
-        {#if checkout !== null && currentSettings?.global.error}
-          <p class={errorMessage} role="alert">{currentSettings.global.error}</p>
+        {#if !showGitHub}
+          {#if error}
+            <p class={errorMessage} role="alert">{error}</p>
+          {:else if !canConfigureReview}
+            <p class={description}>Add the main checkout to configure this project's settings.</p>
+          {:else if !currentSettings}
+            <p class={description} role="status">Loading settings…</p>
+          {/if}
+          {#if tier?.error}
+            <p class={errorMessage} role="alert">{tier.error}</p>
+          {/if}
+          {#if checkout !== null && currentSettings?.global.error}
+            <p class={errorMessage} role="alert">{currentSettings.global.error}</p>
+          {/if}
         {/if}
       </section>
     </div>
