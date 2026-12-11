@@ -19,12 +19,14 @@ injectWorkspacePackages: true
 
 # svelte-check 4 requires TypeScript 6 for its default CLI mode.
 packageExtensions:
-  svelte-check@4.7.8:
+  svelte-check@4.7.9:
     dependencies:
       typescript: "6.0.3"
 
 overrides:
-  "svelte-check@4.7.8>typescript:peer": "-"
+  "svelte-check@4.7.9>typescript:peer": "-"
+
+saveExact: true
 
 minimumReleaseAge: 1440
 minimumReleaseAgeStrict: true
