@@ -79,20 +79,46 @@ async fn register_project(
     handle: AppHandle,
     app: State<'_, Application>,
 ) -> Result<Option<Registration>, String> {
-    let Some(folder) = handle
+    pick_project_folder(&handle, "Select a Git checkout")?
+        .map(|checkout| app.register_project(&checkout))
+        .transpose()
+}
+
+fn pick_project_folder(handle: &AppHandle, title: &str) -> Result<Option<PathBuf>, String> {
+    handle
         .dialog()
         .file()
-        .set_title("Select a Git checkout")
+        .set_title(title)
         .blocking_pick_folder()
-    else {
-        return Ok(None);
-    };
-    let checkout = folder
-        .into_path()
-        .map_err(|error| format!("Cannot open checkout: {error}"))?
-        .canonicalize()
-        .map_err(|error| format!("Cannot open checkout: {error}"))?;
-    app.register_project(&checkout).map(Some)
+        .map(|folder| {
+            folder
+                .into_path()
+                .map_err(|error| format!("Cannot open folder: {error}"))?
+                .canonicalize()
+                .map_err(|error| format!("Cannot open folder: {error}"))
+        })
+        .transpose()
+}
+
+#[tauri::command]
+async fn pick_clone_destination(handle: AppHandle) -> Result<Option<PathBuf>, String> {
+    pick_project_folder(&handle, "Select a destination folder")
+}
+
+#[tauri::command]
+async fn clone_project(
+    handle: AppHandle,
+    source: String,
+    parent: PathBuf,
+    name: String,
+) -> Result<Registration, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .state::<Application>()
+            .clone_project(&source, &parent, &name)
+    })
+    .await
+    .map_err(|error| format!("Cannot clone repository: {error}"))?
 }
 
 #[tauri::command]
@@ -519,6 +545,8 @@ pub fn run() {
             github::github_open_device_page,
             github::github_open_on_web,
             github::github_repositories,
+            github::github_add_project,
+            github::github_project_repository,
             github::pulls::github_pulls,
             github::pulls::github_open_pull,
             github::pulls::github_viewed,
@@ -534,6 +562,8 @@ pub fn run() {
             rename_project,
             checkout_home_prefix,
             register_project,
+            pick_clone_destination,
+            clone_project,
             open_worktree,
             watch_worktree,
             refresh_worktree_head,

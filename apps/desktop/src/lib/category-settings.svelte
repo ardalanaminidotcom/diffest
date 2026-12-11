@@ -29,14 +29,15 @@ interface Properties {
   onsavefetchinterval(projectId: number | null, seconds: number | null, version: string): Promise<void>;
   updates?: Snippet;
   github?: Snippet;
+  initialSection?: "general" | "github";
 }
 
 let {
   projects, drafts, sidebarWidth, onback, onsaved, updates, github,
-  onsavefetchinterval,
+  onsavefetchinterval, initialSection = "general",
 }: Properties = $props();
 let scope = $state("");
-let section = $state<"general" | "categories" | "github">("general");
+let section = $state<"general" | "categories" | "github">(untrack(() => initialSection));
 const checkout = $derived(projects.find(project => project.id.toString() === scope)?.mainCheckout ?? null);
 const canConfigureReview = $derived(scope === "" || checkout !== null);
 
@@ -60,7 +61,11 @@ const tier = $derived(checkout === null ? currentSettings?.global : currentSetti
 const showGeneral = $derived(section === "general");
 const showGitHub = $derived(section === "github");
 
-onMount(() => generalButton?.focus({ preventScroll: true }));
+let githubButton = $state<HTMLButtonElement>();
+onMount(() => {
+  const initialButton = initialSection === "github" ? githubButton : generalButton;
+  initialButton?.focus({ preventScroll: true });
+});
 
 async function load(mainCheckout: string | null): Promise<void> {
   const request = ++pendingRead;
@@ -295,7 +300,7 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
         File categories
       </Button>
       {#if github}
-        <Button variant="row" class={navButton} aria-current={showGitHub ? "page" : undefined}
+        <Button variant="row" class={navButton} bind:element={githubButton} aria-current={showGitHub ? "page" : undefined}
           disabled={saving} onclick={() => afterSettingsSave(() => section = "github")}>
           <Icon icon={githubIcon} class="ui-icon" aria-hidden="true" />
           GitHub

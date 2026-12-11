@@ -1,5 +1,6 @@
 pub mod pulls;
 
+use diffest_core::{Application, Project};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -622,4 +623,37 @@ pub async fn github_repositories(
 ) -> Result<Vec<Repository>> {
     let credentials = github.session(account_id).await?;
     github.repositories(&credentials.access_token).await
+}
+
+#[tauri::command]
+pub async fn github_add_project(
+    github: State<'_, GitHub>,
+    app: State<'_, Application>,
+    account_id: u64,
+    repository: Repository,
+) -> Result<Project> {
+    let session = github.session(account_id).await?;
+    github
+        .verify_repository(&session.access_token, &repository)
+        .await?;
+    app.register_github_project(account_id, repository.id, &repository.full_name)
+        .map_err(|_| GitHubError::new("Cannot save this GitHub repository in Projects."))
+}
+
+#[tauri::command]
+pub async fn github_project_repository(
+    github: State<'_, GitHub>,
+    account_id: u64,
+    repository_id: u64,
+) -> Result<Repository> {
+    let session = github.session(account_id).await?;
+    github
+        .repositories(&session.access_token)
+        .await?
+        .into_iter()
+        .find(|repository| repository.id == repository_id)
+        .ok_or(GitHubError {
+            kind: "repository_access",
+            message: ACCESS_ERROR,
+        })
 }

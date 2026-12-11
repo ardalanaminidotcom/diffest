@@ -13,6 +13,7 @@ interface GitHubRepository {
 }
 
 interface GitHubProject {
+  projectId: number;
   account: GitHubAccount;
   repository: GitHubRepository;
   number: number | null;
@@ -99,7 +100,12 @@ function parseGitHubPullUrl(input: string): {
     : null;
 }
 
-export { githubError, githubSessionExpired, parseGitHubPullUrl, sameGitHubRevision };
+function parseGitHubRepositoryUrl(input: string): string | null {
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/?(?:[?#].*)?$/iu.exec(input.trim());
+  return match?.[1]?.replace(/\.git$/iu, "") ?? null;
+}
+
+export { githubError, githubSessionExpired, parseGitHubPullUrl, parseGitHubRepositoryUrl, sameGitHubRevision };
 export type {
   GitHubAccount, GitHubDeviceCode, GitHubDevicePoll, GitHubProject, GitHubPull, GitHubRepository, GitHubReview,
   GitHubViewedState,

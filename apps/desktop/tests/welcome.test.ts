@@ -1,4 +1,4 @@
-import type { GitHubReview } from "../src/lib/github.js";
+import type { GitHubDevicePoll, GitHubReview } from "../src/lib/github.js";
 import type { GitFetchSettings } from "../src/lib/project-fetch.js";
 import type { CommitHistoryPage } from "../src/lib/revisions.js";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -59,6 +59,7 @@ const checkUpdate = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: checkUpdate }));
 
 const revisionCommands = vi.fn();
+const githubProjectIdOffset = 100;
 const githubCommands = vi.fn();
 const fixtureCategories = new Map<unknown, string>([["after.txt", "Tests"], ["pnpm-lock.yaml", "Generated"]]);
 const layoutCommands = vi.fn();
@@ -132,6 +133,28 @@ beforeEach(() => {
     projectSeconds: {},
   });
   vi.mocked(invoke).mockImplementation(async (command, parameters) => {
+    if (command === "github_add_project") {
+      await githubCommands(command, parameters);
+      const repository: unknown = parameters && "repository" in parameters ? parameters.repository : null;
+      const accountId: unknown = parameters && "accountId" in parameters ? parameters.accountId : null;
+      if (typeof accountId !== "number") throw new TypeError("Missing GitHub account ID");
+      if (!repository || typeof repository !== "object") throw new Error("Missing GitHub repository");
+      if (!("id" in repository) || typeof repository.id !== "number") throw new Error("Missing repository ID");
+      if (!("fullName" in repository) || typeof repository.fullName !== "string") throw new Error("Missing name");
+      return {
+        id              : repository.id + githubProjectIdOffset,
+        name            : repository.fullName.split("/").at(-1),
+        githubRepository: {
+          accountId,
+          id      : repository.id,
+          fullName: repository.fullName,
+        },
+        mainCheckout : null,
+        worktrees    : [],
+        worktreeError: null,
+        pinPosition  : null,
+      };
+    }
     if (command.startsWith("github_")) return githubCommands(command, parameters);
     if (command === "desktop_updates_enabled") return updatesEnabled;
     if (command === "restart_after_update" || command === "show_after_failed_update") return null;
@@ -418,6 +441,17 @@ function githubButton(target: ParentNode, label: string): HTMLButtonElement {
   return button;
 }
 
+async function chooseAddProject(target: HTMLElement, value: string): Promise<void> {
+  const trigger = await vi.waitFor(() => {
+    const button = element(target, '#projects button[aria-label="Add Project"]');
+    expect(button.getAttribute("aria-disabled")).toBe("false");
+    return button;
+  });
+  trigger.click();
+  const option = await vi.waitFor(() => element(target, `#add-project-options:not([hidden]) button[value='${ value }']`));
+  option.click();
+}
+
 async function openGitHubSettings(target: HTMLElement): Promise<HTMLElement> {
   element(target, "#projects button[title=Settings]").click();
   const settings = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
@@ -490,14 +524,15 @@ const githubReview: GitHubReview = {
 };
 
 async function browseGitHub(target: HTMLElement): Promise<void> {
-  const browse = await vi.waitFor(() => element(target, "[aria-label='GitHub repositories']"));
-  if (browse.getAttribute("aria-expanded") !== "true") browse.click();
+  await chooseAddProject(target, "github");
   await vi.waitFor(() => element(target, "[aria-label='Authorized repositories']"));
 }
 
 async function openGitHubRepository(target: HTMLElement, name = githubRepository.fullName): Promise<void> {
   await browseGitHub(target);
-  element(target, `[aria-label='Authorized repositories'] button[title='${ name }']`).click();
+  element(target, `[aria-label='Authorized repositories'] label[title='${ name }'] input`).click();
+  flushSync();
+  githubButton(element(target, "dialog"), "Add repository").click();
   await vi.waitFor(() => expect(element(target, "#changed-files").textContent).toContain("Search open PRs"));
 }
 
@@ -515,28 +550,39 @@ it("opens an authorized GitHub repository in PRs without a checkout", async () =
   let authorized = true;
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return githubAccount;
-    if (command === "github_repositories") return authorized ? [githubRepository] : [];
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_project_repository") {
+      if (!authorized) throw new Error("This repository is outside your GitHub App access.");
+      return githubRepository;
+    }
     if (command === "github_pulls") return [anotherPull];
     return null;
   });
 
   const target = render();
-  const search = await vi.waitFor(() => element(target, "[aria-label='GitHub repositories']"));
-  search.click();
-  const repository = await vi.waitFor(() => element(target, "button[title='acme/widgets']"));
-  repository.click();
+  await openGitHubRepository(target);
   await vi.waitFor(() => expect(element(target, "#changed-files").textContent).toContain("Fix the gadget"));
   expect(element(target, "#changed-files").textContent).toContain("Draft");
+  const row = "#projects #project-open-110";
+  expect(element(target, row).getAttribute("aria-current")).toBe("true");
+  expect(element(target, `${ row } small`).textContent).toBe("acme/widgets");
+  const badge = element(target, "#projects [role=img][aria-label='GitHub repository']");
+  expect(badge.title).toBe("acme/widgets");
+  expect(target.textContent).not.toContain("Browse GitHub");
   expect(revisionCommands.mock.calls.some(([command]) => command === "open_worktree")).toBe(false);
 
   githubButton(target, "Close project").click();
   await vi.waitFor(() => expect(target.querySelector("#changed-files")).toBeNull());
-  element(target, `#projects button[title='${ githubRepository.fullName }']`).click();
+  element(target, row).click();
   await vi.waitFor(() => expect(element(target, "#changed-files").textContent).toContain("Fix the gadget"));
+  githubButton(target, "Close project").click();
+  await vi.waitFor(() => expect(target.querySelector("#changed-files")).toBeNull());
   authorized = false;
-  search.click();
-  await vi.waitFor(() => expect(target.textContent).toContain("A recent repository is no longer authorized"));
-  expect(target.querySelector(`#projects button[title='${ githubRepository.fullName }']`)).toBeNull();
+  element(target, row).click();
+  await vi.waitFor(() => {
+    expect(element(target, "[role=alert]").textContent).toContain("outside your GitHub App access");
+  });
+  expect(element(target, row).textContent).toContain("widgets");
 });
 
 it("manages GitHub in Settings and browses repositories from Projects", async () => {
@@ -580,6 +626,7 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
       const repository = account?.id === nextAccount.id ? otherGithubRepository : githubRepository;
       return [repository];
     }
+    if (command === "github_pulls") return [];
     if (command === "github_sign_out") account = null;
     return null;
   });
@@ -597,23 +644,83 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
   await browseGitHub(target);
   expect(projects.textContent).not.toContain("Switch account");
   expect(projects.textContent).not.toContain("Sign out");
+  element(target, "[aria-label='Authorized repositories'] label[title='acme/widgets'] input").click();
+  flushSync();
+  githubButton(element(target, "dialog"), "Add repository").click();
+  await vi.waitFor(() => expect(element(projects, "#project-open-110").textContent).toContain("acme/widgets"));
 
   const accountSettings = await openGitHubSettings(target);
   expect(accountSettings.textContent).toContain("@reviewer");
   githubButton(accountSettings, "Switch account").click();
   await vi.waitFor(() => expect(accountSettings.textContent).toContain("@work-reviewer"));
+  expect(projects.querySelector("#project-open-110")).toBeNull();
   element(accountSettings, "button[aria-label='Back to Review']").click();
   await vi.waitFor(() => expect(accountSettings.isConnected).toBe(false));
   await browseGitHub(target);
   const catalog = element(target, "[aria-label='Authorized repositories']");
   expect(catalog.textContent).toContain(otherGithubRepository.fullName);
   expect(target.textContent).not.toContain(githubRepository.fullName);
+  githubButton(element(target, "dialog"), "Cancel").click();
 
   const signOutSettings = await openGitHubSettings(target);
   githubButton(signOutSettings, "Sign out").click();
   await vi.waitFor(() => expect(githubButton(signOutSettings, "Connect GitHub")).toBeTruthy());
   expect(signOutSettings.textContent).not.toContain("@work-reviewer");
-  expect(projects.querySelector("[aria-label='GitHub repositories']")).toBeNull();
+  element(signOutSettings, "button[aria-label='Back to Review']").click();
+  await vi.waitFor(() => expect(signOutSettings.isConnected).toBe(false));
+  await chooseAddProject(target, "github");
+  githubButton(element(target, "dialog"), "Open GitHub Settings").click();
+  await vi.waitFor(() => expect(element(target, "main[aria-label=Settings] h1").textContent).toBe("GitHub"));
+});
+
+it("keeps a newly connected account when a previous account's add fails late", async () => {
+  revisionCommands.mockResolvedValue([]);
+  const nextAccount = {
+    id   : 457,
+    login: "next-reviewer",
+  };
+  const authorize = Promise.withResolvers<GitHubDevicePoll>();
+  const adding = Promise.withResolvers<null>();
+  const device = {
+    attempt : 1,
+    userCode: "ABCD-1234",
+    interval: 0.01,
+  };
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_begin_sign_in") return device;
+    if (command === "github_poll_sign_in") return authorize.promise;
+    if (command === "github_repositories") {
+      const repository = parameters.accountId === nextAccount.id ? otherGithubRepository : githubRepository;
+      return [repository];
+    }
+    if (command === "github_add_project") return adding.promise;
+    return null;
+  });
+
+  const target = render();
+  const settings = await openGitHubSettings(target);
+  await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
+  githubButton(settings, "Switch account").click();
+  await vi.waitFor(() => element(settings, "[aria-label='GitHub device code']"));
+  element(settings, "button[aria-label='Back to Review']").click();
+  await vi.waitFor(() => expect(settings.isConnected).toBe(false));
+  await browseGitHub(target);
+
+  const dialog = element(target, "dialog");
+  element(dialog, "label[title='acme/widgets'] input").click();
+  flushSync();
+  githubButton(dialog, "Add repository").click();
+  await vi.waitFor(() => expect(githubCommands).toHaveBeenCalledWith("github_add_project", expect.anything()));
+  authorize.resolve({
+    status : "connected",
+    account: nextAccount,
+  });
+  await vi.waitFor(() => element(dialog, "label[title='acme/gadgets'] input"));
+  adding.reject(Object.assign(new Error("GitHub session expired"), { kind: "session_expired" }));
+  await vi.waitFor(() => expect(githubButton(dialog, "Cancel").disabled).toBe(false));
+  expect(dialog.textContent).toContain(otherGithubRepository.fullName);
+  expect(dialog.textContent).not.toContain("Open GitHub Settings");
 });
 
 it("searches authorized repositories and opens a pull request from its GitHub URL", async () => {
@@ -627,23 +734,20 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
   });
   const target = render();
   await browseGitHub(target);
-  githubField(target, "Search repositories", "ACME/gadg");
+  const searchLabel = "Search repositories or paste a GitHub URL";
+  githubField(target, searchLabel, "ACME/gadg");
   const catalog = element(target, "[aria-label='Authorized repositories']");
   expect(catalog.textContent).toContain(otherGithubRepository.fullName);
   expect(catalog.textContent).not.toContain(githubRepository.fullName);
 
-  githubField(target, "Pull request URL", "https://example.com/acme/widgets/pull/42");
-  githubButton(target, "Open pull request").click();
-  await vi.waitFor(() => {
-    expect(element(target, "[role='alert']").textContent).toContain("Enter a GitHub pull request URL");
-  });
-  githubField(target, "Pull request URL", "https://github.com/acme/private/pull/42");
-  githubButton(target, "Open pull request").click();
+  githubField(target, searchLabel, "https://github.com/acme/gadgets?tab=readme-ov-file#example");
+  expect(githubButton(element(target, "dialog"), "Add repository").disabled).toBe(false);
+  githubField(target, searchLabel, "https://github.com/acme/private/pull/42");
   await vi.waitFor(() => {
     expect(element(target, "[role='alert']").textContent).toContain("outside your GitHub App access");
   });
-  githubField(target, "Pull request URL", "https://github.com/ACME/widgets/pull/42/files#diff-1");
-  githubButton(target, "Open pull request").click();
+  githubField(target, searchLabel, "https://github.com/ACME/widgets/pull/42/files#diff-1");
+  githubButton(element(target, "dialog"), "Add and open pull request").click();
   await vi.waitFor(() => expect(target.textContent).toContain(githubReview.description));
   expect(element(target, "a[href='https://github.com/acme/widgets/pull/42']").textContent).toBe("Open on GitHub");
   expect(target.textContent).toContain("@contributor");
@@ -2000,7 +2104,7 @@ it("returns to the welcome screen after removing the last project and lets it be
     expect(target.querySelector("#worktree-picker")).toBeNull();
   });
 
-  element(target, 'button[aria-label="Add Project"]').click();
+  await chooseAddProject(target, "local");
   await vi.waitFor(() => expect(element(target, projectRow).getAttribute("aria-current")).toBe("true"));
   expect(target.querySelector('button[aria-label="Undo project removal"]')).toBeNull();
 });
@@ -2645,6 +2749,95 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   });
 });
 
+it("tries the next pinned repository when the first is inaccessible after removing a checkout", async () => {
+  const remoteProjects = [githubRepository, otherGithubRepository].map((repository, pinPosition) => ({
+    id              : repository.id,
+    name            : repository.fullName.split("/").at(-1),
+    githubRepository: {
+      accountId: githubAccount.id,
+      id       : repository.id,
+      fullName : repository.fullName,
+    },
+    pinPosition,
+    mainCheckout : null,
+    worktrees    : [],
+    worktreeError: null,
+  }));
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [project, ...remoteProjects];
+    if (command === "open_worktree") return revisions;
+    return null;
+  });
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_project_repository") {
+      if (parameters.repositoryId === githubRepository.id) throw new Error("No GitHub access");
+      return otherGithubRepository;
+    }
+    if (command === "github_pulls") return [anotherPull];
+    return null;
+  });
+
+  const target = render();
+  const checkout = await vi.waitFor(() => element(target, "#project-open-1"));
+  checkout.click();
+  await vi.waitFor(() => expect(checkout.getAttribute("aria-current")).toBe("true"));
+  projectAction(target, "demo", "remove");
+  const next = `#project-open-${ otherGithubRepository.id }`;
+  await vi.waitFor(() => expect(element(target, next).getAttribute("aria-current")).toBe("true"));
+  expect(target.querySelector("#project-open-1")).toBeNull();
+  expect(githubCommands).toHaveBeenCalledWith("github_project_repository", {
+    accountId   : githubAccount.id,
+    repositoryId: githubRepository.id,
+  });
+});
+
+it("clones into the chosen folder and adds the checkout to the Projects list", async () => {
+  const registered = {
+    ...project,
+    githubRepository: { fullName: "acme/demo" },
+  };
+  const source = "https://github.com/acme/demo.git";
+  let failClone = true;
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [];
+    if (command === "pick_clone_destination") return "/tmp";
+    if (command === "clone_project") {
+      if (failClone) throw new Error("Could not clone repository");
+      return {
+        project : registered,
+        checkout: main.path,
+      };
+    }
+    if (command === "open_worktree") return revisions;
+    return null;
+  });
+
+  const target = render();
+  await chooseAddProject(target, "clone");
+  const dialog = await vi.waitFor(() => element(target, "dialog"));
+  githubField(dialog, "Git URL", source);
+  expect(githubButton(dialog, "Clone and add").disabled).toBe(true);
+  githubButton(dialog, "Choose folder…").click();
+  await vi.waitFor(() => expect(element(dialog, "code").textContent).toBe("/tmp/demo"));
+  githubButton(dialog, "Clone and add").click();
+  await vi.waitFor(() => expect(element(dialog, "[role=alert]").textContent).toContain("Could not clone repository"));
+  expect(target.querySelector(projectRow)).toBeNull();
+
+  failClone = false;
+  githubButton(dialog, "Clone and add").click();
+  await vi.waitFor(() => expect(element(target, projectRow).getAttribute("aria-current")).toBe("true"));
+  expect(revisionCommands).toHaveBeenCalledWith("clone_project", {
+    source,
+    parent: "/tmp",
+    name  : "demo",
+  });
+  expect(revisionCommands).toHaveBeenCalledWith("open_worktree", { checkout: main.path });
+  expect(element(target, `${ projectRow } small`).textContent).toBe(main.path);
+  const badge = element(target, "#projects [role=img][aria-label='GitHub repository']");
+  expect(badge.title).toBe("acme/demo");
+});
+
 it("opens the added checkout, switches worktrees, and shows size changes only for binary patches", async () => {
   const previousPathBytes = Array.from("beforeÿ.txt", character => character.codePointAt(0));
   const commands = revisionCommands;
@@ -2701,7 +2894,7 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
     expect(target.querySelector<HTMLButtonElement>(addProjectButton)?.disabled).toBe(false);
   });
 
-  element(target, addProjectButton).click();
+  await chooseAddProject(target, "local");
   flushSync();
   await vi.waitFor(() => {
     expect(commands).toHaveBeenCalledTimes(2);
@@ -2710,7 +2903,7 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
   expect(invoke).toHaveBeenLastCalledWith("register_project");
   expect(target.querySelector(projectRow)).toBeNull();
   expect(target.querySelector("[role='alert']")).toBeNull();
-  element(target, addProjectButton).click();
+  await chooseAddProject(target, "local");
   await vi.waitFor(() => {
     expect(element(target, "#worktree-picker").textContent).toContain("demo-worktree");
   });
@@ -2808,7 +3001,7 @@ it("reopens a registered project and reports a comparison error", async () => {
     expect(target.querySelector("#base")).toBeTruthy();
   });
   expect(target.textContent).toContain("Checkout is missing");
-  element(target, "#projects button[aria-label='Add Project']").click();
+  await chooseAddProject(target, "local");
   await vi.waitFor(() => {
     expect(element(target, "#branch-picker").textContent).toContain("Detached HEAD");
   });

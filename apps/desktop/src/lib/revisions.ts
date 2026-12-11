@@ -5,6 +5,17 @@ interface Worktree {
   branch: string | null;
 }
 
+interface SavedGitHubRepository {
+  id: number;
+  accountId: number;
+  fullName: string;
+}
+
+interface CheckoutGitHubRepository {
+  fullName: string;
+  id?: never;
+}
+
 interface Project {
   id: number;
   name: string;
@@ -13,6 +24,7 @@ interface Project {
   worktrees: Worktree[];
   worktreeError: string | null;
   pinPosition: number | null;
+  githubRepository?: SavedGitHubRepository | CheckoutGitHubRepository;
 }
 
 interface Registration {
@@ -129,6 +141,14 @@ interface RangeBranchGroup {
   }>;
 }
 
+function isGitHubOnlyProject(project: Project): project is Project & { githubRepository: SavedGitHubRepository; } {
+  return typeof project.githubRepository?.id === "number";
+}
+
+function canOpenProject(project: Project): boolean {
+  return project.worktrees.length > 0 || isGitHubOnlyProject(project);
+}
+
 export function rangeBranchChoices(revisions: Revisions): RangeBranchGroup[] {
   const remotes = [...revisions.remoteBranches, ...revisions.syncedRemoteBranches ?? []];
   return [
@@ -158,6 +178,8 @@ export function rangeBranchChoices(revisions: Revisions): RangeBranchGroup[] {
     },
   ].filter(group => group.choices.length);
 }
+
+export { canOpenProject, isGitHubOnlyProject };
 
 export type {
   ChangedFile,

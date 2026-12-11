@@ -1,26 +1,10 @@
 <script lang="ts">
-import type { GitHubProject } from "../lib/github.js";
-import type {
-  ChangedFile,
-  CommitHistoryPage,
-  CommitHistoryWindow,
-  CommitReviewProgress,
-  Comparison,
-  ComparisonSession,
-  ComparisonUpdate,
-  DiffLayout,
-  Project,
-  Registration,
-  ReviewSelection,
-  ReviewTab,
-  Revisions,
-  StageWorktreePatchResult,
-  WorktreePatch,
-} from "../lib/revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import downloadIcon from "@iconify-icons/lucide/download";
+import folderOpen from "@iconify-icons/lucide/folder-open";
 import gitBranch from "@iconify-icons/lucide/git-branch";
 import gitCommitHorizontal from "@iconify-icons/lucide/git-commit-horizontal";
+import githubIcon from "@iconify-icons/lucide/github";
 import panelLeft from "@iconify-icons/lucide/panel-left";
 import panelRight from "@iconify-icons/lucide/panel-right";
 import plus from "@iconify-icons/lucide/plus";
@@ -44,9 +28,12 @@ import { type FileDetails, fileDetailsSource, fileSizeChange } from "../lib/file
 import { directoryTree, hierarchyOrder } from "../lib/file-hierarchy.js";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { GitHubConnection } from "../lib/github-connection.svelte.js";
-import GitHubProjects from "../lib/github-projects.svelte";
 import GitHubReview from "../lib/github-review.svelte";
+import {
+  type GitHubAccount, type GitHubProject, type GitHubRepository, githubError, githubSessionExpired,
+} from "../lib/github.js";
 import { parseReviewPatch } from "../lib/patch.js";
+import ProjectAddDialog from "../lib/project-add-dialog.svelte";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
 import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
@@ -55,6 +42,25 @@ import ReviewSelector from "../lib/review-selector.svelte";
 import { type ReviewSession, ReviewSessions, availableReviewRange } from "../lib/review-session.js";
 import ReviewStream from "../lib/review-stream.svelte";
 import { getReviewWorkerPool } from "../lib/review-worker-pool.js";
+import {
+  type ChangedFile,
+  type CommitHistoryPage,
+  type CommitHistoryWindow,
+  type CommitReviewProgress,
+  type Comparison,
+  type ComparisonSession,
+  type ComparisonUpdate,
+  type DiffLayout,
+  type Project,
+  type Registration,
+  type ReviewSelection,
+  type ReviewTab,
+  type Revisions,
+  type StageWorktreePatchResult,
+  type WorktreePatch,
+  canOpenProject,
+  isGitHubOnlyProject,
+} from "../lib/revisions.js";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
 import { type Theme, watchTheme } from "../lib/theme.js";
 import Button from "../lib/ui/button.svelte";
@@ -63,6 +69,27 @@ import Picker from "../lib/ui/picker.svelte";
 import WindowTitleBar from "../lib/window-title-bar.svelte";
 import WorkspaceBrand from "../lib/workspace-brand.svelte";
 import WorktreePicker from "../lib/worktree-picker.svelte";
+
+const addProjectOptions = [
+  {
+    value : "local",
+    label : "Add a local project",
+    detail: "Open an existing Git checkout",
+    icon  : folderOpen,
+  },
+  {
+    value : "github",
+    label : "Add a GitHub repository",
+    detail: "Review pull requests without cloning",
+    icon  : githubIcon,
+  },
+  {
+    value : "clone",
+    label : "Clone a Git repository",
+    detail: "Create a local copy from a Git URL",
+    icon  : downloadIcon,
+  },
+];
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 type OpenReview
@@ -120,9 +147,19 @@ let checkoutHomePrefix = $state<string | null>(null);
 let activeCheckout = $state("");
 let activeProjectId = $state<number | null>(null);
 let githubProject = $state.raw<GitHubProject | null>(null);
+const selectedProjectId = $derived(githubProject?.projectId ?? activeProjectId);
 const githubConnection = new GitHubConnection(() => {
   githubProject = null;
+  projectAnnouncement = "";
+  if (projectUndo && isGitHubOnlyProject(projectUndo.project)) projectUndo = null;
 });
+
+function projectIsVisible(project: Project): boolean {
+  return !isGitHubOnlyProject(project) || project.githubRepository.accountId === githubConnection.account?.id;
+}
+
+const visibleProjects = $derived(projects.filter(projectIsVisible));
+const checkoutProjects = $derived(projects.filter(project => !isGitHubOnlyProject(project)));
 const reviewSessions = new ReviewSessions();
 let reviewRestoreIncomplete = $state(false);
 let restoredRangeAfterFetch = $state.raw<ReviewSelection | null>(null);
@@ -284,6 +321,9 @@ let preferredFilesWidth = $state(filesDefaultWidth);
 const projectsWidth = $derived(Math.min(preferredProjectsWidth, projectsMaxWidth));
 const filesWidth = $derived(Math.min(preferredFilesWidth, filesMaxWidth));
 let settingsOpen = $state(false);
+let settingsSection = $state<"general" | "github">("general");
+let addProjectDialog = $state<"github" | "clone" | null>(null);
+let addProjectButton = $state<HTMLButtonElement>();
 let theme = $state<Theme>("system");
 let settingsFileIndex: number | null = null;
 const drafts: Record<string, CategoryRuleDraft | null> = {};
@@ -468,9 +508,10 @@ async function loadGitFetchSettings(): Promise<void> {
   }
 }
 
-function openSettings(): void {
+function openSettings(section: "general" | "github" = "general"): void {
   if (!gitFetchSettings && gitFetchSettingsError) void loadGitFetchSettings();
   settingsFileIndex = files.length > 0 ? selectedIndex : null;
+  settingsSection = section;
   settingsOpen = true;
 }
 
@@ -1028,6 +1069,7 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
   const { next: nextRevisions, fetching } = opening;
   const saved = activeProjectId === projectId ? null : reviewSessions.get(projectId);
   await leaveReview();
+  githubProject = null;
   filesCollapsed = false;
   activeCheckout = checkout;
   gitActionStatus = "";
@@ -1094,37 +1136,92 @@ async function openWorktree(checkout: string, projectId: number): Promise<void> 
   await showCheckout(checkout, projectId, await readOpeningCheckout(checkout, projectId));
 }
 
-async function selectProject(...choices: Project[]): Promise<void> {
-  const candidates = choices.flatMap((project) => {
-    const saved = reviewSessions.get(project.id);
-    const remembered = project.worktrees.find(item => item.path === saved?.checkout);
-    const checkouts = new Set([remembered?.path, project.mainCheckout, ...project.worktrees.map(item => item.path)]);
-    return [...checkouts].map(checkout => ({
-      checkout,
-      projectId: project.id,
-    }));
-  });
+async function selectLocalProject(project: Project): Promise<void> {
+  const saved = reviewSessions.get(project.id);
+  const remembered = project.worktrees.find(item => item.path === saved?.checkout);
+  const checkouts = new Set([remembered?.path, project.mainCheckout, ...project.worktrees.map(item => item.path)]);
   let openError: unknown;
-  let failedProjectId: number | null = null;
-  for (const { checkout, projectId } of candidates) {
+  for (const checkout of checkouts) {
     if (!checkout) continue;
 
     let opening: OpeningCheckout;
     try {
       // eslint-disable-next-line no-await-in-loop -- Stop after the first checkout that opens.
-      opening = await readOpeningCheckout(checkout, projectId, failedProjectId === projectId);
-    } catch (checkoutError) {
-      openError = checkoutError;
-      failedProjectId = projectId;
+      opening = await readOpeningCheckout(checkout, project.id, Boolean(openError));
+    } catch (error_) {
+      openError = error_;
       continue;
     }
-    return showCheckout(checkout, projectId, opening);
+    return showCheckout(checkout, project.id, opening);
   }
   throw openError;
 }
 
+function showGitHubProject(project: GitHubProject): void {
+  if (githubConnection.account !== project.account) return;
+
+  if (!githubProject) {
+    saveActiveReview();
+    const position = reviewStream?.filePosition(selectedIndex);
+    if (position) {
+      const index = selectedIndex;
+      positionToRestore = {
+        index,
+        ...position,
+      };
+    }
+  }
+  githubProject = project;
+  error = "";
+  filesCollapsed = false;
+  reviewSessions.opened(project.projectId);
+}
+
+async function reopenGitHubProject(projectId: number, repositoryId: number): Promise<void> {
+  const account = githubConnection.account;
+  if (!account) return;
+
+  try {
+    const repository = await invoke<GitHubRepository>("github_project_repository", {
+      accountId: account.id,
+      repositoryId,
+    });
+    showGitHubProject({
+      projectId,
+      account,
+      repository,
+      number: null,
+    });
+  } catch (error_) {
+    if (githubConnection.account !== account) return;
+    if (githubSessionExpired(error_)) githubConnection.expire();
+    throw new Error(githubError(error_), { cause: error_ });
+  }
+}
+
+async function selectProject(...choices: Project[]): Promise<void> {
+  let openError: unknown;
+  for (const project of choices) {
+    if (!projectIsVisible(project)) continue;
+
+    try {
+      if (isGitHubOnlyProject(project)) {
+        // eslint-disable-next-line no-await-in-loop -- Prefer the first available project in sidebar order.
+        await reopenGitHubProject(project.id, project.githubRepository.id);
+        if (githubProject?.projectId === project.id) return;
+      } else {
+        // eslint-disable-next-line no-await-in-loop -- Only try the next project if this one fails to open.
+        return await selectLocalProject(project);
+      }
+    } catch (error_) {
+      openError = error_;
+    }
+  }
+  if (openError) throw openError;
+}
+
 onMount(() => {
-  void githubConnection.restore();
+  const restoringGitHub = githubConnection.restore();
   void invoke<boolean>("desktop_updates_enabled").then((enabled) => {
     updatesEnabled = enabled;
     void checkForAppUpdate(false);
@@ -1151,8 +1248,11 @@ onMount(() => {
       .toSorted((first, second) => first.pinPosition - second.pinPosition)
       .map(({ id }) => id);
     const lastProject = projects.find(project => project.id === lastProjectId);
-    if (lastProject?.worktrees.length) await selectProject(lastProject);
-    else if (lastProject) error = lastProject.worktreeError ?? `Cannot reopen ${ lastProject.name }. Its worktree is unavailable.`;
+    if (!lastProject) return;
+
+    if (isGitHubOnlyProject(lastProject)) await restoringGitHub;
+    if (canOpenProject(lastProject)) await selectProject(lastProject);
+    else error = lastProject.worktreeError ?? `Cannot reopen ${ lastProject.name }. Its worktree is unavailable.`;
   });
   const timer = globalThis.setInterval(() => void checkComparisonUpdate(), comparisonUpdateInterval);
   const localTimer = globalThis.setInterval(() => {
@@ -1175,15 +1275,22 @@ onMount(() => {
   };
 });
 
-async function openProject(project: Project): Promise<void> {
+function closeGitHubProject(): void {
   githubProject = null;
-  if (project.id !== activeProjectId && project.worktrees.length > 0) await run(() => selectProject(project));
+  if (activeProjectId !== null) reviewSessions.opened(activeProjectId);
+}
+
+async function openProject(project: Project): Promise<void> {
+  if (project.id === selectedProjectId) return;
+
+  if (project.id === activeProjectId) closeGitHubProject();
+  else if (canOpenProject(project)) await run(() => selectProject(project));
 }
 
 async function openSearchResult(project: Project): Promise<boolean> {
   await openProject(project);
   await tick();
-  return activeProjectId === project.id && (projectList?.focusProject(project.id) ?? false);
+  return selectedProjectId === project.id && (projectList?.focusProject(project.id) ?? false);
 }
 
 async function renameProject(project: Project, name: string): Promise<void> {
@@ -1194,7 +1301,7 @@ async function renameProject(project: Project, name: string): Promise<void> {
       name,
     });
     project.name = savedName;
-    projectAnnouncement = `Project renamed to ${ savedName }.`;
+    if (projectIsVisible(project)) projectAnnouncement = `Project renamed to ${ savedName }.`;
   } finally {
     busy = false;
   }
@@ -1230,9 +1337,10 @@ async function clearActiveProject(): Promise<void> {
 }
 
 async function closeProject(project: Project): Promise<void> {
-  if (project.id !== activeProjectId) return;
+  if (project.id !== selectedProjectId) return;
 
-  await run(clearActiveProject);
+  if (githubProject) closeGitHubProject();
+  else await run(clearActiveProject);
   await tick();
   projectList?.focusProject(project.id);
 }
@@ -1240,27 +1348,30 @@ async function closeProject(project: Project): Promise<void> {
 async function removeProject(project: Project): Promise<void> {
   await run(async () => {
     const pinnedIndex = pinnedProjectIds.indexOf(project.id);
-    const wasActive = activeProjectId === project.id;
+    const wasActive = selectedProjectId === project.id;
     await saveProjectSidebar(pinnedProjectIds.filter(id => id !== project.id), {
       projectId: project.id,
       removed  : true,
     });
     projects = projects.filter(item => item.id !== project.id);
-    projectUndo = {
-      project,
-      pinnedIndex,
-      wasActive,
-    };
-    projectAnnouncement = `${ project.name } removed from Diffest.`;
-    if (!wasActive) return;
+    if (projectIsVisible(project)) {
+      projectUndo = {
+        project,
+        pinnedIndex,
+        wasActive,
+      };
+      projectAnnouncement = `${ project.name } removed from Diffest.`;
+    }
+    if (githubProject?.projectId === project.id) closeGitHubProject();
+    if (activeProjectId === project.id) await clearActiveProject();
+    if (!wasActive || activeProjectId !== null) return;
 
-    await clearActiveProject();
-    const ordered = new Set([...pinnedProjectIds, ...projects.map(item => item.id)]);
+    const ordered = new Set([...pinnedProjectIds, ...visibleProjects.map(item => item.id)]);
     const remaining = [...ordered].flatMap((id) => {
-      const item = projects.find(candidate => candidate.id === id);
-      return item?.worktrees.length ? [item] : [];
+      const item = visibleProjects.find(candidate => candidate.id === id);
+      return item && canOpenProject(item) ? [item] : [];
     });
-    if (remaining.length > 0) await selectProject(...remaining);
+    await selectProject(...remaining);
   });
   await tick();
   if (projectUndo?.project.id === project.id) undoProjectButton?.focus();
@@ -1286,26 +1397,59 @@ async function undoProjectRemoval(): Promise<void> {
     });
     upsertProject(project);
     projectUndo = null;
-    projectAnnouncement = `${ project.name } restored.`;
+    if (projectIsVisible(project)) projectAnnouncement = `${ project.name } restored.`;
     await loadGitFetchSettings();
-    if ((wasActive || activeProjectId === null) && project.worktrees.length > 0) await selectProject(project);
+    if ((wasActive || selectedProjectId === null) && canOpenProject(project)) await selectProject(project);
   });
   await tick();
   if (projectUndo === removal) undoProjectButton?.focus();
   else projectList?.focusActions(project.id);
 }
 
-function addProject(): void {
+function addToProjects(project: Project): void {
+  upsertProject(project);
+  if (projectUndo?.project.id === project.id) projectUndo = null;
+}
+
+async function openRegistration({ project, checkout }: Registration): Promise<void> {
+  addToProjects(project);
+  await loadGitFetchSettings();
+  await openWorktree(checkout, project.id);
+}
+
+function chooseAddProject(value: string): void {
+  if (value === "github" || value === "clone") {
+    addProjectDialog = value;
+    return;
+  }
   void run(async () => {
     const registration = await invoke<Registration | null>("register_project");
-    if (registration === null) return;
-    githubProject = null;
-    const { project } = registration;
-    upsertProject(project);
-    if (projectUndo?.project.id === project.id) projectUndo = null;
-    await loadGitFetchSettings();
-    await openWorktree(registration.checkout, project.id);
+    if (registration) await openRegistration(registration);
   });
+}
+
+async function addGitHubProject(
+  account: GitHubAccount,
+  repository: GitHubRepository,
+  number: number | null,
+): Promise<void> {
+  const project = await invoke<Project>("github_add_project", {
+    accountId: account.id,
+    repository,
+  });
+  addToProjects(project);
+  showGitHubProject({
+    projectId: project.id,
+    account,
+    repository,
+    number,
+  });
+}
+
+async function closeAddProject(): Promise<void> {
+  addProjectDialog = null;
+  await tick();
+  if (!settingsOpen) addProjectButton?.focus();
 }
 
 function reviewStatus(fileCount: number, reviewedCount: number): string {
@@ -1536,7 +1680,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {#if githubProject}
         <span class="truncate font-[650] text-foreground" title={githubProject.repository.fullName}>{githubProject.repository.fullName}</span>
         <span class="truncate text-[0.85rem] text-muted">Reviewing as @{githubProject.account.login}</span>
-        <Button variant="text" class="ms-auto" onclick={() => { githubProject = null; }}>Close project</Button>
+        <Button variant="text" class="ms-auto" onclick={closeGitHubProject}>Close project</Button>
       {:else if activeProject}
         {@const project = activeProject}
         <span class="max-w-[min(14rem,17vw)] truncate font-[650] text-foreground" title={project.name}>{project.name}</span>
@@ -1608,32 +1752,23 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] bg-surface"
       aria-label="Projects" inert={projectsCollapsed}>
       <header class="workspace-sidebar-header font-bold">
-        <ProjectSearch {projects} activeProjectId={githubProject ? null : activeProjectId} {checkoutLabel}
+        <ProjectSearch projects={visibleProjects} activeProjectId={selectedProjectId} {checkoutLabel}
           disabled={busy || projectsCollapsed || settingsOpen}
           onopen={openSearchResult} />
-        <Button variant="quiet" aria-label="Add Project" title="Add Project"
-          onclick={addProject} disabled={busy}>
-          <Icon icon={plus} class="ui-icon" aria-hidden="true" />
-        </Button>
+        <Picker id="add-project" label="Add Project" title="Add Project" iconOnly="quiet" actionMenu value=""
+          class="[&_.ui-picker-detail]:whitespace-normal" minMenuWidth={264} disabled={busy} bind:trigger={addProjectButton}
+          groups={[{ choices: addProjectOptions }]} onselect={chooseAddProject}>
+          {#snippet icon()}<Icon icon={plus} class="ui-icon" aria-hidden="true" />{/snippet}
+          {#snippet optionIcon(option)}
+            {@const icon = addProjectOptions.find(choice => choice.value === option.value)?.icon}
+            {#if icon}<Icon {icon} class="ui-icon text-muted" aria-hidden="true" />{/if}
+          {/snippet}
+        </Picker>
       </header>
       <div class="min-h-0 overflow-auto overscroll-none">
-        <ProjectList bind:this={projectList} {projects} {pinnedProjectIds} activeProjectId={githubProject ? null : activeProjectId} {busy} {checkoutLabel}
+        <ProjectList bind:this={projectList} projects={visibleProjects} {pinnedProjectIds} activeProjectId={selectedProjectId} {busy} {checkoutLabel}
           onopen={project => void openProject(project)} onclose={project => void closeProject(project)} onpins={saveProjectPins} onrename={renameProject}
           onremove={project => void removeProject(project)} />
-        {#if githubConnection.account}
-          {#key githubConnection.account}
-            <GitHubProjects account={githubConnection.account} active={githubProject}
-              onopen={project => {
-                if (!githubProject) {
-                  saveActiveReview();
-                  const position = reviewStream?.filePosition(selectedIndex);
-                  if (position) positionToRestore = { index: selectedIndex, ...position };
-                }
-                githubProject = project;
-                filesCollapsed = false;
-              }} onexpired={() => githubConnection.expire()} />
-          {/key}
-        {/if}
       </div>
       <div>
         <span class="sr-only" role="status">{projectAnnouncement}</span>
@@ -1672,7 +1807,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         ]}
           bind:element={settingsButton} title="Settings"
           aria-label={settingsAnnouncement ? "Settings, error" : "Settings"}
-          disabled={updatePhase === "installing" || updatePhase === "restart"} onclick={openSettings}>
+          disabled={updatePhase === "installing" || updatePhase === "restart"} onclick={() => openSettings()}>
           <Icon icon={settingsIcon} class="ui-icon" aria-hidden="true" />
         </Button>
       </footer>
@@ -1687,9 +1822,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   <section class={[
     "relative col-start-2 row-start-3 flex min-h-0 min-w-0 flex-col",
     !githubProject && !files.length && "overflow-auto overscroll-none",
-  ]} aria-label="Review workspace" aria-busy={!githubProject && busy}>
+  ]} aria-label="Review workspace" aria-busy={busy}>
     <span class="sr-only" aria-live="polite">{settingsAnnouncement}</span>
-    {#if error && !githubProject}
+    {#if error}
       <p class="m-0 bg-removed px-[0.85rem] py-[0.55rem] wrap-anywhere text-removed-ink" role="alert">{error}</p>
     {/if}
     {#if githubProject}
@@ -1778,8 +1913,14 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   </section>
   </main>
 </div>
+{#if addProjectDialog}
+  <ProjectAddDialog mode={addProjectDialog} account={githubConnection.account} {checkoutLabel}
+    onadd={addGitHubProject} onclone={registration => void run(() => openRegistration(registration))}
+    onclose={() => void closeAddProject()} onsettings={() => { void closeAddProject(); openSettings("github"); }}
+    onexpired={() => githubConnection.expire()} />
+{/if}
 {#if settingsOpen}
-  <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings}
+  <CategorySettings projects={checkoutProjects} {drafts} sidebarWidth={projectsWidth} initialSection={settingsSection} onback={closeSettings} onsaved={refreshReviewSettings}
     onsavefetchinterval={saveGitFetchInterval}>
     {#snippet github()}
       {#if githubConnection.device}
@@ -1795,7 +1936,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         </p>
       {:else if githubConnection.account}
         <p class="m-0 wrap-anywhere" role="status">Connected as <strong>@{githubConnection.account.login}</strong></p>
-        <p class="mt-1 mb-3 text-muted">Browse authorized repositories in Projects.</p>
+        <p class="mt-1 mb-3 text-muted">Add authorized repositories from the Projects Add menu.</p>
         <div class="flex flex-wrap gap-2">
           <Button onclick={() => void githubConnection.connect()}>Switch account</Button>
           <Button variant="text" onclick={() => void githubConnection.disconnect()}>Sign out</Button>

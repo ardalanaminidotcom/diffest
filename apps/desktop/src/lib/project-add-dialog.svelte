@@ -1,0 +1,218 @@
+<script lang="ts">
+import type { Registration } from "./revisions.js";
+import { invoke } from "@tauri-apps/api/core";
+import { onMount, untrack } from "svelte";
+import {
+  type GitHubAccount, type GitHubRepository, githubError, githubSessionExpired,
+  parseGitHubPullUrl, parseGitHubRepositoryUrl,
+} from "./github.js";
+import Button from "./ui/button.svelte";
+
+/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+interface Properties {
+  mode: "github" | "clone";
+  account: GitHubAccount | null;
+  checkoutLabel(path: string): string;
+  onadd(account: GitHubAccount, repository: GitHubRepository, number: number | null): Promise<void>;
+  onclone(registration: Registration): void;
+  onclose(): void;
+  onsettings(): void;
+  onexpired(): void;
+}
+/* eslint-enable @stylistic/key-spacing */
+
+const { mode, account, checkoutLabel, onadd, onclone, onclose, onsettings, onexpired }: Properties = $props();
+let dialog: HTMLDialogElement;
+let repositories = $state.raw<GitHubRepository[]>([]);
+let loading = $state(false);
+let pending = $state(false);
+let error = $state("");
+let disposed = false;
+let query = $state("");
+let selectedId = $state<number | null>(null);
+const pull = $derived(parseGitHubPullUrl(query));
+const pasted = $derived(pull?.repository ?? parseGitHubRepositoryUrl(query));
+const search = $derived((pasted ?? query.trim()).toLowerCase());
+const matches = $derived(repositories.filter(({ fullName }) => pasted
+  ? fullName.toLowerCase() === search
+  : fullName.toLowerCase().includes(search)));
+const selected = $derived(pasted ? matches[0] : matches.find(repository => repository.id === selectedId));
+
+let source = $state("");
+let parent = $state("");
+let choosingFolder = $state(false);
+const name = $derived.by(() => {
+  const value = source.trim()
+    .replace(/[?#].*$/u, "")
+    .replace(/\/+$/u, "");
+  const tail = value.split("/").at(-1) ?? "";
+  return (tail.split(":").at(-1) ?? "").replace(/\.git$/u, "");
+});
+const separator = $derived(parent.includes("\\") ? "\\" : "/");
+const destination = $derived(`${ parent.replace(/[\\/]+$/u, "") }${ separator }${ name }`);
+
+onMount(() => {
+  dialog.showModal();
+  return () => {
+    disposed = true;
+  };
+});
+
+async function loadRepositories(current: GitHubAccount): Promise<void> {
+  repositories = [];
+  error = "";
+  loading = true;
+  try {
+    const list = await invoke<GitHubRepository[]>("github_repositories", { accountId: current.id });
+    if (!disposed && account === current) repositories = list;
+  } catch (error_) {
+    if (disposed || account !== current) return;
+    error = githubError(error_);
+    if (githubSessionExpired(error_)) onexpired();
+  } finally {
+    if (!disposed && account === current) loading = false;
+  }
+}
+
+$effect(() => {
+  const current = account;
+  selectedId = null;
+  query = "";
+  if (mode === "github" && current) untrack(() => void loadRepositories(current));
+  else loading = false;
+});
+
+async function addRepository(event: SubmitEvent): Promise<void> {
+  event.preventDefault();
+  const current = account;
+  if (loading || pending || !current || !selected) return;
+
+  pending = true;
+  error = "";
+  try {
+    await onadd(current, selected, pull?.number ?? null);
+    if (!disposed && account === current) onclose();
+  } catch (error_) {
+    if (disposed || account !== current) return;
+    error = githubError(error_);
+    if (githubSessionExpired(error_)) onexpired();
+  } finally {
+    pending = false;
+  }
+}
+
+async function chooseFolder(): Promise<void> {
+  choosingFolder = true;
+  error = "";
+  try {
+    const selectedFolder = await invoke<string | null>("pick_clone_destination");
+    if (selectedFolder) parent = selectedFolder;
+  } catch (error_) {
+    error = String(error_);
+  } finally {
+    choosingFolder = false;
+  }
+}
+
+async function clone(event: SubmitEvent): Promise<void> {
+  event.preventDefault();
+  if (pending || choosingFolder || !name || !parent) return;
+
+  pending = true;
+  error = "";
+  try {
+    const registration = await invoke<Registration>("clone_project", {
+      source: source.trim(),
+      parent,
+      name,
+    });
+    onclose();
+    onclone(registration);
+  } catch (error_) {
+    error = String(error_);
+  } finally {
+    pending = false;
+  }
+}
+</script>
+
+<dialog bind:this={dialog} aria-labelledby="add-project-title" aria-busy={pending || loading} onclose={onclose}
+  oncancel={event => { if (pending || choosingFolder) event.preventDefault(); }}
+  class="m-auto box-border w-[27rem] max-w-[calc(100%-2rem)] rounded-lg border border-divider bg-field p-4 text-foreground shadow-lg backdrop:bg-black/30">
+  <h2 id="add-project-title" class="m-0 mb-2 text-[1.1rem]">{mode === "github" ? "Add a GitHub repository" : "Clone a Git repository"}</h2>
+  {#if mode === "github"}
+    {#if account}
+      <form id="add-project-form" class="grid gap-2" onsubmit={event => void addRepository(event)}>
+        <label class="grid gap-1">Search repositories or paste a GitHub URL
+          <input class="ui-input w-full" type="search" placeholder="owner/repository" disabled={pending}
+            bind:value={query} oninput={() => { selectedId = null; error = ""; }} />
+        </label>
+        {#if loading}
+          <p class="m-0 text-muted" role="status">Loading GitHub repositories…</p>
+        {:else if matches.length}
+          <ul class="m-0 grid max-h-52 list-none gap-0.5 overflow-auto p-0" aria-label="Authorized repositories">
+            {#each matches as repository (repository.id)}
+              <li>
+                <label class={[
+                  "ui-button ui-button-row block w-full truncate focus-within:outline-2 focus-within:outline-accent",
+                  selected?.id === repository.id ? "border-selection-border bg-selection text-accent" : "hover:bg-hover",
+                  pending ? "opacity-60" : "cursor-pointer",
+                ]} title={repository.fullName}>
+                  <input type="radio" class="sr-only" name="github-repository" value={repository.id} checked={selected?.id === repository.id}
+                    disabled={pending} onchange={() => { selectedId = repository.id; error = ""; }} />
+                  {repository.fullName}
+                </label>
+              </li>
+            {/each}
+          </ul>
+        {:else if !error}
+          <p class="m-0 text-muted" role={pasted ? "alert" : "status"}>
+            {pasted ? "This repository is outside your GitHub App access. Check the installation and your GitHub permissions."
+              : query.trim() ? "No authorized repositories match." : "No authorized repositories. Check the Diffest GitHub App installation."}
+          </p>
+        {/if}
+        {#if pull && selected}
+          <p class="m-0 text-muted">Open pull request #{pull.number} after adding this repository.</p>
+        {/if}
+      </form>
+    {:else}
+      <p class="m-0 text-muted">Connect a GitHub account to find repositories and review pull requests without cloning.</p>
+    {/if}
+  {:else}
+    <form id="add-project-form" class="grid gap-2" onsubmit={event => void clone(event)}>
+      <label class="grid gap-1">Git URL
+        <input class="ui-input w-full" type="text" required placeholder="https://github.com/owner/repository.git"
+          disabled={pending} bind:value={source} />
+      </label>
+      <div class="grid gap-1">
+        <span id="clone-destination">Destination folder</span>
+        <div class="flex gap-2">
+          <input class="ui-input min-w-0 flex-1" aria-labelledby="clone-destination" value={parent ? checkoutLabel(parent) : ""} readonly />
+          <Button disabled={pending || choosingFolder} onclick={() => void chooseFolder()}>Choose folder…</Button>
+        </div>
+      </div>
+      {#if parent && name}
+        <p class="m-0 text-muted">New checkout <code class="block wrap-anywhere">{checkoutLabel(destination)}</code></p>
+      {/if}
+    </form>
+  {/if}
+  {#if error}<p class="m-0 mt-2 wrap-anywhere text-removed-ink" role="alert">{error}</p>{/if}
+  <footer class="mt-3 flex flex-wrap justify-end gap-2 border-bs border-divider pt-2">
+    {#if mode === "github" && account}
+      {@const current = account}
+      <Button variant="text" class="me-auto" disabled={loading || pending} onclick={() => void loadRepositories(current)}>Reload repositories</Button>
+    {/if}
+    <Button disabled={pending || choosingFolder} onclick={onclose}>Cancel</Button>
+    {#if mode === "clone"}
+      <Button type="submit" form="add-project-form" variant="primary" disabled={pending || choosingFolder || !parent || !name}>
+        {pending ? "Cloning…" : "Clone and add"}
+      </Button>
+    {:else if account}
+      <Button type="submit" form="add-project-form" variant="primary" disabled={pending || loading || !selected}>
+        {pending ? "Adding…" : pull ? "Add and open pull request" : "Add repository"}
+      </Button>
+    {:else}
+      <Button variant="primary" onclick={onsettings}>Open GitHub Settings</Button>
+    {/if}
+  </footer>
+</dialog>

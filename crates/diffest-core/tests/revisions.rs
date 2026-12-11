@@ -454,6 +454,99 @@ fn adding_a_linked_checkout_selects_it_and_registers_one_project_across_restarts
 }
 
 #[test]
+fn github_repositories_share_the_sidebar_with_local_checkouts() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    git(
+        &checkout,
+        &["remote", "add", "origin", "git@github.com:acme/local.git"],
+    );
+    let database = temp.path().join("diffest.sqlite3");
+    let app = Application::new(database.clone());
+    let local = app.register_project(&checkout).unwrap().project;
+    let remote = app.register_github_project(7, 42, "acme/remote").unwrap();
+    assert_ne!(local.id, remote.id);
+    assert!(remote.main_checkout.is_none());
+    assert!(remote.last_known_checkout.is_none());
+    assert!(remote.worktrees.is_empty());
+    assert!(remote.worktree_error.is_none());
+    app.rename_project(remote.id, "Review queue").unwrap();
+    app.save_project_sidebar(&[], &[remote.id, local.id], None)
+        .unwrap();
+
+    let app = Application::new(database);
+    let projects = app.list_projects().unwrap();
+    assert_eq!(projects.len(), 2);
+    let serialized = serde_json::to_value(&projects).unwrap();
+    assert_eq!(
+        serialized[0]["githubRepository"],
+        serde_json::json!({ "fullName": "acme/local" })
+    );
+    assert_eq!(
+        serialized[1]["githubRepository"],
+        serde_json::json!({ "accountId": 7, "id": 42, "fullName": "acme/remote" })
+    );
+    assert_eq!(projects[1].name, "Review queue");
+    assert_eq!(projects[1].pin_position, Some(0));
+    app.save_project_sidebar(
+        &[remote.id, local.id],
+        &[local.id],
+        Some(ProjectVisibility {
+            project_id: remote.id,
+            removed: true,
+        }),
+    )
+    .unwrap();
+    assert_eq!(app.list_projects().unwrap().len(), 1);
+    let restored = app.register_github_project(7, 42, "acme/new-name").unwrap();
+    assert_eq!(restored.id, remote.id);
+    assert_eq!(restored.name, "Review queue");
+    assert_eq!(
+        restored.github_repository.unwrap().full_name,
+        "acme/new-name"
+    );
+    let other_account = app.register_github_project(8, 42, "acme/new-name").unwrap();
+    assert_ne!(other_account.id, restored.id);
+    assert_eq!(other_account.name, "new-name");
+}
+
+#[test]
+fn cloning_registers_a_checkout_and_preserves_existing_destinations() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = init_project(temp.path());
+    fs::write(source.join("README.md"), "cloned content").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-m", "initial"]);
+    let parent = tempfile::tempdir_in(temp.path()).unwrap();
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let source = source.to_str().unwrap();
+
+    let registered = app
+        .clone_project(source, parent.path(), "checkout")
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(registered.checkout.join("README.md")).unwrap(),
+        "cloned content"
+    );
+    assert_eq!(app.list_projects().unwrap()[0].id, registered.project.id);
+    assert!(
+        app.clone_project(source, parent.path(), "checkout")
+            .is_err()
+    );
+    assert!(
+        app.clone_project(source, parent.path(), "../elsewhere")
+            .is_err()
+    );
+    assert!(
+        app.clone_project("missing-source", parent.path(), "failed")
+            .is_err()
+    );
+    assert!(!parent.path().join("failed").exists());
+    assert!(registered.checkout.join(".git").is_dir());
+    assert_eq!(app.list_projects().unwrap().len(), 1);
+}
+
+#[test]
 fn project_sidebar_persists_pin_order_removal_and_restoration() {
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());

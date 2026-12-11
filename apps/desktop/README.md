@@ -19,7 +19,7 @@ Enable Device Flow on a test GitHub App and grant **Pull requests: Read and writ
 DIFFEST_GITHUB_CLIENT_ID=YOUR_CLIENT_ID pnpm --filter @diffest/desktop dev
 ```
 
-In **Settings → GitHub**, choose **Connect GitHub** and enter the device code in the browser. Return to Projects and open a repository from **Browse GitHub**. Open a small PR, mark a file viewed in Diffest, and confirm the change in GitHub. Unmark it in GitHub, then focus Diffest and check that progress updates. Push to the test PR and confirm the original diff stays visible until you choose **Refresh**.
+In **Settings → GitHub**, choose **Connect GitHub** and enter the device code in the browser. In Projects, choose **Add Project → Add a GitHub repository**. Search by owner or repository name, or paste a repository or pull request URL. Confirm the selection to save the repository in Projects and open its pull requests without cloning. Open a small PR, mark a file viewed in Diffest, and confirm the change in GitHub. Unmark it in GitHub, then focus Diffest and check that progress updates. Push to the test PR and confirm the original diff stays visible until you choose **Refresh**.
 
 ## Build and test
 

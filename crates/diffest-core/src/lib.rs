@@ -4,6 +4,7 @@ mod comparison_reviews;
 mod diff_layout;
 mod file_details;
 mod git;
+mod project_sources;
 mod review_sessions;
 mod reviews;
 mod settings;
@@ -13,13 +14,14 @@ pub use commit_history::CommitHistoryPage;
 pub use comparison_reviews::{ComparisonUpdate, ReviewRetention, ReviewSelection};
 pub use diff_layout::DiffLayout;
 pub use file_details::{FileDetails, FileDetailsSource};
+pub use project_sources::GitHubRepository;
 pub use review_sessions::{ReviewSession, ReviewTab, SavedReviewSessions};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
 pub use settings::GitFetchSettings;
 pub use worktree_review::{PatchSide, PatchVersion, StageWorktreePatchResult, WorktreePatch};
 
 use category_settings::{CategorySettings, SETTINGS_PATH, validate_path};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -61,6 +63,8 @@ pub struct Project {
     pub worktrees: Vec<Worktree>,
     pub worktree_error: Option<String>,
     pub pin_position: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_repository: Option<GitHubRepository>,
 }
 
 #[derive(Deserialize)]
@@ -188,7 +192,20 @@ impl Project {
             worktrees: Vec::new(),
             worktree_error,
             pin_position: None,
+            github_repository: None,
         }
+    }
+
+    fn detect_github_repository(&mut self) {
+        self.github_repository = self
+            .main_checkout
+            .as_deref()
+            .or_else(|| {
+                self.worktrees
+                    .first()
+                    .map(|worktree| worktree.path.as_path())
+            })
+            .and_then(project_sources::checkout_github_repository);
     }
 }
 
@@ -242,23 +259,9 @@ impl Application {
             project.last_known_checkout = Some(PathBuf::from(registered_main));
         }
         project.worktrees = worktrees;
+        project.detect_github_repository();
         let restore_project = || {
-            transaction.execute(
-                "DELETE FROM project_sidebar WHERE project_id = ?1 AND removed",
-                [id],
-            )?;
-            let (pin_position, name): (Option<i64>, Option<String>) = transaction.query_row(
-                "SELECT pin_position, name FROM projects
-                 LEFT JOIN project_sidebar ON project_sidebar.project_id = id
-                 LEFT JOIN project_names ON project_names.project_id = id
-                 WHERE id = ?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            project.pin_position = pin_position;
-            if let Some(name) = name {
-                project.name = name;
-            }
+            restore_project_sidebar(&transaction, &mut project)?;
             transaction.commit()
         };
         restore_project().map_err(|error| format!("Cannot register project: {error}"))?;
@@ -347,9 +350,10 @@ impl Application {
         let connection = self.connect()?;
         let read_projects = || {
             let mut query = connection.prepare(
-                "SELECT id, common_directory, main_checkout, pin_position, name
+                "SELECT id, common_directory, main_checkout, pin_position, name, account_id, repository_id, full_name
                  FROM projects LEFT JOIN project_sidebar ON project_sidebar.project_id = id
                  LEFT JOIN project_names ON project_names.project_id = id
+                 LEFT JOIN github_projects ON github_projects.project_id = id
                  WHERE NOT COALESCE(removed, 0) ORDER BY id",
             )?;
             query
@@ -360,6 +364,8 @@ impl Application {
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<i64>>(3)?,
                         row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<u64>>(5)?.zip(row.get::<_, Option<u64>>(6)?)
+                            .zip(row.get::<_, Option<String>>(7)?),
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -367,25 +373,32 @@ impl Application {
         let rows = read_projects().map_err(|error| format!("Cannot list projects: {error}"))?;
         rows.into_iter()
             .map(
-                |(id, common_directory, main_checkout, pin_position, name)| {
-                    let common_directory = Path::new(&common_directory);
-                    let mut project =
-                        match git::worktrees(common_directory, Path::new(&main_checkout)) {
-                            Ok((main_checkout, worktrees)) => {
-                                let mut project = Project::new(id, common_directory, main_checkout);
-                                project.worktrees = worktrees;
-                                project
-                            }
-                            Err(error) => {
-                                let mut project = Project::new(id, common_directory, None);
-                                project.worktree_error = Some(error);
-                                project
-                            }
-                        };
+                |(id, common_directory, main_checkout, pin_position, name, github)| {
+                    let mut project = if let Some(((account_id, repository_id), full_name)) = github {
+                        Project::github(id, account_id, repository_id, full_name)
+                    } else {
+                        let common_directory = Path::new(&common_directory);
+                        let mut project =
+                            match git::worktrees(common_directory, Path::new(&main_checkout)) {
+                                Ok((main_checkout, worktrees)) => {
+                                    let mut project =
+                                        Project::new(id, common_directory, main_checkout);
+                                    project.worktrees = worktrees;
+                                    project
+                                }
+                                Err(error) => {
+                                    let mut project = Project::new(id, common_directory, None);
+                                    project.worktree_error = Some(error);
+                                    project
+                                }
+                            };
+                        if project.main_checkout.is_none() {
+                            project.last_known_checkout = Some(PathBuf::from(main_checkout));
+                        }
+                        project.detect_github_repository();
+                        project
+                    };
                     project.pin_position = pin_position;
-                    if project.main_checkout.is_none() {
-                        project.last_known_checkout = Some(PathBuf::from(main_checkout));
-                    }
                     if let Some(name) = name {
                         project.name = name;
                     }
@@ -599,10 +612,34 @@ impl Application {
             connection.execute_batch(comparison_reviews::SCHEMA)?;
             connection.execute_batch(worktree_review::SCHEMA)?;
             connection.execute_batch(settings::SCHEMA)?;
+            connection.execute_batch(project_sources::SCHEMA)?;
             Ok::<_, rusqlite::Error>(connection)
         };
         open_database().map_err(|error| format!("Cannot open {}: {error}", self.database.display()))
     }
+}
+
+fn restore_project_sidebar(
+    transaction: &Transaction<'_>,
+    project: &mut Project,
+) -> rusqlite::Result<()> {
+    transaction.execute(
+        "DELETE FROM project_sidebar WHERE project_id = ?1 AND removed",
+        [project.id],
+    )?;
+    let (pin_position, name): (Option<i64>, Option<String>) = transaction.query_row(
+        "SELECT pin_position, name FROM projects
+         LEFT JOIN project_sidebar ON project_sidebar.project_id = id
+         LEFT JOIN project_names ON project_names.project_id = id
+         WHERE id = ?1",
+        [project.id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    project.pin_position = pin_position;
+    if let Some(name) = name {
+        project.name = name;
+    }
+    Ok(())
 }
 
 fn path_text(path: &Path) -> Result<&str, String> {

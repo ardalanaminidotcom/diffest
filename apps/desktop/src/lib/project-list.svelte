@@ -1,9 +1,9 @@
 <script lang="ts">
-import type { Project } from "./revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowDown from "@iconify-icons/lucide/arrow-down";
 import arrowUp from "@iconify-icons/lucide/arrow-up";
 import ellipsis from "@iconify-icons/lucide/ellipsis";
+import githubIcon from "@iconify-icons/lucide/github";
 import gripVertical from "@iconify-icons/lucide/grip-vertical";
 import pencil from "@iconify-icons/lucide/pencil";
 import pin from "@iconify-icons/lucide/pin";
@@ -11,6 +11,7 @@ import pinOff from "@iconify-icons/lucide/pin-off";
 import trash from "@iconify-icons/lucide/trash-2";
 import x from "@iconify-icons/lucide/x";
 import { tick } from "svelte";
+import { type Project, canOpenProject } from "./revisions.js";
 import Button from "./ui/button.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
 
@@ -232,6 +233,8 @@ export { focusActions, focusProject };
   {#each items as project, index (project.id)}
     {@const selected = activeProjectId === project.id}
     {@const checkout = project.mainCheckout ?? project.lastKnownCheckout}
+    {@const repository = project.githubRepository?.fullName}
+    {@const detail = checkout ? checkoutLabel(checkout) : repository}
     <li class="not-first:mt-0.5"
       ondragover={event => dragOver(event, project.id, isPinned)}
       ondragleave={event => {
@@ -287,23 +290,31 @@ export { focusActions, focusProject };
             </Button>
           {/if}
           <Button id={`project-open-${ project.id }`} variant="row" class="block min-w-0 flex-1 border-transparent py-1.5 [&[aria-current]]:bg-transparent"
-            title={checkout ?? project.name} aria-current={selected ? "true" : undefined}
-            onclick={() => onopen(project)} disabled={busy || !project.worktrees.length}>
+            title={checkout ?? repository ?? project.name} aria-current={selected ? "true" : undefined}
+            onclick={() => onopen(project)} disabled={busy || !canOpenProject(project)}>
             <strong class="block truncate">{project.name}</strong>
-            {#if checkout}
-              <small class="block truncate text-[0.85rem] text-muted">{checkoutLabel(checkout)}</small>
+            {#if detail}
+              <small class="block truncate text-[0.85rem] text-muted">{detail}</small>
             {/if}
           </Button>
-          <Picker id={actionId(project.id)} label={`Actions for ${ project.name }`} value="" groups={actions(isPinned ? index : -1, selected)}
-            iconOnly="quiet" actionMenu minMenuWidth={168} disabled={busy} class="shrink-0 [&_button[value=remove]]:text-removed-ink"
-            onselect={value => select(project, isPinned ? index : -1, value)}>
-            {#snippet icon()}
-              <Icon icon={ellipsis} class="ui-icon" aria-hidden="true" />
-            {/snippet}
-            {#snippet optionIcon(choice)}
-              <Icon icon={actionIcons[choice.value as keyof typeof actionIcons]} class="ui-icon" aria-hidden="true" />
-            {/snippet}
-          </Picker>
+          <div class="grid shrink-0 auto-rows-max justify-items-center self-start">
+            <Picker id={actionId(project.id)} label={`Actions for ${ project.name }`} value="" groups={actions(isPinned ? index : -1, selected)}
+              iconOnly="quiet" actionMenu minMenuWidth={168} disabled={busy}
+              class="[&_button[value=remove]]:text-removed-ink"
+              onselect={value => select(project, isPinned ? index : -1, value)}>
+              {#snippet icon()}
+                <Icon icon={ellipsis} class="ui-icon" aria-hidden="true" />
+              {/snippet}
+              {#snippet optionIcon(choice)}
+                <Icon icon={actionIcons[choice.value as keyof typeof actionIcons]} class="ui-icon" aria-hidden="true" />
+              {/snippet}
+            </Picker>
+            {#if repository}
+              <span role="img" aria-label="GitHub repository" title={repository} class="text-muted">
+                <Icon icon={githubIcon} class="block size-3.5 -translate-y-1" aria-hidden="true" />
+              </span>
+            {/if}
+          </div>
         {/if}
       </div>
       {#if project.worktreeError}

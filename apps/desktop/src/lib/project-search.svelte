@@ -1,7 +1,7 @@
 <script lang="ts">
-import type { Project } from "./revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import search from "@iconify-icons/lucide/search";
+import { type Project, canOpenProject } from "./revisions.js";
 import Button from "./ui/button.svelte";
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
@@ -26,7 +26,8 @@ const matches = $derived.by(() => {
 
   return projects.flatMap((project) => {
     const checkout = project.mainCheckout ?? project.lastKnownCheckout;
-    const paths = [checkout, ...project.worktrees.map(worktree => worktree.path)];
+    const repository = project.githubRepository?.fullName;
+    const paths = [checkout, ...project.worktrees.map(worktree => worktree.path), repository];
     const path = paths.find((place) => {
       if (!place) return false;
 
@@ -37,7 +38,7 @@ const matches = $derived.by(() => {
 
     const match = {
       project,
-      path: path ?? checkout,
+      path: path ?? checkout ?? repository,
     };
     return [match];
   });
@@ -100,7 +101,7 @@ $effect(() => {
       {#each matches as { project, path } (project.id)}
         <Button variant="row" class="block w-full px-1.5 focus-visible:-outline-offset-2"
           aria-current={project.id === activeProjectId ? "true" : undefined} title={path ?? project.name}
-          disabled={!project.worktrees.length} onkeydown={navigate} onclick={() => void choose(project)}>
+          disabled={!canOpenProject(project)} onkeydown={navigate} onclick={() => void choose(project)}>
           <strong class="block truncate">{project.name}</strong>
           {#if path}<small class="block text-[0.82rem] wrap-anywhere text-muted">{checkoutLabel(path)}</small>{/if}
         </Button>
