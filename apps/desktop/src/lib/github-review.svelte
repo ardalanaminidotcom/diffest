@@ -9,8 +9,11 @@ import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type FileSidebarLayout, groupFiles } from "./category-settings.js";
 import { directoryTree, hierarchyOrder } from "./file-hierarchy.js";
 import {
+  type ViewedChange, claimLocalViewed, clearLocalViewed, pendingViewed, saveLocalViewed,
+} from "./github-viewed-storage.js";
+import {
   type GitHubProject, type GitHubPull, type GitHubPullCatalog, type GitHubReview, type GitHubViewedState,
-  githubError, githubSessionExpired, sameGitHubRevision,
+  githubError, githubSessionExpired, githubViewedUnavailable, sameGitHubRevision,
 } from "./github.js";
 import { parseReviewPatch } from "./patch.js";
 import ReviewFileTree from "./review-file-tree.svelte";
@@ -34,11 +37,6 @@ interface Properties {
   onexpired(): void;
 }
 
-interface ViewedWrite {
-  paths: string[];
-  viewed: boolean;
-}
-
 interface ReviewScrollPosition {
   index: number;
   offset: number;
@@ -55,7 +53,8 @@ const layout = $derived(override ?? defaultLayout);
 let number = $state<number | null>(null);
 let catalog = $state.raw<GitHubPullCatalog | null>(null);
 let review = $state.raw<GitHubReview | null>(null);
-let viewedPaths = $state.raw<string[]>([]);
+let viewedPaths = $state.raw<string[] | null>(null);
+let localViewed = $state.raw(new Map<string, boolean>());
 let loadingPulls = $state(false);
 let loadingReview = $state(false);
 let writing = $state(false);
@@ -65,7 +64,7 @@ let pickerError = $state("");
 let reviewError = $state("");
 let syncError = $state("");
 let failedWrite = $state.raw<{
-  change: ViewedWrite;
+  change: ViewedChange;
   message: string;
 } | null>(null);
 let stream = $state<ReturnType<typeof ReviewStream>>();
@@ -79,7 +78,7 @@ let disposed = false;
 
 const keepAliveMs = 45_000;
 const scope = $derived({
-  accountId : project.account.id,
+  accountId : project.account?.id ?? null,
   repository: project.repository,
 });
 function pullChoice(pull: GitHubPull): Choice {
@@ -121,7 +120,11 @@ const files = $derived(review?.files ?? []);
 const paths = $derived(files.map(file => file.path));
 const viewed = $derived.by(() => {
   const viewedPathSet = new Set(viewedPaths);
-  return new Set(paths.flatMap((path, index) => viewedPathSet.has(path) ? [index] : []));
+  for (const [path, checked] of localViewed) {
+    if (checked) viewedPathSet.add(path);
+    else viewedPathSet.delete(path);
+  }
+  return new Set(paths.flatMap((path, index) => (viewedPathSet.has(path) ? [index] : [])));
 });
 const categories = $derived(paths.map(() => ({
   category   : "Source",
@@ -163,10 +166,101 @@ async function loadPulls(): Promise<void> {
   }
 }
 
+function applyViewed(current: GitHubReview, latest: GitHubViewedState): void {
+  outdated = !sameGitHubRevision(current.revision, latest.revision);
+  if (!outdated) viewedPaths = latest.viewed;
+}
+
+function setViewed(current: GitHubReview, change: ViewedChange): Promise<GitHubViewedState> {
+  return invoke<GitHubViewedState>("github_set_viewed", {
+    ...scope,
+    number  : current.number,
+    revision: current.revision,
+    ...change,
+  });
+}
+
+function rememberViewed(change: ViewedChange): void {
+  try {
+    saveLocalViewed(reviewKey, scope.accountId, change);
+    localViewed = pendingViewed(reviewKey, scope.accountId);
+  } catch {
+    syncError = "Could not save the viewed marks on this device.";
+  }
+}
+
+async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<void> {
+  const { accountId } = scope;
+  if (accountId === null || viewedPaths === null || outdated || localViewed.size === 0 || !visible) return;
+
+  const key = reviewKey;
+  writing = true;
+  try {
+    claimLocalViewed(key, accountId);
+    const pending = pendingViewed(key, accountId);
+    for (const checked of [true, false]) {
+      const changes = [...pending].filter(([, value]) => value === checked).map(([path]) => path);
+      if (changes.length === 0) continue;
+
+      const change = {
+        paths : changes,
+        viewed: checked,
+      };
+      // eslint-disable-next-line no-await-in-loop -- Recheck the revision before sending each group of marks.
+      const latest = await setViewed(current, change);
+      if (sameGitHubRevision(current.revision, latest.revision) && latest.viewed !== null) {
+        const remote = new Set(latest.viewed);
+        clearLocalViewed(key, accountId, {
+          paths : changes.filter(path => remote.has(path) === checked),
+          viewed: checked,
+        });
+      }
+      if (disposed || epoch !== viewEpoch) return;
+      applyViewed(current, latest);
+      if (outdated || latest.viewed === null) return;
+      localViewed = pendingViewed(key, accountId);
+    }
+  } catch (error) {
+    if (disposed || epoch !== viewEpoch) return;
+    if (githubViewedUnavailable(error)) viewedPaths = null;
+    else syncError = failure(error);
+  } finally {
+    if (!disposed && epoch === viewEpoch) writing = false;
+  }
+}
+
+async function syncViewed(): Promise<void> {
+  const current = review;
+  const epoch = viewEpoch;
+  if (!current || !project.account || syncingEpoch === epoch || writing || loadingReview || !visible
+    || globalThis.document.hidden) return;
+
+  syncingEpoch = epoch;
+  try {
+    const latest = await invoke<GitHubViewedState>("github_viewed", {
+      ...scope,
+      number  : current.number,
+      revision: current.revision,
+    });
+    if (disposed || epoch !== viewEpoch) return;
+
+    syncError = "";
+    const accessGranted = viewedPaths === null && latest.viewed !== null && catalog?.requested === null;
+    applyViewed(current, latest);
+    if (accessGranted && !outdated) void loadPulls();
+    await syncLocalViewed(current, epoch);
+  } catch (error) {
+    if (!disposed && epoch === viewEpoch) syncError = failure(error);
+  } finally {
+    if (syncingEpoch === epoch) syncingEpoch = null;
+  }
+}
+
 async function openPull(next: number): Promise<void> {
   if (number !== next) {
     review = null;
-    viewedPaths = [];
+    viewedPaths = null;
+    localViewed = new Map();
     outdated = false;
   }
   number = next;
@@ -187,61 +281,48 @@ async function openPull(next: number): Promise<void> {
     if (!review || !sameGitHubRevision(review.revision, opened.revision)) selected = 0;
     review = opened;
     viewedPaths = opened.viewed;
+    localViewed = new Map();
     outdated = false;
     onpull(next);
+    try {
+      localViewed = pendingViewed(reviewKey, scope.accountId);
+    } catch {
+      syncError = "Could not read the viewed marks saved on this device.";
+    }
   } catch (error) {
     if (!disposed && request === reviewRequest) reviewError = failure(error);
   } finally {
     if (!disposed && request === reviewRequest) loadingReview = false;
   }
+  if (!disposed && request === reviewRequest && viewedPaths !== null && localViewed.size > 0) void syncViewed();
 }
 
-function applyViewed(current: GitHubReview, latest: GitHubViewedState): void {
-  outdated = !sameGitHubRevision(current.revision, latest.revision);
-  if (!outdated) viewedPaths = latest.viewed;
-}
-
-async function syncViewed(): Promise<void> {
-  const current = review;
-  const epoch = viewEpoch;
-  if (!current || syncingEpoch === epoch || writing || loadingReview || !visible || globalThis.document.hidden) return;
-
-  syncingEpoch = epoch;
-  try {
-    const latest = await invoke<GitHubViewedState>("github_viewed", {
-      ...scope,
-      number  : current.number,
-      revision: current.revision,
-    });
-    if (disposed || epoch !== viewEpoch) return;
-
-    syncError = "";
-    applyViewed(current, latest);
-  } catch (error) {
-    if (!disposed && epoch === viewEpoch) syncError = failure(error);
-  } finally {
-    if (syncingEpoch === epoch) syncingEpoch = null;
-  }
-}
-
-async function writeViewed(change: ViewedWrite): Promise<void> {
+async function writeViewed(change: ViewedChange): Promise<void> {
   const current = review;
   if (!current || writing || loadingReview || outdated) return;
+  if (viewedPaths === null || localViewed.size > 0) {
+    syncError = "";
+    rememberViewed(change);
+    if (viewedPaths !== null) void syncViewed();
+    return;
+  }
 
   const epoch = ++viewEpoch;
   writing = true;
   failedWrite = null;
   syncError = "";
   try {
-    const latest = await invoke<GitHubViewedState>("github_set_viewed", {
-      ...scope,
-      number  : current.number,
-      revision: current.revision,
-      ...change,
-    });
-    if (!disposed && epoch === viewEpoch) applyViewed(current, latest);
+    const latest = await setViewed(current, change);
+    if (disposed || epoch !== viewEpoch) return;
+    applyViewed(current, latest);
+    if (!outdated && latest.viewed === null) rememberViewed(change);
   } catch (error) {
     if (disposed || epoch !== viewEpoch) return;
+    if (githubViewedUnavailable(error)) {
+      viewedPaths = null;
+      rememberViewed(change);
+      return;
+    }
 
     failedWrite = {
       change,
@@ -321,7 +402,7 @@ onMount(() => {
         const next = Number(value);
         if (number !== next || !review) void openPull(next);
       }} />
-    {#if catalog.requested === null}
+    {#if catalog.requested === null && project.repository.installationId !== null}
       <p class="m-0 text-[0.85rem] text-muted" role="status">Review requests unavailable.</p>
       <Button variant="text" class="justify-self-start" onclick={() => void loadPulls()}>Retry PR list</Button>
     {/if}
@@ -428,6 +509,9 @@ onMount(() => {
         <strong>Files <span class="font-normal text-muted">{files.length}</span></strong>
         {#if review && files.length}
           <p class="m-0 text-[0.85rem] text-muted" role="status">{viewed.size} of {files.length} viewed</p>
+          {#if viewedPaths === null || localViewed.size}
+            <p class="m-0 text-[0.85rem] text-muted" role="status">Saved on this device</p>
+          {/if}
           <progress class="my-1 block h-[0.2rem] w-full appearance-none overflow-hidden rounded-xs border-0 bg-divider
             [&::-webkit-progress-bar]:bg-divider [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent"
             aria-label="Review progress" value={viewed.size} max={files.length}></progress>
@@ -445,7 +529,7 @@ onMount(() => {
         {#if failedWrite && !outdated}
           <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">Could not save the viewed change. {failedWrite.message}</p>
           <Button onclick={() => { if (failedWrite) void writeViewed(failedWrite.change); }}>Retry viewed change</Button>
-        {:else if syncError}
+        {:else if syncError && project.account}
           <Button onclick={() => void syncViewed()}>Retry sync</Button>
         {/if}
       </header>

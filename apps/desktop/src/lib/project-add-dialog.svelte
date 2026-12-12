@@ -14,7 +14,7 @@ interface Properties {
   account: GitHubAccount | null;
   checkoutLabel(path: string): string;
   projectForRepository(repository: GitHubRepository): Project | undefined;
-  onadd(account: GitHubAccount, repository: GitHubRepository, number: number | null): Promise<void>;
+  onadd(account: GitHubAccount | null, repository: GitHubRepository, number: number | null): Promise<void>;
   onclone(registration: Registration): void;
   onclose(): void;
   onsettings(): void;
@@ -36,11 +36,13 @@ let query = $state("");
 let selectedId = $state<number | null>(null);
 const pull = $derived(parseGitHubPullUrl(query));
 const pasted = $derived(pull?.repository ?? parseGitHubRepositoryUrl(query));
+const publicName = $derived(pasted ?? (/^[\w.-]+\/[\w.-]+$/u.test(query.trim()) ? query.trim() : null));
 const search = $derived((pasted ?? query.trim()).toLowerCase());
-const matches = $derived(repositories.filter(({ fullName }) => pasted
+const matches = $derived(repositories.filter(({ fullName }) => (pasted
   ? fullName.toLowerCase() === search
-  : fullName.toLowerCase().includes(search)));
+  : fullName.toLowerCase().includes(search))));
 const selected = $derived(pasted ? matches[0] : matches.find(repository => repository.id === selectedId));
+const canAdd = $derived(Boolean(selected || publicName));
 const existingSelection = $derived(selected ? projectForRepository(selected) : null);
 
 let source = $state("");
@@ -81,6 +83,7 @@ async function loadRepositories(current: GitHubAccount): Promise<void> {
 
 $effect(() => {
   const current = account;
+  repositories = [];
   selectedId = null;
   query = "";
   if (mode === "github" && current) untrack(() => void loadRepositories(current));
@@ -90,12 +93,15 @@ $effect(() => {
 async function addRepository(event: SubmitEvent): Promise<void> {
   event.preventDefault();
   const current = account;
-  if (loading || pending || !current || !selected) return;
+  if (loading || pending || !canAdd) return;
 
   pending = true;
   error = "";
   try {
-    await onadd(current, selected, pull?.number ?? null);
+    const number = pull?.number ?? null;
+    const repository = selected ?? await invoke<GitHubRepository>("github_public_repository", { fullName: publicName });
+    if (disposed || account !== current) return;
+    await onadd(current, repository, number);
     if (!disposed && account === current) onclose();
   } catch (error_) {
     if (disposed || account !== current) return;
@@ -146,7 +152,6 @@ async function clone(event: SubmitEvent): Promise<void> {
   class="m-auto box-border w-[27rem] max-w-[calc(100%-2rem)] rounded-lg border border-divider bg-field p-4 text-foreground shadow-lg backdrop:bg-black/30">
   <h2 id="add-project-title" class="m-0 mb-2 text-[1.1rem]">{mode === "github" ? "Add a GitHub repository" : "Clone a Git repository"}</h2>
   {#if mode === "github"}
-    {#if account}
       <form id="add-project-form" class="grid gap-2" onsubmit={event => void addRepository(event)}>
         <label class="grid gap-1">Search repositories or paste a GitHub URL
           <input class="ui-input w-full" type="search" placeholder="owner/repository" disabled={pending}
@@ -175,19 +180,15 @@ async function clone(event: SubmitEvent): Promise<void> {
               </li>
             {/each}
           </ul>
-        {:else if !error}
-          <p class="m-0 text-muted" role={pasted ? "alert" : "status"}>
-            {pasted ? "This repository is outside your GitHub App access. Check the installation and your GitHub permissions."
-              : query.trim() ? "No authorized repositories match." : "No authorized repositories. Check the Diffest GitHub App installation."}
+        {:else if !error && !publicName}
+          <p class="m-0 text-muted" role="status">
+            {account ? "No authorized repositories match." : "Enter a public repository name or paste a GitHub URL."}
           </p>
         {/if}
-        {#if pull && selected}
+        {#if pull}
           <p class="m-0 text-muted">Open pull request #{pull.number}{existingSelection ? " in the existing project" : " after adding this repository"}.</p>
         {/if}
       </form>
-    {:else}
-      <p class="m-0 text-muted">Connect a GitHub account to find repositories and review pull requests without cloning.</p>
-    {/if}
   {:else}
     <form id="add-project-form" class="grid gap-2" onsubmit={event => void clone(event)}>
       <label class="grid gap-1">Git URL
@@ -211,22 +212,22 @@ async function clone(event: SubmitEvent): Promise<void> {
     {#if mode === "github" && account}
       {@const current = account}
       <Button variant="text" class="me-auto" disabled={loading || pending} onclick={() => void loadRepositories(current)}>Reload repositories</Button>
+    {:else if mode === "github"}
+      <Button variant="text" class="me-auto" disabled={pending} onclick={onsettings}>Open GitHub Settings</Button>
     {/if}
     <Button disabled={pending || choosingFolder} onclick={onclose}>Cancel</Button>
     {#if mode === "clone"}
       <Button type="submit" form="add-project-form" variant="primary" disabled={pending || choosingFolder || !parent || !name}>
         {pending ? "Cloning…" : "Clone and add"}
       </Button>
-    {:else if account}
-      <Button type="submit" form="add-project-form" variant="primary" disabled={pending || loading || !selected}>
+    {:else}
+      <Button type="submit" form="add-project-form" variant="primary" disabled={pending || loading || !canAdd}>
         {#if existingSelection}
           {pending ? "Opening…" : "Open existing project"}
         {:else}
           {pending ? "Adding…" : pull ? "Add and open pull request" : "Add repository"}
         {/if}
       </Button>
-    {:else}
-      <Button variant="primary" onclick={onsettings}>Open GitHub Settings</Button>
     {/if}
   </footer>
 </dialog>

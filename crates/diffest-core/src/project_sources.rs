@@ -15,6 +15,9 @@ pub(crate) const SCHEMA: &str = "
         UNIQUE (account_id, repository_id)
     );";
 
+// GitHub account IDs are positive. Keep the existing database key for account-owned projects.
+const PUBLIC_PROJECT_ACCOUNT_ID: u64 = 0;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubRepository {
@@ -41,7 +44,7 @@ impl Project {
             worktree_error: None,
             pin_position: None,
             github_repository: Some(GitHubRepository {
-                account_id: Some(account_id),
+                account_id: (account_id != PUBLIC_PROJECT_ACCOUNT_ID).then_some(account_id),
                 id: Some(repository_id),
                 full_name,
             }),
@@ -52,13 +55,14 @@ impl Project {
 impl Application {
     pub fn register_github_project(
         &self,
-        account_id: u64,
+        account_id: Option<u64>,
         repository_id: u64,
         full_name: &str,
     ) -> Result<Project, String> {
         if !valid_full_name(full_name) {
             return Err("Enter a GitHub repository in owner/repository form.".into());
         }
+        let account_id = account_id.unwrap_or(PUBLIC_PROJECT_ACCOUNT_ID);
         let mut db = self.connect()?;
         let transaction = db
             .transaction_with_behavior(TransactionBehavior::Immediate)

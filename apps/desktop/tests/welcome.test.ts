@@ -137,15 +137,16 @@ beforeEach(() => {
       await githubCommands(command, parameters);
       const repository: unknown = parameters && "repository" in parameters ? parameters.repository : null;
       const accountId: unknown = parameters && "accountId" in parameters ? parameters.accountId : null;
-      if (typeof accountId !== "number") throw new TypeError("Missing GitHub account ID");
       if (!repository || typeof repository !== "object") throw new Error("Missing GitHub repository");
       if (!("id" in repository) || typeof repository.id !== "number") throw new Error("Missing repository ID");
       if (!("fullName" in repository) || typeof repository.fullName !== "string") throw new Error("Missing name");
+      const isPublic = "installationId" in repository && repository.installationId === null;
+      if (!isPublic && typeof accountId !== "number") throw new TypeError("Missing GitHub account ID");
       return {
         id              : repository.id + githubProjectIdOffset,
         name            : repository.fullName.split("/").at(-1),
         githubRepository: {
-          accountId,
+          ...!isPublic && { accountId },
           id      : repository.id,
           fullName: repository.fullName,
         },
@@ -469,6 +470,10 @@ const githubRepository = {
   installationId: 3,
   fullName      : "acme/widgets",
 };
+const publicGithubRepository = {
+  ...githubRepository,
+  installationId: null,
+};
 const otherGithubRepository = {
   id            : 11,
   installationId: 3,
@@ -528,6 +533,14 @@ const githubReview: GitHubReview = {
       deletions   : 0,
     },
   ],
+};
+const publicGithubReview = {
+  ...githubReview,
+  viewed: null,
+};
+const syncedGithubViewed = {
+  revision: firstRevision,
+  viewed  : ["widget.png"],
 };
 
 async function browseGitHub(target: HTMLElement): Promise<void> {
@@ -754,9 +767,11 @@ it("keeps a newly connected account when a previous account's add fails late", a
 
 it("searches authorized repositories and opens a pull request from its GitHub URL", async () => {
   revisionCommands.mockResolvedValue([]);
+  const publicMissing = "GitHub could not find a public repository at this address.";
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return githubAccount;
     if (command === "github_repositories") return [githubRepository, otherGithubRepository];
+    if (command === "github_public_repository") throw new Error(publicMissing);
     if (command === "github_pulls") return pullCatalog([githubPull]);
     if (command === "github_open_pull") return githubReview;
     return null;
@@ -772,8 +787,9 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
   githubField(target, searchLabel, "https://github.com/acme/gadgets?tab=readme-ov-file#example");
   expect(githubButton(element(target, "dialog"), "Add repository").disabled).toBe(false);
   githubField(target, searchLabel, "https://github.com/acme/private/pull/42");
+  githubButton(element(target, "dialog"), "Add and open pull request").click();
   await vi.waitFor(() => {
-    expect(element(target, "[role='alert']").textContent).toContain("outside your GitHub App access");
+    expect(element(target, "[role='alert']").textContent).toContain("could not find a public repository");
   });
   githubField(target, searchLabel, "https://github.com/ACME/widgets/pull/42/files#diff-1");
   githubButton(element(target, "dialog"), "Add and open pull request").click();
@@ -2779,6 +2795,127 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
     expect(sidebarRow(target, "[aria-label=Source]").getAttribute("aria-expanded")).toBe("false");
     expect(sidebarRow(target, "[aria-label=Tests]").querySelector("[data-review-directory]")).toBeNull();
     expect(sidebarRow(target, "[title='after.txt']").querySelector("[data-review-directory]")).toBeNull();
+  });
+});
+
+it("saves public PR marks on this device and syncs the same revision once access is granted", async () => {
+  globalThis.localStorage.clear();
+  onTestFinished(() => globalThis.localStorage.clear());
+  revisionCommands.mockResolvedValue([]);
+  let granted = false;
+  let latestRevision = firstRevision;
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [];
+    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_pulls") return pullCatalog([githubPull], null);
+    const review = {
+      ...githubReview,
+      revision: latestRevision,
+      viewed  : granted ? [] : null,
+    };
+    if (command === "github_open_pull" || command === "github_viewed") return review;
+    if (command === "github_set_viewed") return syncedGithubViewed;
+    return null;
+  });
+
+  const target = render();
+  await chooseAddProject(target, "github");
+  const dialog = await vi.waitFor(() => element(target, "dialog"));
+  githubField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
+  const add = githubButton(dialog, "Add and open pull request");
+  await vi.waitFor(() => expect(add.disabled).toBe(false));
+  add.click();
+  const progress = "progress[aria-label='Review progress']";
+  await vi.waitFor(() => element(target, progress));
+  element(target, "input[aria-label='Viewed: widget.png']").click();
+  await vi.waitFor(() => expect(element(target, progress).getAttribute("value")).toBe("1"));
+  expect(target.textContent).toContain("Saved on this device");
+  expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
+
+  githubButton(target, "Close project").click();
+  await vi.waitFor(() => expect(target.querySelector("#changed-files")).toBeNull());
+  element(target, "#projects #project-open-110").click();
+  await vi.waitFor(() => expect(element(target, progress).getAttribute("value")).toBe("1"));
+
+  granted = true;
+  latestRevision = secondRevision;
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(target.textContent).toContain("New changes available"));
+  expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
+
+  // GitHub may return to an earlier revision after a force push.
+  latestRevision = firstRevision;
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => {
+    expect(githubCommands).toHaveBeenCalledWith("github_set_viewed", {
+      accountId : githubAccount.id,
+      repository: publicGithubRepository,
+      number    : githubPull.number,
+      revision  : firstRevision,
+      paths     : ["widget.png"],
+      viewed    : true,
+    });
+    expect(target.textContent).not.toContain("Saved on this device");
+  });
+});
+
+it("opens a public checkout while signed out and syncs local marks after connecting GitHub", async () => {
+  globalThis.localStorage.clear();
+  onTestFinished(() => globalThis.localStorage.clear());
+  let connected = false;
+  const device = {
+    attempt : 1,
+    userCode: "ABCD-1234",
+    interval: 0.01,
+  };
+  const checkout = {
+    ...project,
+    githubRepository: { fullName: githubRepository.fullName },
+  };
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [checkout];
+    if (command === "open_worktree") return revisions;
+    return null;
+  });
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_pulls") return pullCatalog([githubPull], null);
+    const review = connected ? githubReview : publicGithubReview;
+    if (command === "github_open_pull" || command === "github_viewed") return review;
+    if (command === "github_set_viewed") return syncedGithubViewed;
+    if (command === "github_begin_sign_in") return device;
+    if (command === "github_poll_sign_in") {
+      connected = true;
+      return {
+        status : "connected",
+        account: githubAccount,
+      };
+    }
+    return null;
+  });
+
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow)).then(row => row.click());
+  await vi.waitFor(() => element(target, "#review-tab-pulls")).then(tab => tab.click());
+  await chooseGitHubPull(target, githubPull.number);
+  await vi.waitFor(() => expect(target.textContent).toContain(githubReview.description));
+  expect(target.querySelector("main[aria-label=Settings]")).toBeNull();
+  expect(githubCommands).not.toHaveBeenCalledWith("github_repositories", expect.anything());
+  element(target, "input[aria-label='Viewed: widget.png']").click();
+  await vi.waitFor(() => expect(element(target, "progress").getAttribute("value")).toBe("1"));
+
+  const settings = await openGitHubSettings(target);
+  githubButton(settings, "Connect GitHub").click();
+  await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
+  element(settings, "button[aria-label='Back to Review']").click();
+  await vi.waitFor(() => {
+    expect(githubCommands).toHaveBeenCalledWith("github_set_viewed", expect.objectContaining({
+      accountId: githubAccount.id,
+      paths    : ["widget.png"],
+      viewed   : true,
+    }));
+    expect(target.textContent).not.toContain("Saved on this device");
   });
 });
 

@@ -30,7 +30,8 @@ import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { GitHubConnection } from "../lib/github-connection.svelte.js";
 import GitHubReview from "../lib/github-review.svelte";
 import {
-  type GitHubAccount, type GitHubProject, type GitHubRepository, githubError, githubSessionExpired,
+  type GitHubAccount, type GitHubProject, type GitHubRepository, githubError, githubPublicRepositoryMissing,
+  githubRepositoryAccessDenied, githubSessionExpired,
 } from "../lib/github.js";
 import { parseReviewPatch } from "../lib/patch.js";
 import ProjectAddDialog from "../lib/project-add-dialog.svelte";
@@ -153,12 +154,34 @@ const mountedGitHubProject = $derived(githubProject ?? checkoutPullReview);
 const selectedProjectId = $derived(githubProject?.projectId ?? activeProjectId);
 const viewingCheckoutPulls = $derived(githubProject !== null && githubProject.projectId === activeProjectId);
 const lastPulls = new Map<string, number>();
+function pullHistoryKey(project: GitHubProject): string {
+  return `${ project.account?.id ?? "public" }/${ project.projectId }/${ project.repository.id }`;
+}
+
+function publicRepositoryReference(repository: GitHubRepository): GitHubRepository {
+  if (!repository.public) return repository;
+  return {
+    ...repository,
+    installationId: null,
+  };
+}
+
 const githubConnection = new GitHubConnection(() => {
-  githubProject = null;
-  checkoutPullReview = null;
-  lastPulls.clear();
-  projectAnnouncement = "";
-  if (projectUndo && isGitHubOnlyProject(projectUndo.project)) projectUndo = null;
+  const previous = mountedGitHubProject;
+  const updated = previous?.repository.installationId === null
+    ? {
+        ...previous,
+        account: githubConnection.account,
+        number : lastPulls.get(pullHistoryKey(previous)) ?? previous.number,
+      }
+    : null;
+  githubProject = githubProject ? updated : null;
+  checkoutPullReview = checkoutPullReview ? updated : null;
+  const undoProject = projectUndo?.project;
+  if (undoProject && isGitHubOnlyProject(undoProject) && undoProject.githubRepository.accountId) {
+    projectUndo = null;
+    projectAnnouncement = "";
+  }
 });
 
 const checkoutProjects = $derived(projects.filter(project => !isGitHubOnlyProject(project)));
@@ -169,16 +192,20 @@ function checkoutForRepository(fullName: string): Project | undefined {
   return checkouts.find(project => project.id === activeProjectId) ?? checkouts[0];
 }
 
-function projectForRepository(repository: GitHubRepository): Project | undefined {
-  return checkoutForRepository(repository.fullName) ?? projects.find(project => isGitHubOnlyProject(project)
-    && project.githubRepository.accountId === githubConnection.account?.id
-    && project.githubRepository.id === repository.id);
-}
-
 function projectIsVisible(project: Project): boolean {
   if (!isGitHubOnlyProject(project)) return true;
-  return project.githubRepository.accountId === githubConnection.account?.id
-    && !checkoutForRepository(project.githubRepository.fullName);
+  const { accountId, id, fullName } = project.githubRepository;
+  if (checkoutForRepository(fullName)) return false;
+  if (!accountId) return true;
+  return accountId === githubConnection.account?.id
+    && !projects.some(candidate => isGitHubOnlyProject(candidate) && !candidate.githubRepository.accountId
+      && candidate.githubRepository.id === id);
+}
+
+function projectForRepository(repository: GitHubRepository): Project | undefined {
+  return checkoutForRepository(repository.fullName)
+    ?? projects.find(project => isGitHubOnlyProject(project) && project.githubRepository.id === repository.id
+      && projectIsVisible(project));
 }
 
 const visibleProjects = $derived(projects.filter(projectIsVisible));
@@ -1180,10 +1207,6 @@ async function selectLocalProject(project: Project): Promise<void> {
   throw openError;
 }
 
-function pullHistoryKey(project: GitHubProject): string {
-  return `${ project.projectId }/${ project.repository.id }`;
-}
-
 function showGitHubProject(project: GitHubProject): void {
   if (githubConnection.account !== project.account) return;
 
@@ -1210,20 +1233,40 @@ function showGitHubProject(project: GitHubProject): void {
   reviewSessions.opened(project.projectId);
 }
 
-async function reopenGitHubProject(projectId: number, repositoryId: number): Promise<void> {
+async function reopenGitHubProject(project: Project): Promise<void> {
+  if (!isGitHubOnlyProject(project)) return;
+  const { id, fullName, accountId } = project.githubRepository;
   const account = githubConnection.account;
-  if (!account) return;
 
   try {
-    const repository = await invoke<GitHubRepository>("github_project_repository", {
-      accountId: account.id,
-      repositoryId,
-    });
+    let repository: GitHubRepository;
+    if (accountId && account) {
+      try {
+        repository = await invoke<GitHubRepository>("github_project_repository", {
+          accountId,
+          repositoryId: id,
+        });
+      } catch (error_) {
+        if (!githubRepositoryAccessDenied(error_)) throw error_;
+        repository = await invoke<GitHubRepository>("github_public_repository", { fullName });
+      }
+    } else {
+      try {
+        repository = await invoke<GitHubRepository>("github_public_repository", { fullName });
+      } catch (error_) {
+        if (!account || !githubPublicRepositoryMissing(error_)) throw error_;
+        repository = await invoke<GitHubRepository>("github_project_repository", {
+          accountId   : account.id,
+          repositoryId: id,
+        });
+      }
+    }
+    if (repository.id !== id) throw new Error("The saved GitHub repository has moved or changed.");
     showGitHubProject({
-      projectId,
+      projectId : project.id,
       account,
-      repository,
-      number: null,
+      repository: publicRepositoryReference(repository),
+      number    : null,
     });
   } catch (error_) {
     if (githubConnection.account !== account) return;
@@ -1240,7 +1283,7 @@ async function selectProject(...choices: Project[]): Promise<void> {
     try {
       if (isGitHubOnlyProject(project)) {
         // eslint-disable-next-line no-await-in-loop -- Prefer the first available project in sidebar order.
-        await reopenGitHubProject(project.id, project.githubRepository.id);
+        await reopenGitHubProject(project);
         if (githubProject?.projectId === project.id) return;
       } else {
         // eslint-disable-next-line no-await-in-loop -- Only try the next project if this one fails to open.
@@ -1285,7 +1328,8 @@ onMount(() => {
 
     if (isGitHubOnlyProject(lastProject)) {
       await restoringGitHub;
-      if (lastProject.githubRepository.accountId === githubConnection.account?.id) {
+      if (!lastProject.githubRepository.accountId
+        || lastProject.githubRepository.accountId === githubConnection.account?.id) {
         const checkout = checkoutForRepository(lastProject.githubRepository.fullName);
         if (checkout) {
           await selectProject(checkout);
@@ -1324,12 +1368,7 @@ function closeGitHubProject(): void {
 
 async function showCheckoutPulls(project: Project): Promise<void> {
   const fullName = project.githubRepository?.fullName.toLowerCase();
-  const account = githubConnection.account;
   if (!fullName) return;
-  if (!account) {
-    openSettings("github");
-    return;
-  }
   if (checkoutPullReview?.projectId === project.id
     && checkoutPullReview.repository.fullName.toLowerCase() === fullName) {
     showGitHubProject(checkoutPullReview);
@@ -1337,22 +1376,40 @@ async function showCheckoutPulls(project: Project): Promise<void> {
   }
 
   await run(async () => {
+    let account = githubConnection.account;
+    let repository: GitHubRepository | undefined;
+    let installationError: unknown;
+    if (account) {
+      try {
+        const catalog = await invoke<GitHubRepository[]>("github_repositories", { accountId: account.id });
+        repository = catalog.find(item => item.fullName.toLowerCase() === fullName);
+      } catch (error_) {
+        if (githubConnection.account !== account || activeProjectId !== project.id) return;
+        installationError = error_;
+        if (githubSessionExpired(error_)) {
+          githubConnection.expire();
+          account = null;
+        }
+      }
+    }
     try {
-      const catalog = await invoke<GitHubRepository[]>("github_repositories", { accountId: account.id });
+      repository ??= await invoke<GitHubRepository>("github_public_repository", { fullName });
       if (githubConnection.account !== account || activeProjectId !== project.id) return;
 
-      const repository = catalog.find(item => item.fullName.toLowerCase() === fullName);
-      if (!repository) throw new Error("This repository is outside your GitHub App access.");
       showGitHubProject({
-        projectId: project.id,
+        projectId : project.id,
         account,
-        repository,
-        number   : null,
+        repository: publicRepositoryReference(repository),
+        number    : null,
       });
     } catch (error_) {
-      if (githubConnection.account !== account) return;
-      if (githubSessionExpired(error_)) githubConnection.expire();
-      throw new Error(githubError(error_), { cause: error_ });
+      if (githubConnection.account !== account || activeProjectId !== project.id) return;
+      if (!account && githubPublicRepositoryMissing(error_)) {
+        openSettings("github");
+        return;
+      }
+      const cause = account ? installationError ?? error_ : error_;
+      throw new Error(githubError(cause), { cause: error_ });
     }
   });
 }
@@ -1527,14 +1584,15 @@ function chooseAddProject(value: string): void {
 }
 
 async function addGitHubProject(
-  account: GitHubAccount,
+  account: GitHubAccount | null,
   repository: GitHubRepository,
   number: number | null,
 ): Promise<void> {
+  const reference = publicRepositoryReference(repository);
   const existing = projectForRepository(repository);
   const project = existing ?? await invoke<Project>("github_add_project", {
-    accountId: account.id,
-    repository,
+    accountId : account?.id ?? null,
+    repository: reference,
   });
   if (!existing) addToProjects(project);
   if (githubConnection.account !== account) return;
@@ -1545,9 +1603,9 @@ async function addGitHubProject(
   if (githubProject?.projectId === project.id && number === null) return;
 
   showGitHubProject({
-    projectId: project.id,
+    projectId : project.id,
     account,
-    repository,
+    repository: reference,
     number,
   });
 }
@@ -1794,7 +1852,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <span class="truncate font-[650] text-foreground" title={githubProject.repository.fullName}>
           {viewingCheckoutPulls ? activeProject?.name : githubProject.repository.fullName}
         </span>
-        <span class="truncate text-[0.85rem] text-muted">Reviewing as @{githubProject.account.login}</span>
+        {#if githubProject.account}
+          <span class="truncate text-[0.85rem] text-muted">Reviewing as @{githubProject.account.login}</span>
+        {/if}
         {#if !viewingCheckoutPulls}<Button variant="text" class="ms-auto" onclick={closeGitHubProject}>Close project</Button>{/if}
       {:else if activeProject}
         {@const project = activeProject}

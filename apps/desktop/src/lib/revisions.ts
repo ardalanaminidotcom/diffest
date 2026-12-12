@@ -7,7 +7,7 @@ interface Worktree {
 
 interface SavedGitHubRepository {
   id: number;
-  accountId: number;
+  accountId?: number;
   fullName: string;
 }
 

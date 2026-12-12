@@ -12,6 +12,7 @@ const DEVICE_PAGE: &str = "https://github.com/login/device";
 const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 const PAGE_SIZE: usize = 100;
 const ACCESS_ERROR: &str = "This repository is outside your GitHub App access. Check the installation’s repository access and your GitHub permissions.";
+const PUBLIC_MISSING: &str = "GitHub could not find a public repository at this address. Connect GitHub and grant the App access to open a private repository.";
 
 type Result<T> = std::result::Result<T, GitHubError>;
 
@@ -251,12 +252,23 @@ impl GitHub {
     }
 
     fn get(&self, path: &str, token: &str) -> RequestBuilder {
-        self.api_request(self.client.get(format!("{API}{path}")), token)
+        self.rest_get(path, Some(token))
+    }
+
+    fn rest_get(&self, path: &str, token: Option<&str>) -> RequestBuilder {
+        let request = self.api_headers(self.client.get(format!("{API}{path}")));
+        match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
     }
 
     fn api_request(&self, request: RequestBuilder, token: &str) -> RequestBuilder {
+        self.api_headers(request).bearer_auth(token)
+    }
+
+    fn api_headers(&self, request: RequestBuilder) -> RequestBuilder {
         request
-            .bearer_auth(token)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2026-03-10")
     }
@@ -291,7 +303,7 @@ impl GitHub {
                         Ok(list) => list,
                         Err(error) if error.kind == "repository_access" => {
                             repositories.retain(|repo: &Repository| {
-                                repo.installation_id != installation.id
+                                repo.installation_id != Some(installation.id)
                             });
                             break;
                         }
@@ -301,7 +313,8 @@ impl GitHub {
                     repositories.extend(list.into_iter().map(|repo| Repository {
                         id: repo.id,
                         full_name: repo.full_name,
-                        installation_id: installation.id,
+                        installation_id: Some(installation.id),
+                        public: repo.visibility.as_deref() == Some("public"),
                     }));
                     if count < PAGE_SIZE {
                         break;
@@ -338,9 +351,12 @@ impl GitHub {
 
     async fn verify_repository(&self, token: &str, repository: &Repository) -> Result<()> {
         repository.validate()?;
+        let Some(installation_id) = repository.installation_id else {
+            return Err(GitHubError::new(ACCESS_ERROR));
+        };
         for page in 1.. {
             let repos = self
-                .installation_repositories(token, repository.installation_id, page)
+                .installation_repositories(token, installation_id, page)
                 .await?;
             if repos.iter().any(|entry| {
                 entry.id == repository.id
@@ -356,6 +372,30 @@ impl GitHub {
             kind: "repository_access",
             message: ACCESS_ERROR,
         })
+    }
+
+    async fn public_repository(&self, full_name: &str) -> Result<Repository> {
+        validate_repository_name(full_name)?;
+        let path = format!("/repos/{full_name}");
+        let found: PublicRepository = self.json(self.rest_get(&path, None), PUBLIC_MISSING).await?;
+        if found.private {
+            return Err(GitHubError::new(PUBLIC_MISSING));
+        }
+        validate_repository_name(&found.full_name)?;
+        Ok(Repository {
+            id: found.id,
+            installation_id: None,
+            full_name: found.full_name,
+            public: true,
+        })
+    }
+
+    async fn verify_public_repository(&self, repository: &Repository) -> Result<()> {
+        let found = self.public_repository(&repository.full_name).await?;
+        if found.id != repository.id {
+            return Err(GitHubError::new(PUBLIC_MISSING));
+        }
+        Ok(())
     }
 }
 
@@ -408,6 +448,12 @@ fn checked(response: Response, missing: &'static str) -> Result<Response> {
                 message: ACCESS_ERROR,
             });
         }
+        if missing == PUBLIC_MISSING {
+            return Err(GitHubError {
+                kind: "public_repository_missing",
+                message: missing,
+            });
+        }
         return Err(GitHubError::new(missing));
     }
     Err(GitHubError::new(
@@ -434,6 +480,14 @@ struct Installations {
 struct InstalledRepository {
     id: u64,
     full_name: String,
+    visibility: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PublicRepository {
+    id: u64,
+    full_name: String,
+    private: bool,
 }
 
 #[derive(Deserialize)]
@@ -445,29 +499,34 @@ struct Repositories {
 #[serde(rename_all = "camelCase")]
 pub struct Repository {
     id: u64,
-    installation_id: u64,
+    installation_id: Option<u64>,
     full_name: String,
+    #[serde(default)]
+    public: bool,
 }
 
 impl Repository {
     fn validate(&self) -> Result<()> {
-        let valid = |part: &str| {
-            !part.is_empty()
-                && part != "."
-                && part != ".."
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-        };
-        if self
-            .full_name
-            .split_once('/')
-            .is_some_and(|(owner, repo)| valid(owner) && valid(repo))
-        {
-            Ok(())
-        } else {
-            Err(GitHubError::new("The GitHub repository name is invalid."))
-        }
+        validate_repository_name(&self.full_name)
+    }
+}
+
+fn validate_repository_name(full_name: &str) -> Result<()> {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    if full_name
+        .split_once('/')
+        .is_some_and(|(owner, repo)| valid(owner) && valid(repo))
+    {
+        Ok(())
+    } else {
+        Err(GitHubError::new("The GitHub repository name is invalid."))
     }
 }
 
@@ -626,20 +685,36 @@ pub async fn github_repositories(
 }
 
 #[tauri::command]
+pub async fn github_public_repository(
+    github: State<'_, GitHub>,
+    full_name: String,
+) -> Result<Repository> {
+    github.public_repository(&full_name).await
+}
+
+#[tauri::command]
 pub async fn github_add_project(
     github: State<'_, GitHub>,
     handle: AppHandle,
-    account_id: u64,
+    account_id: Option<u64>,
     repository: Repository,
 ) -> Result<Project> {
-    let session = github.session(account_id).await?;
-    github
-        .verify_repository(&session.access_token, &repository)
-        .await?;
+    let owner = match repository.installation_id {
+        Some(_) => {
+            let account_id = account_id.ok_or_else(GitHubError::expired)?;
+            let session = github.session(account_id).await?;
+            github.verify_repository(&session.access_token, &repository).await?;
+            Some(account_id)
+        }
+        None => {
+            github.verify_public_repository(&repository).await?;
+            None
+        }
+    };
     let save_error = "Cannot save this GitHub repository in Projects.";
     tauri::async_runtime::spawn_blocking(move || {
         handle.state::<Application>().register_github_project(
-            account_id,
+            owner,
             repository.id,
             &repository.full_name,
         )

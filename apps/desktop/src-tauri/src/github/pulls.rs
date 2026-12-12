@@ -1,4 +1,4 @@
-use super::{ACCESS_ERROR, API, GitHub, GitHubError, PAGE_SIZE, Repository, Result, paged};
+use super::{ACCESS_ERROR, API, Credentials, GitHub, GitHubError, PAGE_SIZE, Repository, Result, paged};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -12,6 +12,13 @@ const REVISION_CHANGED: &str =
 const MAX_PULL_FILES: usize = 3_000;
 const SEARCH_PAGES: usize = 10;
 const WRITE_BATCH_SIZE: usize = 20;
+
+fn viewed_unavailable() -> GitHubError {
+    GitHubError {
+        kind: "viewed_unavailable",
+        message: VIEWED_FORBIDDEN,
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct PullSummary {
@@ -42,6 +49,12 @@ struct Branch {
     #[serde(rename = "ref")]
     name: String,
     label: Option<String>,
+    repo: Option<PullRepository>,
+}
+
+#[derive(Deserialize)]
+struct PullRepository {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -124,7 +137,7 @@ pub struct Revision {
 #[derive(Serialize)]
 pub struct ViewedState {
     revision: Revision,
-    viewed: Vec<String>,
+    viewed: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -208,17 +221,58 @@ impl ViewedSnapshot {
     fn into_state(self) -> ViewedState {
         ViewedState {
             revision: self.revision,
-            viewed: self
-                .files
-                .into_iter()
-                .filter(|file| file.viewer_viewed_state == "VIEWED")
-                .map(|file| file.path)
-                .collect(),
+            viewed: Some(
+                self.files
+                    .into_iter()
+                    .filter(|file| file.viewer_viewed_state == "VIEWED")
+                    .map(|file| file.path)
+                    .collect(),
+            ),
         }
     }
 }
 
 impl GitHub {
+    async fn has_review_access(&self, token: &str, repository: &Repository) -> Result<bool> {
+        if repository.installation_id.is_none() {
+            return Ok(self.repositories(token).await?.into_iter().any(|installed| {
+                installed.id == repository.id
+                    && installed.full_name.eq_ignore_ascii_case(&repository.full_name)
+            }));
+        }
+        match self.verify_repository(token, repository).await {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind == "repository_access" => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn review_session(
+        &self,
+        account_id: Option<u64>,
+        repository: &Repository,
+    ) -> Result<Option<Credentials>> {
+        repository.validate()?;
+        let access = async {
+            if let Some(id) = account_id {
+                let session = self.session(id).await?;
+                if self.has_review_access(&session.access_token, repository).await? {
+                    return Ok(session);
+                }
+            }
+            Err(GitHubError::new(ACCESS_ERROR))
+        }
+        .await;
+        match access {
+            Ok(session) => Ok(Some(session)),
+            Err(_) if repository.installation_id.is_none() => Ok(None),
+            Err(error) => match self.verify_public_repository(repository).await {
+                Ok(()) => Ok(None),
+                Err(_) => Err(error),
+            },
+        }
+    }
+
     async fn graphql<T: DeserializeOwned>(
         &self,
         token: &str,
@@ -231,13 +285,18 @@ impl GitHub {
                     .json(&json!({ "query": query, "variables": variables })),
                 VIEWED_FORBIDDEN,
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if error.message == VIEWED_FORBIDDEN {
+                    viewed_unavailable()
+                } else {
+                    error
+                }
+            })?;
         if !result.errors.is_empty() {
-            return Err(GitHubError::new(VIEWED_FORBIDDEN));
+            return Err(viewed_unavailable());
         }
-        result
-            .data
-            .ok_or_else(|| GitHubError::new(VIEWED_FORBIDDEN))
+        result.data.ok_or_else(viewed_unavailable)
     }
 
     async fn requested_pulls(
@@ -273,7 +332,7 @@ impl GitHub {
 
     async fn pull_list(
         &self,
-        token: &str,
+        token: Option<&str>,
         repository: &Repository,
     ) -> Result<Vec<PullSummary>> {
         let mut pulls = Vec::new();
@@ -282,7 +341,7 @@ impl GitHub {
         for page in 1.. {
             let list: Vec<PullSummary> = self
                 .json(
-                    paged(self.get(&path, token).query(&[("state", "open")]), page),
+                    paged(self.rest_get(&path, token).query(&[("state", "open")]), page),
                     ACCESS_ERROR,
                 )
                 .await?;
@@ -295,14 +354,18 @@ impl GitHub {
         Ok(pulls)
     }
 
-    async fn pull(&self, token: &str, repository: &Repository, number: u32) -> Result<Pull> {
+    async fn pull(&self, token: Option<&str>, repository: &Repository, number: u32) -> Result<Pull> {
         let path = format!("/repos/{}/pulls/{number}", repository.full_name);
-        self.json(self.get(&path, token), PR_MISSING).await
+        let pull: Pull = self.json(self.rest_get(&path, token), PR_MISSING).await?;
+        if pull.base.repo.as_ref().is_none_or(|base| base.id != repository.id) {
+            return Err(GitHubError::new(PR_MISSING));
+        }
+        Ok(pull)
     }
 
     async fn pull_files(
         &self,
-        token: &str,
+        token: Option<&str>,
         repository: &Repository,
         pull: &Pull,
     ) -> Result<Vec<ChangedFile>> {
@@ -314,7 +377,7 @@ impl GitHub {
         let mut files = Vec::new();
         for page in 1..=pull.changed_files.min(MAX_PULL_FILES).div_ceil(PAGE_SIZE) {
             let list: Vec<PullFile> = self
-                .json(paged(self.get(&path, token), page), PR_MISSING)
+                .json(paged(self.rest_get(&path, token), page), PR_MISSING)
                 .await?;
             let count = list.len();
             // GitHub references the head for existing files and the comparison base for deletions.
@@ -388,7 +451,7 @@ impl GitHub {
             }
             let page = pull
                 .files
-                .ok_or_else(|| GitHubError::new(VIEWED_FORBIDDEN))?;
+                .ok_or_else(viewed_unavailable)?;
             files.extend(page.nodes);
             if !page.page_info.has_next_page || files.len() >= MAX_PULL_FILES {
                 return Ok(ViewedSnapshot {
@@ -439,7 +502,7 @@ impl GitHub {
         if updates.len() != batch.len()
             || updates.values().any(|update| update.pull_request.is_none())
         {
-            return Err(GitHubError::new(VIEWED_FORBIDDEN));
+            return Err(viewed_unavailable());
         }
         Ok(updates
             .into_values()
@@ -451,17 +514,25 @@ impl GitHub {
 #[tauri::command]
 pub async fn github_pulls(
     github: State<'_, GitHub>,
-    account_id: u64,
+    account_id: Option<u64>,
     repository: Repository,
 ) -> Result<PullCatalog> {
-    let session = github.session(account_id).await?;
-    let token = &session.access_token;
-    github.verify_repository(token, &repository).await?;
+    let session = github.review_session(account_id, &repository).await?;
+    let token = session.as_ref().map(|session| session.access_token.as_str());
+    if token.is_none() && repository.installation_id.is_none() {
+        github.verify_public_repository(&repository).await?;
+    }
     let pulls = github.pull_list(token, &repository).await?;
-    let requested = match github.requested_pulls(token, &session.account.login, &repository).await {
-        Ok(numbers) => Some(numbers),
-        Err(error) if error.kind == "session_expired" => return Err(error),
-        Err(_) => None,
+    let requested = if let Some(session) = session {
+        match github.requested_pulls(&session.access_token, &session.account.login, &repository).await {
+            Ok(numbers) => Some(numbers),
+            Err(error) if error.kind == "session_expired" && repository.installation_id.is_some() => {
+                return Err(error);
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
     };
     Ok(PullCatalog { pulls, requested })
 }
@@ -469,25 +540,31 @@ pub async fn github_pulls(
 #[tauri::command]
 pub async fn github_open_pull(
     github: State<'_, GitHub>,
-    account_id: u64,
+    account_id: Option<u64>,
     repository: Repository,
     number: u32,
 ) -> Result<Review> {
-    let session = github.session(account_id).await?;
-    let token = &session.access_token;
-    github.verify_repository(token, &repository).await?;
+    let session = github.review_session(account_id, &repository).await?;
+    let token = session.as_ref().map(|session| session.access_token.as_str());
     let pull = github.pull(token, &repository, number).await?;
     let revision = pull.revision();
     let files = github.pull_files(token, &repository, &pull).await?;
     // The files endpoint follows the live PR. Check both SHAs again before displaying its patch.
-    let snapshot = github
-        .viewed_snapshot(token, &repository, number, &revision)
-        .await?;
-    if snapshot.id != pull.node_id || snapshot.revision != revision {
-        return Err(GitHubError::new(REVISION_CHANGED));
-    }
+    let viewed = if let Some(token) = token {
+        match github.viewed_snapshot(token, &repository, number, &revision).await {
+            Ok(snapshot) if snapshot.id != pull.node_id || snapshot.revision != revision => {
+                return Err(GitHubError::new(REVISION_CHANGED));
+            }
+            Ok(snapshot) => snapshot.into_state().viewed,
+            Err(error) if error.kind == "viewed_unavailable" || repository.installation_id.is_none() => None,
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
     let current = github.pull(token, &repository, number).await?;
-    if current.revision() != revision
+    if current.node_id != pull.node_id
+        || current.revision() != revision
         || current.changed_files != pull.changed_files
         || current.updated_at != pull.updated_at
     {
@@ -500,7 +577,7 @@ pub async fn github_open_pull(
     };
     Ok(Review {
         summary: current.summary,
-        viewed: snapshot.into_state(),
+        viewed: ViewedState { revision, viewed },
         id: current.node_id,
         description: current.body,
         author: current
@@ -517,18 +594,25 @@ pub async fn github_open_pull(
 #[tauri::command]
 pub async fn github_viewed(
     github: State<'_, GitHub>,
-    account_id: u64,
+    account_id: Option<u64>,
     repository: Repository,
     number: u32,
     revision: Revision,
 ) -> Result<ViewedState> {
-    let session = github.session(account_id).await?;
+    let Some(session) = github.review_session(account_id, &repository).await? else {
+        // A permission probe should not spend anonymous API requests polling an open public PR.
+        return Ok(ViewedState { revision, viewed: None });
+    };
     let token = &session.access_token;
-    github.verify_repository(token, &repository).await?;
-    Ok(github
-        .viewed_snapshot(token, &repository, number, &revision)
-        .await?
-        .into_state())
+    match github.viewed_snapshot(token, &repository, number, &revision).await {
+        Ok(snapshot) => return Ok(snapshot.into_state()),
+        Err(error) if error.kind == "viewed_unavailable" => {}
+        Err(error) => return Err(error),
+    }
+    Ok(ViewedState {
+        revision: github.pull(Some(token), &repository, number).await?.revision(),
+        viewed: None,
+    })
 }
 
 #[tauri::command]
@@ -550,7 +634,10 @@ pub async fn github_set_viewed(
         (session, auth.account_epoch)
     };
     let token = &session.access_token;
-    github.verify_repository(token, &repository).await?;
+    repository.validate()?;
+    if !github.has_review_access(token, &repository).await? {
+        return Ok(ViewedState { revision, viewed: None });
+    }
     let snapshot = github
         .viewed_snapshot(token, &repository, number, &revision)
         .await?;
@@ -591,7 +678,7 @@ pub async fn github_set_viewed(
         {
             return Ok(ViewedState {
                 revision,
-                viewed: Vec::new(),
+                viewed: None,
             });
         }
     }

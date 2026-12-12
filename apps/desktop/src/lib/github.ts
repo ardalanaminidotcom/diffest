@@ -8,13 +8,14 @@ interface GitHubAccount {
 
 interface GitHubRepository {
   id: number;
-  installationId: number;
+  installationId: number | null;
   fullName: string;
+  public?: boolean;
 }
 
 interface GitHubProject {
   projectId: number;
-  account: GitHubAccount;
+  account: GitHubAccount | null;
   repository: GitHubRepository;
   number: number | null;
 }
@@ -37,7 +38,7 @@ interface GitHubRevision {
 
 interface GitHubViewedState {
   revision: GitHubRevision;
-  viewed: string[];
+  viewed: string[] | null;
 }
 
 interface GitHubFile extends ChangedFile {
@@ -85,6 +86,18 @@ function githubSessionExpired(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "kind" in error && error.kind === "session_expired");
 }
 
+function githubRepositoryAccessDenied(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "kind" in error && error.kind === "repository_access");
+}
+
+function githubViewedUnavailable(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "kind" in error && error.kind === "viewed_unavailable");
+}
+
+function githubPublicRepositoryMissing(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "kind" in error && error.kind === "public_repository_missing");
+}
+
 const maxPullNumber = 2_147_483_647;
 
 function parseGitHubPullUrl(input: string): {
@@ -110,7 +123,10 @@ function parseGitHubRepositoryUrl(input: string): string | null {
   return match?.[1]?.replace(/\.git$/iu, "") ?? null;
 }
 
-export { githubError, githubSessionExpired, parseGitHubPullUrl, parseGitHubRepositoryUrl, sameGitHubRevision };
+export {
+  githubError, githubPublicRepositoryMissing, githubRepositoryAccessDenied, githubSessionExpired,
+  githubViewedUnavailable, parseGitHubPullUrl, parseGitHubRepositoryUrl, sameGitHubRevision,
+};
 export type {
   GitHubAccount, GitHubDeviceCode, GitHubDevicePoll, GitHubProject, GitHubPull, GitHubPullCatalog,
   GitHubRepository, GitHubReview, GitHubViewedState,

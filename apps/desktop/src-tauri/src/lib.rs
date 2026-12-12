@@ -545,6 +545,7 @@ pub fn run() {
             github::github_open_device_page,
             github::github_open_on_web,
             github::github_repositories,
+            github::github_public_repository,
             github::github_add_project,
             github::github_project_repository,
             github::pulls::github_pulls,

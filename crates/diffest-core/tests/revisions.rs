@@ -464,11 +464,11 @@ fn github_repositories_share_the_sidebar_with_local_checkouts() {
     let database = temp.path().join("diffest.sqlite3");
     let app = Application::new(database.clone());
     let local = app.register_project(&checkout).unwrap().project;
-    let reused = app.register_github_project(7, 41, "ACME/Local").unwrap();
+    let reused = app.register_github_project(Some(7), 41, "ACME/Local").unwrap();
     assert_eq!(reused.id, local.id);
     assert_eq!(reused.main_checkout.as_deref(), Some(checkout.as_path()));
     assert_eq!(app.list_projects().unwrap().len(), 1);
-    let remote = app.register_github_project(7, 42, "acme/remote").unwrap();
+    let remote = app.register_github_project(Some(7), 42, "acme/remote").unwrap();
     assert_ne!(local.id, remote.id);
     assert!(remote.main_checkout.is_none());
     assert!(remote.last_known_checkout.is_none());
@@ -502,16 +502,28 @@ fn github_repositories_share_the_sidebar_with_local_checkouts() {
     )
     .unwrap();
     assert_eq!(app.list_projects().unwrap().len(), 1);
-    let restored = app.register_github_project(7, 42, "acme/new-name").unwrap();
+    let restored = app.register_github_project(Some(7), 42, "acme/new-name").unwrap();
     assert_eq!(restored.id, remote.id);
     assert_eq!(restored.name, "Review queue");
     assert_eq!(
         restored.github_repository.unwrap().full_name,
         "acme/new-name"
     );
-    let other_account = app.register_github_project(8, 42, "acme/new-name").unwrap();
+    let other_account = app.register_github_project(Some(8), 42, "acme/new-name").unwrap();
     assert_ne!(other_account.id, restored.id);
     assert_eq!(other_account.name, "new-name");
+
+    let public = app.register_github_project(None, 43, "acme/public").unwrap();
+    let reopened = app
+        .list_projects()
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == public.id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(reopened).unwrap()["githubRepository"],
+        serde_json::json!({ "id": 43, "fullName": "acme/public" })
+    );
 }
 
 #[test]
