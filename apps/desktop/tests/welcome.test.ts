@@ -520,7 +520,7 @@ const githubReview: GitHubReview = {
       status      : "M",
       path        : "widget.png",
       previousPath: null,
-      patch       : "@@ -1 +1 @@\n-old widget\n-new widget\n",
+      patch       : "@@ -1 +1 @@\n-old widget\n+new widget\n",
       additions   : 1,
       deletions   : 1,
     },
@@ -2924,9 +2924,18 @@ it("opens grouped GitHub pull requests from a checkout and returns to its local 
     ...project,
     githubRepository: { fullName: githubRepository.fullName },
   };
+  const checkoutRevisions = {
+    ...revisions,
+    branches: [...revisions.branches, "release"],
+  };
+  const switched = {
+    ...checkoutRevisions,
+    currentBranch: "refs/heads/release",
+  };
   revisionCommands.mockImplementation(async (command) => {
     if (command === "list_projects") return [checkout];
-    if (command === "open_worktree") return revisions;
+    if (command === "open_worktree") return checkoutRevisions;
+    if (command === "switch_branch" || command === "fetch_revisions") return switched;
     return null;
   });
   githubCommands.mockImplementation(async (command) => {
@@ -2949,6 +2958,10 @@ it("opens grouped GitHub pull requests from a checkout and returns to its local 
     expect(element(target, pullsTab).getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(element(target, pullsTab));
   });
+  const toolbar = element(target, ".app-bar");
+  expect(element(toolbar, "#worktree-picker").getAttribute("title")).toBe(main.path);
+  expect(element(toolbar, "#branch-picker")).toBeTruthy();
+  expect(element(toolbar, "#git-actions")).toBeTruthy();
   const picker = await openPullPicker(target);
   const requested = await vi.waitFor(() => element(target, "[role=group][aria-label='Review requested']"));
   expect(requested.textContent).toContain(githubPull.title);
@@ -2957,6 +2970,9 @@ it("opens grouped GitHub pull requests from a checkout and returns to its local 
   pressFocusedKey("Enter");
   await vi.waitFor(() => expect(target.textContent).toContain(githubReview.description));
   expect(row.getAttribute("aria-current")).toBe("true");
+  const split = element(toolbar, "[aria-label='Diff layout'] button:last-child");
+  split.click();
+  await vi.waitFor(() => expect(diffPanes(target, "[data-diff-type=split]").length).toBeGreaterThan(0));
 
   element(target, pullsTab).focus();
   pressFocusedKey("Home");
@@ -2970,6 +2986,19 @@ it("opens grouped GitHub pull requests from a checkout and returns to its local 
 
   element(target, pullsTab).click();
   await vi.waitFor(() => expect(target.textContent).toContain(githubReview.description));
+  expect(element(toolbar, "[aria-label='Diff layout'] button:last-child").getAttribute("aria-pressed")).toBe("true");
+
+  await chooseWorktree(target, linked.path);
+  await vi.waitFor(() => expect(element(toolbar, "#worktree-picker").getAttribute("title")).toBe(linked.path));
+  await vi.waitFor(() => expect(element(toolbar, "#branch-picker").getAttribute("aria-disabled")).toBe("false"));
+  selectPickerOption(target, "#branch-picker", "refs/heads/release");
+  await vi.waitFor(() => expect(element(toolbar, "#branch-picker").title).toBe("release"));
+  await vi.waitFor(() => expect(element(toolbar, "#fetch-branches").hasAttribute("disabled")).toBe(false));
+  element(toolbar, "#fetch-branches").click();
+  await vi.waitFor(() => expect(element(target, "#git-action-status").textContent).toContain("Branches updated."));
+  expect(revisionCommands).toHaveBeenCalledWith("fetch_revisions", { checkout: linked.path });
+  expect(element(target, pullsTab).getAttribute("aria-selected")).toBe("true");
+  expect(target.textContent).toContain(githubReview.description);
   expect(githubCommands.mock.calls.filter(([command]) => command === "github_open_pull")).toHaveLength(1);
 });
 

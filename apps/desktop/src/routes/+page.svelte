@@ -296,6 +296,8 @@ let fileSidebarLayout = $state<FileSidebarLayout>("hierarchy");
 let defaultLayout = $state<DiffLayout>("unified");
 let layoutOverride = $state<DiffLayout | null>(null);
 let layout = $derived(layoutOverride ?? defaultLayout);
+let pullLayoutOverride = $state<DiffLayout | null>(null);
+const pullLayout = $derived(pullLayoutOverride ?? defaultLayout);
 let activeFileIndex = $state<number | null>(null);
 let reviewSession = $state(0);
 let files = $derived(worktreeReview ?? comparison?.files ?? []);
@@ -391,7 +393,8 @@ function reviewFileKey(file: ChangedFile, index: number): string {
 }
 
 function saveActiveReview(): void {
-  if (githubProject || busy || activeProjectId === null || !activeCheckout
+  const remoteOnly = githubProject && !viewingCheckoutPulls;
+  if (remoteOnly || busy || activeProjectId === null || !activeCheckout
     || positionToRestore || reviewRestoreIncomplete) return;
 
   const index = selectedIndex;
@@ -1118,9 +1121,11 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
   const { next: nextRevisions, fetching } = opening;
   const saved = activeProjectId === projectId ? null : reviewSessions.get(projectId);
   await leaveReview();
-  githubProject = null;
+  if (githubProject?.projectId !== projectId) {
+    githubProject = null;
+    filesCollapsed = false;
+  }
   if (checkoutPullReview?.projectId !== projectId) checkoutPullReview = null;
-  filesCollapsed = false;
   activeCheckout = checkout;
   gitActionStatus = "";
   if (activeProjectId !== projectId) {
@@ -1221,6 +1226,7 @@ function showGitHubProject(project: GitHubProject): void {
       };
     }
   }
+  if (project !== checkoutPullReview) pullLayoutOverride = null;
   githubProject = project === checkoutPullReview
     ? project
     : {
@@ -1848,14 +1854,10 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   <header class="app-bar relative z-4 col-start-2 row-start-2 box-border grid min-h-(--ui-toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
     content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
     <div class="flex min-w-0 flex-wrap items-center gap-[0.45rem]">
-      {#if githubProject}
+      {#if githubProject && !viewingCheckoutPulls}
         <span class="truncate font-[650] text-foreground" title={githubProject.repository.fullName}>
-          {viewingCheckoutPulls ? activeProject?.name : githubProject.repository.fullName}
+          {githubProject.repository.fullName}
         </span>
-        {#if githubProject.account}
-          <span class="truncate text-[0.85rem] text-muted">Reviewing as @{githubProject.account.login}</span>
-        {/if}
-        {#if !viewingCheckoutPulls}<Button variant="text" class="ms-auto" onclick={closeGitHubProject}>Close project</Button>{/if}
       {:else if activeProject}
         {@const project = activeProject}
         <span class="max-w-[min(14rem,17vw)] truncate font-[650] text-foreground" title={project.name}>{project.name}</span>
@@ -1878,7 +1880,16 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {:else}
         <span class="truncate text-muted">Local Git review</span>
       {/if}
-      {#if !githubProject}
+      {#if githubProject?.account}
+        <span class="truncate text-[0.85rem] text-muted">Reviewing as @{githubProject.account.login}</span>
+      {/if}
+      {#if viewingCheckoutPulls}
+        <div class="ms-auto">
+          <DiffLayoutControl value={pullLayout} label="Diff layout" disabled={busy} onselect={next => { pullLayoutOverride = next; }} />
+        </div>
+      {:else if githubProject}
+        <Button variant="text" class="ms-auto" onclick={closeGitHubProject}>Close project</Button>
+      {:else}
       <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-[0.45rem]">
         <span class="sr-only" role="status">{canRefreshReview && comparisonUpdate !== "branch_deleted"
           ? "Review update available" : ""}</span>
@@ -1898,7 +1909,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       </div>
       {/if}
     </div>
-    {#if revisions && !githubProject}
+    {#if revisions && (!githubProject || viewingCheckoutPulls)}
       <div class="flex items-center gap-[0.45rem]">
         <GitActions {busy} {syncing} {backgroundFetchError}
           canPull={!!revisions.currentBranch && revisions.hasHead} upstreamBehind={revisions.upstreamBehind ?? 0} onaction={synchronize} />
@@ -2008,6 +2019,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {#key opened}
         <GitHubReview project={opened} {active} collapsed={filesCollapsed} visible={active && !settingsOpen} {filesWidth}
           {fileSidebarLayout} {defaultLayout} {theme} resize={resizeFiles} reviewTabs={viewingCheckoutPulls ? checkoutPullTabs : undefined}
+          checkoutLayout={opened === checkoutPullReview ? pullLayout : undefined}
           onpull={number => { lastPulls.set(pullHistoryKey(opened), number); }} onexpired={() => githubConnection.expire()} />
       {/key}
     {/if}

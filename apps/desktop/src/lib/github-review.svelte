@@ -30,6 +30,7 @@ interface Properties {
   filesWidth: number;
   fileSidebarLayout: FileSidebarLayout;
   defaultLayout: DiffLayout;
+  checkoutLayout?: DiffLayout;
   theme: Theme;
   resize: Snippet;
   reviewTabs?: Snippet;
@@ -44,12 +45,12 @@ interface ReviewScrollPosition {
 }
 
 const {
-  project, active, collapsed, visible, filesWidth, fileSidebarLayout, defaultLayout, theme,
+  project, active, collapsed, visible, filesWidth, fileSidebarLayout, defaultLayout, checkoutLayout, theme,
   resize, reviewTabs, onpull, onexpired,
 }: Properties = $props();
 
 let override = $state<DiffLayout | null>(null);
-const layout = $derived(override ?? defaultLayout);
+const layout = $derived(checkoutLayout ?? override ?? defaultLayout);
 let number = $state<number | null>(null);
 let catalog = $state.raw<GitHubPullCatalog | null>(null);
 let review = $state.raw<GitHubReview | null>(null);
@@ -124,7 +125,7 @@ const viewed = $derived.by(() => {
     if (checked) viewedPathSet.add(path);
     else viewedPathSet.delete(path);
   }
-  return new Set(paths.flatMap((path, index) => (viewedPathSet.has(path) ? [index] : [])));
+  return new Set(paths.flatMap((path, index) => viewedPathSet.has(path) ? [index] : []));
 });
 const categories = $derived(paths.map(() => ({
   category   : "Source",
@@ -446,7 +447,7 @@ onMount(() => {
             <Button disabled={loadingReview || writing} onclick={() => void openPull(review?.number ?? 0)}>
               {loadingReview ? "Refreshing…" : "Refresh"}
             </Button>
-            {#if files.length}
+            {#if files.length && !checkoutLayout}
               <DiffLayoutControl value={layout} label="Diff layout" disabled={false} onselect={next => { override = next; }} />
             {/if}
           </div>
