@@ -29,6 +29,8 @@ interface GitHubPull {
 interface GitHubPullCatalog {
   pulls: GitHubPull[];
   requested: number[] | null;
+  nextPage: number | null;
+  nextRequestedPage: number | null;
 }
 
 interface GitHubRevision {
@@ -48,17 +50,28 @@ interface GitHubFile extends ChangedFile {
   deletions: number;
 }
 
-interface GitHubReview extends GitHubViewedState, GitHubPull {
-  id: string;
+interface GitHubPullOverview extends GitHubPull {
   description: string | null;
   author: string;
   baseBranch: string;
   headBranch: string;
   state: "open" | "closed" | "merged";
-  files: GitHubFile[];
   changedFiles: number;
   additions?: number;
   deletions?: number;
+}
+
+interface GitHubReview extends GitHubViewedState, GitHubPullOverview {
+  id: string;
+  files: GitHubFile[];
+}
+
+interface GitHubPullUpdate extends GitHubViewedState {
+  overview: GitHubPullOverview | null;
+  syncError?: {
+    kind: string;
+    message: string;
+  } | null;
 }
 
 interface GitHubDeviceCode {
@@ -98,6 +111,10 @@ function githubViewedUnavailable(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "kind" in error && error.kind === "viewed_unavailable");
 }
 
+function githubPrivateAccessRequired(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "kind" in error && error.kind === "private_access_required");
+}
+
 function githubPublicRepositoryMissing(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "kind" in error && error.kind === "public_repository_missing");
 }
@@ -128,10 +145,11 @@ function parseGitHubRepositoryUrl(input: string): string | null {
 }
 
 export {
-  githubError, githubPublicRepositoryMissing, githubRepositoryAccessDenied, githubSessionExpired,
+  githubError, githubPrivateAccessRequired, githubPublicRepositoryMissing, githubRepositoryAccessDenied,
+  githubSessionExpired,
   githubViewedUnavailable, parseGitHubPullUrl, parseGitHubRepositoryUrl, sameGitHubRevision,
 };
 export type {
   GitHubAccount, GitHubDeviceCode, GitHubDevicePoll, GitHubProject, GitHubPull, GitHubPullCatalog,
-  GitHubRepository, GitHubReview, GitHubRevision, GitHubViewedState,
+  GitHubPullOverview, GitHubPullUpdate, GitHubRepository, GitHubReview, GitHubRevision, GitHubViewedState,
 };

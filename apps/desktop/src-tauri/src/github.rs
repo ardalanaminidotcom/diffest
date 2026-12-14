@@ -32,6 +32,13 @@ impl GitHubError {
         }
     }
 
+    fn private_access_required() -> Self {
+        Self {
+            kind: "private_access_required",
+            message: PRIVATE_ACCESS_REQUIRED,
+        }
+    }
+
     fn expired() -> Self {
         Self {
             kind: "session_expired",
@@ -770,10 +777,10 @@ pub async fn github_add_project(
         github.verify_public_repository(&repository).await?;
         None
     } else {
-        let account_id = account_id.ok_or_else(|| GitHubError::new(PRIVATE_ACCESS_REQUIRED))?;
+        let account_id = account_id.ok_or_else(|| GitHubError::private_access_required())?;
         let session = github.session(account_id).await?;
         if !session.account.private_repositories {
-            return Err(GitHubError::new(PRIVATE_ACCESS_REQUIRED));
+            return Err(GitHubError::private_access_required());
         }
         github
             .verify_repository(&session.access_token, &repository)

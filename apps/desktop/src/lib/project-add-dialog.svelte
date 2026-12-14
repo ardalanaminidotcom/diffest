@@ -3,7 +3,7 @@ import type { Project, Registration } from "./revisions.js";
 import { invoke } from "@tauri-apps/api/core";
 import { onMount, untrack } from "svelte";
 import {
-  type GitHubAccount, type GitHubRepository, githubError, githubSessionExpired,
+  type GitHubAccount, type GitHubRepository, githubError, githubPublicRepositoryMissing, githubSessionExpired,
   parseGitHubPullUrl, parseGitHubRepositoryUrl,
 } from "./github.js";
 import Button from "./ui/button.svelte";
@@ -32,6 +32,7 @@ let repositories = $state.raw<GitHubRepository[]>([]);
 let loading = $state(false);
 let pending = $state(false);
 let error = $state("");
+let offerPrivateAccess = $state(false);
 let disposed = false;
 let query = $state("");
 let selectedId = $state<number | null>(null);
@@ -71,6 +72,7 @@ onMount(() => {
 async function loadRepositories(current: GitHubAccount): Promise<void> {
   repositories = [];
   error = "";
+  offerPrivateAccess = false;
   loading = true;
   try {
     const list = await invoke<GitHubRepository[]>("github_repositories", { accountId: current.id });
@@ -100,6 +102,7 @@ async function addRepository(event: SubmitEvent): Promise<void> {
 
   pending = true;
   error = "";
+  offerPrivateAccess = false;
   try {
     const number = pull?.number ?? null;
     const repository = selected ?? await invoke<GitHubRepository>("github_repository", {
@@ -112,6 +115,7 @@ async function addRepository(event: SubmitEvent): Promise<void> {
   } catch (error_) {
     if (disposed || account !== current) return;
     error = githubError(error_);
+    offerPrivateAccess = !current?.privateRepositories && githubPublicRepositoryMissing(error_);
     if (githubSessionExpired(error_)) onexpired();
   } finally {
     pending = false;
@@ -215,7 +219,9 @@ async function clone(event: SubmitEvent): Promise<void> {
   {/if}
   {#if error}<p class="m-0 mt-2 wrap-anywhere text-removed-ink" role="alert">{error}</p>{/if}
   <footer class="mt-3 flex flex-wrap justify-end gap-2 border-bs border-divider pt-2">
-    {#if mode === "github" && account}
+    {#if mode === "github" && error && offerPrivateAccess}
+      <Button variant="text" class="me-auto" disabled={pending} onclick={onsettings}>Open GitHub Settings</Button>
+    {:else if mode === "github" && account}
       {@const current = account}
       <Button variant="text" class="me-auto" disabled={loading || pending} onclick={() => void loadRepositories(current)}>Reload repositories</Button>
     {:else if mode === "github"}

@@ -153,6 +153,8 @@ let activeCheckout = $state("");
 let activeProjectId = $state<number | null>(null);
 let githubProject = $state.raw<GitHubProject | null>(null);
 let checkoutPullReview = $state.raw<GitHubProject | null>(null);
+let pullReview = $state<ReturnType<typeof GitHubReview>>();
+const pullRefreshStatus = $derived(pullReview?.refreshStatus());
 const mountedGitHubProject = $derived(githubProject ?? checkoutPullReview);
 const selectedProjectId = $derived(githubProject?.projectId ?? activeProjectId);
 const viewingCheckoutPulls = $derived(githubProject !== null && githubProject.projectId === activeProjectId);
@@ -161,8 +163,14 @@ const pullCatalogs = new Map<string, GitHubPullCatalog>();
 const githubConnection = new GitHubConnection(() => {
   pullCatalogs.clear();
   removeOtherAccountSnapshots(githubConnection.account?.id ?? null);
-  if (!githubProject?.repository.public) githubProject = null;
-  if (!checkoutPullReview?.repository.public) checkoutPullReview = null;
+  const account = githubConnection.account;
+  const canKeep = (project: GitHubProject | null): boolean => {
+    if (project?.repository.public) return true;
+    return Boolean(project?.account && !project.account.privateRepositories && account?.privateRepositories
+      && account.id === project.account.id);
+  };
+  if (!canKeep(githubProject)) githubProject = null;
+  if (!canKeep(checkoutPullReview)) checkoutPullReview = null;
   const undoProject = projectUndo?.project;
   if (undoProject && isGitHubOnlyProject(undoProject) && undoProject.githubRepository.accountId) {
     projectUndo = null;
@@ -1259,7 +1267,18 @@ async function reopenGitHubProject(project: Project): Promise<void> {
 
   try {
     let repository: GitHubRepository;
-    if (accountId && account) {
+    if (accountId && account?.id === accountId && !account.privateRepositories) {
+      try {
+        repository = await invoke<GitHubRepository>("github_repository", { fullName });
+      } catch (error_) {
+        if (!githubPublicRepositoryMissing(error_)) throw error_;
+        repository = {
+          id,
+          fullName,
+          public: false,
+        };
+      }
+    } else if (accountId && account) {
       try {
         repository = await invoke<GitHubRepository>("github_project_repository", {
           accountId,
@@ -1918,11 +1937,19 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {/if}
       {#if githubProject}
         <div class="ms-auto flex items-center gap-[0.45rem]">
+          {#if pullRefreshStatus}
+            <span class="sr-only" role="status">New changes available</span>
+            <Button id="github-refresh-review" class="review-refresh inline-flex shrink-0 items-center gap-1.5"
+              title="Refresh review" disabled={busy || pullRefreshStatus === "refreshing"} aria-busy={pullRefreshStatus === "refreshing"}
+              onclick={() => void pullReview?.refresh()}>
+              <Icon icon={rotateCw} class="ui-icon" aria-hidden="true" />
+              {pullRefreshStatus === "refreshing" ? "Refreshing…" : "Refresh"}
+            </Button>
+          {/if}
           <DiffLayoutControl value={pullLayout} label="Diff layout" disabled={busy} onselect={next => {
             pullLayoutOverride = next;
             if (githubProject) savePullLayout(githubProject, next);
           }} />
-          {#if !viewingCheckoutPulls}<Button variant="text" onclick={closeGitHubProject}>Close project</Button>{/if}
         </div>
       {:else}
       <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-[0.45rem]">
@@ -2052,7 +2079,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {@const opened = mountedGitHubProject}
       {@const active = githubProject === opened}
       {#key opened}
-        <GitHubReview project={opened} account={githubConnection.account} {active}
+        <GitHubReview bind:this={pullReview} project={opened} account={githubConnection.account} {active}
           collapsed={filesCollapsed} visible={active && !settingsOpen} {filesWidth}
           {pullCatalogs} {fileSidebarLayout} layout={pullLayout} {theme} categoryVersion={pullCategoryVersion}
           mainCheckout={opened === checkoutPullReview ? mainCheckout : null}

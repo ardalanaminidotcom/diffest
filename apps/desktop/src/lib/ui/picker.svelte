@@ -4,6 +4,7 @@ interface ChoiceSearch {
   label: string;
   emptyMessage: string;
   matches?(choice: Choice, query: string): boolean;
+  onquery?(query: string): void;
 }
 
 export interface Choice {
@@ -54,6 +55,7 @@ interface Properties {
     loading: boolean;
     run(): void;
   };
+  loadMore?(): void;
   onopen?(): void;
   trigger?: HTMLButtonElement;
   onselect(value: string): void;
@@ -63,7 +65,7 @@ interface Properties {
 let {
   id, label, value, groups, search, placeholder = "", disabled = false, title, class: classes,
   minMenuWidth = 0, iconOnly = false, actionMenu = false, portalMenu = false, displayValue,
-  icon, optionIcon, reload, onopen, trigger = $bindable(), onselect,
+  icon, optionIcon, reload, loadMore, onopen, trigger = $bindable(), onselect,
 }: Properties = $props();
 const selected = $derived(groups.flatMap(group => group.choices).find(choice => choice.value === value));
 const searchGroup = $derived(groups.find(group => group.search));
@@ -77,6 +79,7 @@ let root: HTMLDivElement;
 let menu: HTMLDivElement;
 let searchInput: HTMLInputElement | undefined = $state();
 let reloadButton: HTMLButtonElement | undefined = $state();
+let moreButton: HTMLButtonElement | undefined = $state();
 let open = $state(false);
 let left = $state(0);
 let top = $state(0);
@@ -120,9 +123,15 @@ function position(): void {
     : rect.bottom + gap;
 }
 
+function setQuery(next: string): void {
+  if (query === next) return;
+  query = next;
+  search?.onquery?.(next.trim());
+}
+
 function close(returnFocus = false): void {
   open = false;
-  query = "";
+  setQuery("");
   typeaheadBuffer = "";
   if (returnFocus) trigger?.focus({ preventScroll: true });
 }
@@ -183,7 +192,7 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     await show();
     if (!open || arrow) return;
     if (searchInput && typeahead) {
-      query = key;
+      setQuery(key);
       return;
     }
   }
@@ -193,17 +202,15 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     return;
   }
   if (event.key === "Tab") {
-    if (reloadButton && event.target !== reloadButton && !event.shiftKey) {
+    const controls = [searchInput, reloadButton, moreButton].filter(Boolean);
+    const current = controls.indexOf(event.target as HTMLButtonElement | HTMLInputElement);
+    const next = controls[event.shiftKey ? current - 1 : Math.max(1, current + 1)];
+    if (next) {
       event.preventDefault();
-      reloadButton.focus();
-      return;
+      next.focus();
+    } else {
+      close(true);
     }
-    if (reloadButton && event.target === reloadButton && event.shiftKey) {
-      event.preventDefault();
-      searchInput?.focus();
-      return;
-    }
-    close(true);
     return;
   }
   const firstMatch = menu.querySelector<HTMLButtonElement>("[data-search-results] [role=option]");
@@ -284,7 +291,7 @@ $effect(() => {
 
 {#snippet searchField(config: ChoiceSearch)}
   <input class="ui-input m-0.5 mb-1 shrink-0" type="search" tabindex="-1" placeholder={`${ config.label }…`}
-    aria-label={config.label} bind:this={searchInput} bind:value={query} onkeydown={navigate} />
+    aria-label={config.label} bind:this={searchInput} bind:value={() => query, setQuery} onkeydown={navigate} />
 {/snippet}
 
 <svelte:window onpointerdown={event => dismissOutside(event.target)} onresize={position} />
@@ -325,11 +332,19 @@ $effect(() => {
       {:else}
         <p class="m-0 px-1.5 py-1 text-muted" role="status">{search.emptyMessage}</p>
       {/if}
-      {#if reload}
-        <Button variant="text" class="mt-1 shrink-0 border-bs border-divider" bind:element={reloadButton}
-          aria-busy={reload.loading} aria-disabled={reload.loading} onclick={reload.run} onkeydown={navigate}>
-          {reload.loading ? "Reloading…" : reload.label}
-        </Button>
+      {#if reload || loadMore}
+        <div class="mt-1 flex shrink-0 border-bs border-divider">
+          {#if reload}
+            <Button variant="text" class="grow" bind:element={reloadButton}
+              aria-busy={reload.loading} aria-disabled={reload.loading} onclick={reload.run} onkeydown={navigate}>
+              {reload.loading ? "Reloading…" : reload.label}
+            </Button>
+          {/if}
+          {#if loadMore}
+            <Button variant="text" bind:element={moreButton}
+              aria-disabled={reload?.loading} onclick={loadMore} onkeydown={navigate}>Load more</Button>
+          {/if}
+        </div>
       {/if}
     {:else}
     {#each groups as group (group.label)}

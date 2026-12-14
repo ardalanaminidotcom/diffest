@@ -1,7 +1,8 @@
 use super::{
-    ACCESS_ERROR, API, Credentials, GitHub, GitHubError, PAGE_SIZE, PRIVATE_ACCESS_REQUIRED,
-    Repository, Result, is_public_repository, paged,
+    ACCESS_ERROR, API, Credentials, GitHub, GitHubError, PAGE_SIZE, Repository, Result, checked,
+    decode, is_public_repository, paged, send,
 };
+use reqwest::{RequestBuilder, header::LINK};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -13,7 +14,8 @@ const VIEWED_FORBIDDEN: &str = "GitHub did not allow viewed marks to sync for th
 const REVISION_CHANGED: &str =
     "The pull request changed while its files were loading. Refresh to open the latest revision.";
 const MAX_PULL_FILES: usize = 3_000;
-const SEARCH_PAGES: usize = 10;
+const PULL_PAGE_SIZE: usize = 25;
+const SEARCH_PAGES: usize = 1_000 / PULL_PAGE_SIZE;
 const WRITE_BATCH_SIZE: usize = 20;
 
 fn viewed_unavailable() -> GitHubError {
@@ -27,23 +29,22 @@ fn viewed_unavailable() -> GitHubError {
 pub struct PullSummary {
     number: u32,
     title: String,
+    #[serde(default)]
     draft: bool,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PullCatalog {
     pulls: Vec<PullSummary>,
-    requested: Option<HashSet<u32>>,
+    requested: Option<Vec<u32>>,
+    next_page: Option<usize>,
+    next_requested_page: Option<usize>,
 }
 
 #[derive(Deserialize)]
-struct RequestedPull {
-    number: u32,
-}
-
-#[derive(Deserialize)]
-struct RequestedPulls {
-    items: Vec<RequestedPull>,
+struct SearchPulls {
+    items: Vec<PullSummary>,
 }
 
 #[derive(Deserialize)]
@@ -79,7 +80,6 @@ struct Pull {
     state: String,
     merged: bool,
     changed_files: usize,
-    updated_at: String,
     additions: u32,
     deletions: u32,
 }
@@ -89,6 +89,26 @@ impl Pull {
         Revision {
             base: self.base.sha.clone(),
             head: self.head.sha.clone(),
+        }
+    }
+
+    fn into_overview(self) -> PullOverview {
+        PullOverview {
+            summary: self.summary,
+            description: self.body,
+            author: self
+                .user
+                .map_or_else(|| "ghost".to_owned(), |user| user.login),
+            base_branch: self.base.name,
+            head_branch: self.head.label.unwrap_or(self.head.name),
+            state: if self.merged {
+                "merged".to_owned()
+            } else {
+                self.state
+            },
+            changed_files: self.changed_files,
+            additions: self.additions,
+            deletions: self.deletions,
         }
     }
 }
@@ -154,19 +174,35 @@ pub struct ViewedState {
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     #[serde(flatten)]
-    summary: PullSummary,
+    overview: PullOverview,
     #[serde(flatten)]
     viewed: ViewedState,
     id: String,
+    files: Vec<ChangedFile>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PullOverview {
+    #[serde(flatten)]
+    summary: PullSummary,
     description: Option<String>,
     author: String,
     base_branch: String,
     head_branch: String,
     state: String,
-    files: Vec<ChangedFile>,
     changed_files: usize,
     additions: u32,
     deletions: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullUpdate {
+    #[serde(flatten)]
+    viewed: ViewedState,
+    overview: Option<PullOverview>,
+    sync_error: Option<GitHubError>,
 }
 
 #[derive(Deserialize)]
@@ -193,30 +229,27 @@ struct ViewedFile {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FilePage {
-    nodes: Vec<ViewedFile>,
+    nodes: Vec<Option<ViewedFile>>,
     page_info: PageInfo,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ViewedPull {
-    id: String,
     base_ref_oid: String,
     head_ref_oid: String,
+    repository: ViewedRepository,
     files: Option<FilePage>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ViewedRepository {
-    full_database_id: Option<String>,
     visibility: String,
-    pull_request: Option<ViewedPull>,
 }
 
 #[derive(Deserialize)]
 struct ViewedPage {
-    repository: Option<ViewedRepository>,
+    node: Option<ViewedPull>,
 }
 
 #[derive(Deserialize)]
@@ -226,7 +259,6 @@ struct ViewedMutation {
 }
 
 struct ViewedSnapshot {
-    id: String,
     revision: Revision,
     files: Vec<ViewedFile>,
 }
@@ -260,12 +292,12 @@ impl GitHub {
                 Ok(session) if repository.public || session.account.private_repositories => {
                     Ok((Some(session), false))
                 }
-                Ok(_) => Err(GitHubError::new(PRIVATE_ACCESS_REQUIRED)),
+                Ok(_) => Err(GitHubError::private_access_required()),
                 Err(error) if repository.public => Ok((None, error.kind == "session_expired")),
                 Err(error) => Err(error),
             },
             None if repository.public => Ok((None, false)),
-            None => Err(GitHubError::new(PRIVATE_ACCESS_REQUIRED)),
+            None => Err(GitHubError::private_access_required()),
         }
     }
 
@@ -295,66 +327,128 @@ impl GitHub {
         result.data.ok_or_else(viewed_unavailable)
     }
 
-    async fn requested_pulls(
+    async fn catalog_page<T: DeserializeOwned>(
         &self,
-        token: &str,
-        login: &str,
-        repository: &Repository,
-    ) -> Result<HashSet<u32>> {
-        let query = format!(
-            "repo:{} is:pr is:open review-requested:{login}",
-            repository.full_name
-        );
-        let mut numbers = HashSet::new();
-        // GitHub Search exposes up to 1,000 results.
-        for page in 1..=SEARCH_PAGES {
-            let result: RequestedPulls = self
-                .json(
-                    paged(
-                        self.get("/search/issues", token).query(&[("q", &query)]),
-                        page,
-                    ),
-                    ACCESS_ERROR,
-                )
-                .await?;
-            let count = result.items.len();
-            numbers.extend(result.items.into_iter().map(|pull| pull.number));
-            if count < PAGE_SIZE {
-                break;
-            }
-        }
-        Ok(numbers)
+        request: RequestBuilder,
+        page: usize,
+    ) -> Result<(T, Option<usize>)> {
+        let response = checked(
+            send(request.query(&[("per_page", PULL_PAGE_SIZE), ("page", page)])).await?,
+            ACCESS_ERROR,
+        )?;
+        let next = response
+            .headers()
+            .get(LINK)
+            .and_then(|value| value.to_str().ok())
+            .filter(|links| {
+                links.split(',').any(|link| {
+                    link.split(';')
+                        .skip(1)
+                        .any(|part| part.trim() == r#"rel="next""#)
+                })
+            })
+            .and_then(|_| page.checked_add(1));
+        Ok((decode(response).await?, next))
     }
 
-    async fn pull_list(
+    async fn search_pulls(
         &self,
         token: Option<&str>,
+        qualifier: &str,
         repository: &Repository,
-    ) -> Result<Vec<PullSummary>> {
+        query: &str,
+        page: usize,
+    ) -> Result<(Vec<PullSummary>, Option<usize>)> {
+        if page > SEARCH_PAGES {
+            return Ok((Vec::new(), None));
+        }
+        let query = format!(
+            "repo:{} is:pr is:open {qualifier} {query}",
+            repository.full_name
+        );
+        let (result, next): (SearchPulls, _) = self
+            .catalog_page(
+                self.rest_get("/search/issues", token)
+                    .query(&[("q", query)]),
+                page,
+            )
+            .await?;
+        Ok((result.items, next.filter(|page| *page <= SEARCH_PAGES)))
+    }
+
+    async fn pull_catalog(
+        &self,
+        session: Option<&Credentials>,
+        repository: &Repository,
+        page: Option<usize>,
+        requested_page: Option<usize>,
+        query: &str,
+    ) -> Result<PullCatalog> {
+        let token = session.map(|session| session.access_token.as_str());
         match token {
             Some(token) => self.verify_repository(token, repository).await?,
             None => self.verify_public_repository(repository).await?,
         }
-        let mut pulls = Vec::new();
-        let mut seen = HashSet::new();
-        let path = format!("/repos/{}/pulls", repository.full_name);
-        for page in 1.. {
-            let list: Vec<PullSummary> = self
-                .json(
-                    paged(
-                        self.rest_get(&path, token).query(&[("state", "open")]),
-                        page,
-                    ),
-                    ACCESS_ERROR,
-                )
-                .await?;
-            let count = list.len();
-            pulls.extend(list.into_iter().filter(|pull| seen.insert(pull.number)));
-            if count < PAGE_SIZE {
-                break;
+
+        let number = query.trim_start_matches('#').parse::<u32>().ok();
+        let title_query = if query.is_empty() {
+            String::new()
+        } else {
+            // Keep user text in a quoted phrase so it cannot change the repository qualifier.
+            format!(r#"in:title "{}""#, query.replace(['"', '\\'], " "))
+        };
+        let (mut pulls, next_page) = match (page, number) {
+            (Some(1), Some(number)) => {
+                let matches = match self.pull(token, repository, number).await {
+                    Ok(pull) if pull.state == "open" => vec![pull.summary],
+                    Ok(_) => Vec::new(),
+                    Err(error) if error.kind == "resource_inaccessible" => Vec::new(),
+                    Err(error) => return Err(error),
+                };
+                (matches, None)
             }
-        }
-        Ok(pulls)
+            (Some(page), None) if query.is_empty() => {
+                let path = format!("/repos/{}/pulls", repository.full_name);
+                self.catalog_page(
+                    self.rest_get(&path, token).query(&[("state", "open")]),
+                    page,
+                )
+                .await?
+            }
+            (Some(page), None) => {
+                self.search_pulls(token, "", repository, &title_query, page)
+                    .await?
+            }
+            _ => (Vec::new(), None),
+        };
+        let (requested, next_requested_page) = match (session, requested_page, number) {
+            (Some(session), Some(page), None) => {
+                let qualifier = format!("review-requested:{}", session.account.login);
+                match self
+                    .search_pulls(token, &qualifier, repository, &title_query, page)
+                    .await
+                {
+                    Ok((matches, next)) => {
+                        let ids: HashSet<_> = matches.iter().map(|pull| pull.number).collect();
+                        pulls.retain(|pull| !ids.contains(&pull.number));
+                        pulls.extend(matches);
+                        (Some(ids.into_iter().collect()), next)
+                    }
+                    Err(error) if error.kind == "session_expired" && !repository.public => {
+                        return Err(error);
+                    }
+                    Err(_) => (None, None),
+                }
+            }
+            (Some(_), _, None) => (Some(Vec::new()), None),
+            _ => (None, None),
+        };
+        Ok(PullCatalog {
+            pulls,
+            requested,
+            next_page,
+            next_requested_page,
+        })
     }
 
     async fn pull(
@@ -435,19 +529,16 @@ impl GitHub {
     async fn viewed_snapshot(
         &self,
         token: &str,
-        repository: &Repository,
-        number: u32,
+        pull_id: &str,
+        public: bool,
         expected: &Revision,
     ) -> Result<ViewedSnapshot> {
-        let (owner, name) = repository
-            .full_name
-            .split_once('/')
-            .ok_or_else(|| GitHubError::new(ACCESS_ERROR))?;
-        let query = "query Viewed($owner: String!, $name: String!, $number: Int!, $after: String) {
-            repository(owner: $owner, name: $name) {
-                fullDatabaseId visibility
-                pullRequest(number: $number) {
-                    id baseRefOid headRefOid
+        // The REST pull lookup verifies the repository identity. Address the same pull by node ID.
+        let query = "query Viewed($id: ID!, $after: String) {
+            node(id: $id) {
+                ... on PullRequest {
+                    baseRefOid headRefOid
+                    repository { visibility }
                     files(first: 100, after: $after) {
                         nodes { path viewerViewedState }
                         pageInfo { hasNextPage endCursor }
@@ -459,44 +550,26 @@ impl GitHub {
         let mut files = Vec::new();
         for _ in 0..MAX_PULL_FILES.div_ceil(PAGE_SIZE) {
             let data: ViewedPage = self
-                .graphql(
-                    token,
-                    query,
-                    json!({
-                        "owner": owner, "name": name, "number": number, "after": after,
-                    }),
-                )
+                .graphql(token, query, json!({ "id": pull_id, "after": after }))
                 .await?;
             let pull = data
-                .repository
-                .filter(|repo| {
-                    repo.full_database_id
-                        .as_deref()
-                        .and_then(|id| id.parse::<u64>().ok())
-                        == Some(repository.id)
-                        && (!repository.public || repo.visibility == "PUBLIC")
-                })
-                .and_then(|repo| repo.pull_request)
-                .ok_or_else(|| GitHubError::new(PR_MISSING))?;
+                .node
+                .filter(|pull| !public || pull.repository.visibility == "PUBLIC")
+                .ok_or_else(viewed_unavailable)?;
             let revision = Revision {
                 base: pull.base_ref_oid,
                 head: pull.head_ref_oid,
             };
             if revision != *expected {
                 return Ok(ViewedSnapshot {
-                    id: pull.id,
                     revision,
                     files: Vec::new(),
                 });
             }
             let page = pull.files.ok_or_else(viewed_unavailable)?;
-            files.extend(page.nodes);
+            files.extend(page.nodes.into_iter().flatten());
             if !page.page_info.has_next_page || files.len() >= MAX_PULL_FILES {
-                return Ok(ViewedSnapshot {
-                    id: pull.id,
-                    revision,
-                    files,
-                });
+                return Ok(ViewedSnapshot { revision, files });
             }
             after = page.page_info.end_cursor;
             if after.is_none() {
@@ -554,36 +627,33 @@ pub async fn github_pulls(
     github: State<'_, GitHub>,
     account_id: Option<u64>,
     repository: Repository,
+    page: Option<usize>,
+    requested_page: Option<usize>,
+    query: Option<String>,
 ) -> Result<PullCatalog> {
     let (session, _) = github.review_session(account_id, &repository).await?;
-    let token = session
-        .as_ref()
-        .map(|session| session.access_token.as_str());
-    let pulls = match github.pull_list(token, &repository).await {
+    let query: String = query
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
+    match github
+        .pull_catalog(session.as_ref(), &repository, page, requested_page, &query)
+        .await
+    {
         Err(error)
-            if token.is_some()
-                && repository.public
+            if repository.public
+                && session.is_some()
                 && matches!(error.kind, "repository_access" | "session_expired") =>
         {
-            github.pull_list(None, &repository).await?
+            github
+                .pull_catalog(None, &repository, page, None, &query)
+                .await
         }
-        result => result?,
-    };
-    let requested = if let Some(session) = session {
-        match github
-            .requested_pulls(&session.access_token, &session.account.login, &repository)
-            .await
-        {
-            Ok(numbers) => Some(numbers),
-            Err(error) if error.kind == "session_expired" && !repository.public => {
-                return Err(error);
-            }
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
-    Ok(PullCatalog { pulls, requested })
+        result => result,
+    }
 }
 
 #[tauri::command]
@@ -605,10 +675,10 @@ pub async fn github_open_pull(
     // The files endpoint follows the live PR. Check both SHAs again before displaying its patch.
     let viewed = if let Some(token) = token.filter(|_| !session_expired) {
         match github
-            .viewed_snapshot(token, &repository, number, &revision)
+            .viewed_snapshot(token, &pull.node_id, repository.public, &revision)
             .await
         {
-            Ok(snapshot) if snapshot.id != pull.node_id || snapshot.revision != revision => {
+            Ok(snapshot) if snapshot.revision != revision => {
                 return Err(GitHubError::new(REVISION_CHANGED));
             }
             Ok(snapshot) => snapshot.into_state().viewed,
@@ -625,35 +695,19 @@ pub async fn github_open_pull(
     if current.node_id != pull.node_id
         || current.revision() != revision
         || current.changed_files != pull.changed_files
-        || current.updated_at != pull.updated_at
     {
         return Err(GitHubError::new(REVISION_CHANGED));
     }
-    let state = if current.merged {
-        "merged".to_owned()
-    } else {
-        current.state
-    };
     Ok(Review {
-        summary: current.summary,
+        id: current.node_id.clone(),
+        overview: current.into_overview(),
         viewed: ViewedState {
             revision,
             viewed,
             session_expired,
             revision_checked: true,
         },
-        id: current.node_id,
-        description: current.body,
-        author: current
-            .user
-            .map_or_else(|| "ghost".to_owned(), |user| user.login),
-        base_branch: current.base.name,
-        head_branch: current.head.label.unwrap_or(current.head.name),
-        state,
         files,
-        changed_files: current.changed_files,
-        additions: current.additions,
-        deletions: current.deletions,
     })
 }
 
@@ -665,40 +719,53 @@ pub async fn github_viewed(
     number: u32,
     revision: Revision,
     check_public: Option<bool>,
-) -> Result<ViewedState> {
+) -> Result<PullUpdate> {
     let (session, mut session_expired) = github.review_session(account_id, &repository).await?;
-    if let Some(session) = &session {
-        match github
-            .viewed_snapshot(&session.access_token, &repository, number, &revision)
-            .await
-        {
-            Ok(snapshot) => return Ok(snapshot.into_state()),
-            Err(error) if error.kind == "viewed_unavailable" => {}
-            Err(error) if error.kind == "session_expired" && repository.public => {
-                session_expired = true;
-            }
-            Err(error) => return Err(error),
-        }
-    }
     let token = session
         .as_ref()
-        .filter(|_| !session_expired)
         .map(|session| session.access_token.as_str());
     let revision_checked = token.is_some() || check_public == Some(true);
-    let current = if revision_checked {
-        github
-            .read_pull(token, &repository, number, &mut session_expired)
-            .await?
-            .0
-            .revision()
-    } else {
-        revision
-    };
-    Ok(ViewedState {
-        revision: current,
+    if !revision_checked {
+        return Ok(PullUpdate {
+            overview: None,
+            sync_error: None,
+            viewed: ViewedState {
+                revision,
+                viewed: None,
+                session_expired,
+                revision_checked,
+            },
+        });
+    }
+
+    let (current, read_token) = github
+        .read_pull(token, &repository, number, &mut session_expired)
+        .await?;
+    let current_revision = current.revision();
+    let mut viewed = ViewedState {
+        revision: current_revision.clone(),
         viewed: None,
         session_expired,
         revision_checked,
+    };
+    let mut sync_error = None;
+    if let Some(token) = read_token.filter(|_| current_revision == revision) {
+        match github
+            .viewed_snapshot(token, &current.node_id, repository.public, &revision)
+            .await
+        {
+            Ok(snapshot) => viewed = snapshot.into_state(),
+            Err(error) if error.kind == "viewed_unavailable" => {}
+            Err(error) if error.kind == "session_expired" => {
+                viewed.session_expired = true;
+            }
+            Err(error) => sync_error = Some(error),
+        }
+    }
+    Ok(PullUpdate {
+        overview: Some(current.into_overview()),
+        sync_error,
+        viewed,
     })
 }
 
@@ -723,20 +790,28 @@ pub async fn github_set_viewed(
     let token = &session.access_token;
     repository.validate()?;
     if !repository.public && !session.account.private_repositories {
-        return Err(GitHubError::new(PRIVATE_ACCESS_REQUIRED));
+        return Err(GitHubError::private_access_required());
     }
-    github
-        .verify_repository(token, &repository)
+    let pull = github
+        .pull(Some(token), &repository, number)
         .await
         .map_err(|error| {
-            if repository.public && error.kind == "repository_access" {
+            if repository.public && error.kind == "resource_inaccessible" {
                 viewed_unavailable()
             } else {
                 error
             }
         })?;
+    if pull.revision() != revision {
+        return Ok(ViewedState {
+            revision: pull.revision(),
+            viewed: None,
+            session_expired: false,
+            revision_checked: true,
+        });
+    }
     let snapshot = github
-        .viewed_snapshot(token, &repository, number, &revision)
+        .viewed_snapshot(token, &pull.node_id, repository.public, &revision)
         .await?;
     if snapshot.revision != revision {
         return Ok(snapshot.into_state());
@@ -770,7 +845,7 @@ pub async fn github_set_viewed(
             return Err(GitHubError::new("The active GitHub account changed."));
         }
         if let Some(revision) = github
-            .set_viewed_batch(token, &snapshot.id, batch, viewed, &revision)
+            .set_viewed_batch(token, &pull.node_id, batch, viewed, &revision)
             .await?
         {
             return Ok(ViewedState {
@@ -782,7 +857,7 @@ pub async fn github_set_viewed(
         }
     }
     Ok(github
-        .viewed_snapshot(token, &repository, number, &revision)
+        .viewed_snapshot(token, &pull.node_id, repository.public, &revision)
         .await?
         .into_state())
 }
