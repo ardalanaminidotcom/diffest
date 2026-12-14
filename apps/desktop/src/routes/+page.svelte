@@ -1,5 +1,6 @@
 <script lang="ts">
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import check from "@iconify-icons/lucide/check";
 import downloadIcon from "@iconify-icons/lucide/download";
 import folderOpen from "@iconify-icons/lucide/folder-open";
 import gitBranch from "@iconify-icons/lucide/git-branch";
@@ -155,20 +156,13 @@ let checkoutPullReview = $state.raw<GitHubProject | null>(null);
 const mountedGitHubProject = $derived(githubProject ?? checkoutPullReview);
 const selectedProjectId = $derived(githubProject?.projectId ?? activeProjectId);
 const viewingCheckoutPulls = $derived(githubProject !== null && githubProject.projectId === activeProjectId);
-function publicRepositoryReference(repository: GitHubRepository): GitHubRepository {
-  if (!repository.public) return repository;
-  return {
-    ...repository,
-    installationId: null,
-  };
-}
-
+let includePrivateRepositories = $state(false);
 const pullCatalogs = new Map<string, GitHubPullCatalog>();
 const githubConnection = new GitHubConnection(() => {
   pullCatalogs.clear();
   removeOtherAccountSnapshots(githubConnection.account?.id ?? null);
-  if (githubProject?.repository.installationId !== null) githubProject = null;
-  if (checkoutPullReview?.repository.installationId !== null) checkoutPullReview = null;
+  if (!githubProject?.repository.public) githubProject = null;
+  if (!checkoutPullReview?.repository.public) checkoutPullReview = null;
   const undoProject = projectUndo?.project;
   if (undoProject && isGitHubOnlyProject(undoProject) && undoProject.githubRepository.accountId) {
     projectUndo = null;
@@ -1287,11 +1281,12 @@ async function reopenGitHubProject(project: Project): Promise<void> {
       }
     }
     if (repository.id !== id) throw new Error("The saved GitHub repository has moved or changed.");
+    if (githubConnection.account !== account) return;
     showGitHubProject({
-      projectId : project.id,
+      projectId: project.id,
       account,
-      repository: publicRepositoryReference(repository),
-      number    : null,
+      repository,
+      number   : null,
     });
   } catch (error_) {
     if (githubConnection.account !== account) return;
@@ -1320,13 +1315,13 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
 
   let account = githubConnection.account;
   let catalog: GitHubRepository[] = [];
-  let installationError: unknown;
+  let catalogError: unknown;
   if (account) {
     try {
       catalog = await invoke<GitHubRepository[]>("github_repositories", { accountId: account.id });
     } catch (error_) {
       if (githubConnection.account !== account || activeProjectId !== project.id) return;
-      installationError = error_;
+      catalogError = error_;
       if (githubSessionExpired(error_)) {
         githubConnection.expire();
         account = null;
@@ -1334,7 +1329,7 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
     }
   }
 
-  const installed = (fullName: string): GitHubRepository | undefined => catalog
+  const inCatalog = (fullName: string): GitHubRepository | undefined => catalog
     .find(item => item.fullName.toLowerCase() === fullName.toLowerCase());
   let fullName = (remembered ?? primary).fullName.toLowerCase();
   const upstream = remotes.find(remote => remote.name === "upstream");
@@ -1342,20 +1337,19 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
     const parent = await invoke<string | null>("github_repository_parent", {
       fullName,
       accountId: account?.id ?? null,
-      installed: installed(fullName) ?? null,
     }).catch(() => null);
     if (parent?.toLowerCase() === upstream.fullName.toLowerCase()) fullName = upstream.fullName.toLowerCase();
   }
 
   try {
-    const repository = installed(fullName) ?? await invoke<GitHubRepository>("github_public_repository", { fullName });
+    const repository = inCatalog(fullName) ?? await invoke<GitHubRepository>("github_public_repository", { fullName });
     if (githubConnection.account !== account || activeProjectId !== project.id) return;
 
     showGitHubProject({
-      projectId : project.id,
+      projectId: project.id,
       account,
-      repository: publicRepositoryReference(repository),
-      number    : null,
+      repository,
+      number   : null,
     });
   } catch (error_) {
     if (githubConnection.account !== account || activeProjectId !== project.id) return;
@@ -1363,7 +1357,7 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
       openSettings("github");
       return;
     }
-    const cause = account ? installationError ?? error_ : error_;
+    const cause = account ? catalogError ?? error_ : error_;
     throw new Error(githubError(cause), { cause: error_ });
   }
 }
@@ -1649,11 +1643,10 @@ async function addGitHubProject(
   repository: GitHubRepository,
   number: number | null,
 ): Promise<void> {
-  const reference = publicRepositoryReference(repository);
   const existing = projectForRepository(repository);
   const project = existing ?? await invoke<Project>("github_add_project", {
-    accountId : account?.id ?? null,
-    repository: reference,
+    accountId: account?.id ?? null,
+    repository,
   });
   if (!existing) addToProjects(project);
   if (githubConnection.account !== account) return;
@@ -1664,9 +1657,9 @@ async function addGitHubProject(
   if (githubProject?.projectId === project.id && number === null) return;
 
   showGitHubProject({
-    projectId : project.id,
+    projectId: project.id,
     account,
-    repository: reference,
+    repository,
     number,
   });
 }
@@ -2175,15 +2168,28 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         </p>
       {:else if githubConnection.account}
         <p class="m-0 wrap-anywhere" role="status">Connected as <strong>@{githubConnection.account.login}</strong></p>
-        <p class="mt-1 mb-3 text-muted">Add repositories from the Projects Add menu. Give the Diffest GitHub App repository access to sync viewed files.</p>
+        <p class="mt-1 mb-3 text-muted">
+          {githubConnection.account.privateRepositories ? "Public and private repositories" : "Public repositories"} · Viewed marks sync with GitHub when permitted.
+        </p>
         <div class="flex flex-wrap gap-2">
-          <Button onclick={() => void githubConnection.connect()}>Switch account</Button>
+          <Button onclick={() => void githubConnection.connect(githubConnection.account?.privateRepositories)}>Switch account</Button>
           <Button variant="text" onclick={() => void githubConnection.disconnect()}>Sign out</Button>
-          <Button variant="text" onclick={() => void githubConnection.manageInstallations()}>Manage repository access</Button>
+          {#if !githubConnection.account.privateRepositories}
+            <Button variant="text" onclick={() => void githubConnection.connect(true)}>Enable private repository access</Button>
+          {/if}
         </div>
       {:else}
-        <p class="mt-0 mb-3 text-muted">You can browse and review public pull requests without signing in. Connect GitHub for private repositories and to sync viewed files on repositories the Diffest GitHub App can access.</p>
-        <Button variant="primary" onclick={() => void githubConnection.connect()}>Connect GitHub</Button>
+        <p class="mt-0 mb-3 text-muted">You can browse and review public pull requests without signing in. Connect GitHub to sync viewed marks.</p>
+        <label class="mb-3 flex items-start gap-2">
+          <span class="ui-checkbox-control">
+            <input class="ui-checkbox" type="checkbox" bind:checked={includePrivateRepositories} />
+            <Icon icon={check} class="ui-checkbox-check" aria-hidden="true" />
+          </span>
+          <span>Include private repositories
+            <small class="block text-muted">GitHub requests read and write access to repositories your account can access.</small>
+          </span>
+        </label>
+        <Button variant="primary" onclick={() => void githubConnection.connect(includePrivateRepositories)}>Connect GitHub</Button>
       {/if}
       {#if githubConnection.error}<p class="mb-0 mt-2 wrap-anywhere text-removed-ink" role="alert">{githubConnection.error}</p>{/if}
     {/snippet}

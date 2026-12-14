@@ -4,13 +4,13 @@ import type { ChangedFile } from "./revisions.js";
 interface GitHubAccount {
   id: number;
   login: string;
+  privateRepositories: boolean;
 }
 
 interface GitHubRepository {
   id: number;
-  installationId: number | null;
   fullName: string;
-  public?: boolean;
+  public: boolean;
 }
 
 interface GitHubProject {

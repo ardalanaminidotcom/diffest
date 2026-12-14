@@ -1,12 +1,15 @@
-use super::{ACCESS_ERROR, API, Credentials, GitHub, GitHubError, PAGE_SIZE, Repository, Result, paged};
+use super::{
+    ACCESS_ERROR, API, Credentials, GitHub, GitHubError, PAGE_SIZE, PRIVATE_ACCESS_REQUIRED,
+    Repository, Result, paged,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use tauri::State;
 
 const PR_MISSING: &str =
-    "GitHub could not open this pull request. Check the PR number and the GitHub App’s access.";
-const VIEWED_FORBIDDEN: &str = "GitHub could not read or update viewed files. Check that the GitHub App has Pull requests write access.";
+    "GitHub could not open this pull request. Check the PR number and your GitHub access.";
+const VIEWED_FORBIDDEN: &str = "GitHub did not allow viewed marks to sync for this repository.";
 const REVISION_CHANGED: &str =
     "The pull request changed while its files were loading. Refresh to open the latest revision.";
 const MAX_PULL_FILES: usize = 3_000;
@@ -55,6 +58,8 @@ struct Branch {
 #[derive(Deserialize)]
 struct PullRepository {
     id: u64,
+    private: bool,
+    visibility: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +209,8 @@ struct ViewedPull {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ViewedRepository {
+    name_with_owner: String,
+    visibility: String,
     pull_request: Option<ViewedPull>,
 }
 
@@ -242,48 +249,23 @@ impl ViewedSnapshot {
 }
 
 impl GitHub {
-    async fn has_review_access(&self, token: &str, repository: &Repository) -> Result<bool> {
-        if repository.installation_id.is_none() {
-            return Ok(self.repositories(token).await?.into_iter().any(|installed| {
-                installed.id == repository.id
-                    && installed.full_name.eq_ignore_ascii_case(&repository.full_name)
-            }));
-        }
-        match self.verify_repository(token, repository).await {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind == "repository_access" => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
     async fn review_session(
         &self,
         account_id: Option<u64>,
         repository: &Repository,
     ) -> Result<(Option<Credentials>, bool)> {
         repository.validate()?;
-        let access = async {
-            if let Some(id) = account_id {
-                let session = self.session(id).await?;
-                if self
-                    .has_review_access(&session.access_token, repository)
-                    .await?
-                {
-                    return Ok(session);
+        match account_id {
+            Some(id) => match self.session(id).await {
+                Ok(session) if repository.public || session.account.private_repositories => {
+                    Ok((Some(session), false))
                 }
-            }
-            Err(GitHubError::new(ACCESS_ERROR))
-        }
-        .await;
-        match access {
-            Ok(session) => Ok((Some(session), false)),
-            Err(error) if repository.installation_id.is_none() => {
-                Ok((None, error.kind == "session_expired"))
-            }
-            Err(error) => match self.verify_public_repository(repository).await {
-                Ok(()) => Ok((None, error.kind == "session_expired")),
-                Err(_) => Err(error),
+                Ok(_) => Err(GitHubError::new(PRIVATE_ACCESS_REQUIRED)),
+                Err(error) if repository.public => Ok((None, error.kind == "session_expired")),
+                Err(error) => Err(error),
             },
+            None if repository.public => Ok((None, false)),
+            None => Err(GitHubError::new(PRIVATE_ACCESS_REQUIRED)),
         }
     }
 
@@ -355,7 +337,10 @@ impl GitHub {
         for page in 1.. {
             let list: Vec<PullSummary> = self
                 .json(
-                    paged(self.rest_get(&path, token).query(&[("state", "open")]), page),
+                    paged(
+                        self.rest_get(&path, token).query(&[("state", "open")]),
+                        page,
+                    ),
                     ACCESS_ERROR,
                 )
                 .await?;
@@ -368,13 +353,46 @@ impl GitHub {
         Ok(pulls)
     }
 
-    async fn pull(&self, token: Option<&str>, repository: &Repository, number: u32) -> Result<Pull> {
+    async fn pull(
+        &self,
+        token: Option<&str>,
+        repository: &Repository,
+        number: u32,
+    ) -> Result<Pull> {
         let path = format!("/repos/{}/pulls/{number}", repository.full_name);
         let pull: Pull = self.json(self.rest_get(&path, token), PR_MISSING).await?;
-        if pull.base.repo.as_ref().is_none_or(|base| base.id != repository.id) {
+        if pull.base.repo.as_ref().is_none_or(|base| {
+            base.id != repository.id
+                || (repository.public
+                    && (base.private
+                        || base
+                            .visibility
+                            .as_deref()
+                            .is_some_and(|value| value != "public")))
+        }) {
             return Err(GitHubError::new(PR_MISSING));
         }
         Ok(pull)
+    }
+
+    async fn read_pull<'token>(
+        &self,
+        token: Option<&'token str>,
+        repository: &Repository,
+        number: u32,
+        session_expired: &mut bool,
+    ) -> Result<(Pull, Option<&'token str>)> {
+        match self.pull(token, repository, number).await {
+            Err(error)
+                if repository.public
+                    && token.is_some()
+                    && (error.kind == "session_expired" || error.message == PR_MISSING) =>
+            {
+                *session_expired |= error.kind == "session_expired";
+                Ok((self.pull(None, repository, number).await?, None))
+            }
+            result => result.map(|pull| (pull, token)),
+        }
     }
 
     async fn pull_files(
@@ -427,6 +445,7 @@ impl GitHub {
             .ok_or_else(|| GitHubError::new(ACCESS_ERROR))?;
         let query = "query Viewed($owner: String!, $name: String!, $number: Int!, $after: String) {
             repository(owner: $owner, name: $name) {
+                nameWithOwner visibility
                 pullRequest(number: $number) {
                     id baseRefOid headRefOid
                     files(first: 100, after: $after) {
@@ -450,6 +469,11 @@ impl GitHub {
                 .await?;
             let pull = data
                 .repository
+                .filter(|repo| {
+                    repo.name_with_owner
+                        .eq_ignore_ascii_case(&repository.full_name)
+                        && (!repository.public || repo.visibility == "PUBLIC")
+                })
                 .and_then(|repo| repo.pull_request)
                 .ok_or_else(|| GitHubError::new(PR_MISSING))?;
             let revision = Revision {
@@ -463,9 +487,7 @@ impl GitHub {
                     files: Vec::new(),
                 });
             }
-            let page = pull
-                .files
-                .ok_or_else(viewed_unavailable)?;
+            let page = pull.files.ok_or_else(viewed_unavailable)?;
             files.extend(page.nodes);
             if !page.page_info.has_next_page || files.len() >= MAX_PULL_FILES {
                 return Ok(ViewedSnapshot {
@@ -532,22 +554,36 @@ pub async fn github_pulls(
     repository: Repository,
 ) -> Result<PullCatalog> {
     let (session, _) = github.review_session(account_id, &repository).await?;
-    let token = session
-        .as_ref()
-        .map(|session| session.access_token.as_str());
-    if token.is_none() && repository.installation_id.is_none() {
-        github.verify_public_repository(&repository).await?;
-    }
-    let pulls = github.pull_list(token, &repository).await?;
+    let pulls = match &session {
+        Some(session) => {
+            let token = &session.access_token;
+            let result = match github.verify_repository(token, &repository).await {
+                Ok(()) => github.pull_list(Some(token), &repository).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Err(error)
+                    if repository.public
+                        && matches!(error.kind, "repository_access" | "session_expired") =>
+                {
+                    github.verify_public_repository(&repository).await?;
+                    github.pull_list(None, &repository).await?
+                }
+                result => result?,
+            }
+        }
+        None => {
+            github.verify_public_repository(&repository).await?;
+            github.pull_list(None, &repository).await?
+        }
+    };
     let requested = if let Some(session) = session {
         match github
             .requested_pulls(&session.access_token, &session.account.login, &repository)
             .await
         {
             Ok(numbers) => Some(numbers),
-            Err(error)
-                if error.kind == "session_expired" && repository.installation_id.is_some() =>
-            {
+            Err(error) if error.kind == "session_expired" && !repository.public => {
                 return Err(error);
             }
             Err(_) => None,
@@ -565,16 +601,17 @@ pub async fn github_open_pull(
     repository: Repository,
     number: u32,
 ) -> Result<Review> {
-    let (session, session_expired) = github.review_session(account_id, &repository).await?;
+    let (session, mut session_expired) = github.review_session(account_id, &repository).await?;
     let token = session
         .as_ref()
         .map(|session| session.access_token.as_str());
-    let pull = github.pull(token, &repository, number).await?;
+    let (pull, read_token) = github
+        .read_pull(token, &repository, number, &mut session_expired)
+        .await?;
     let revision = pull.revision();
-    let files = github.pull_files(token, &repository, &pull).await?;
+    let files = github.pull_files(read_token, &repository, &pull).await?;
     // The files endpoint follows the live PR. Check both SHAs again before displaying its patch.
-    let mut session_expired = session_expired;
-    let viewed = if let Some(token) = token {
+    let viewed = if let Some(token) = token.filter(|_| !session_expired) {
         match github
             .viewed_snapshot(token, &repository, number, &revision)
             .await
@@ -583,9 +620,7 @@ pub async fn github_open_pull(
                 return Err(GitHubError::new(REVISION_CHANGED));
             }
             Ok(snapshot) => snapshot.into_state().viewed,
-            Err(error)
-                if error.kind == "viewed_unavailable" || repository.installation_id.is_none() =>
-            {
+            Err(error) if error.kind == "viewed_unavailable" || repository.public => {
                 session_expired |= error.kind == "session_expired";
                 None
             }
@@ -594,7 +629,7 @@ pub async fn github_open_pull(
     } else {
         None
     };
-    let current = github.pull(token, &repository, number).await?;
+    let current = github.pull(read_token, &repository, number).await?;
     if current.node_id != pull.node_id
         || current.revision() != revision
         || current.changed_files != pull.changed_files
@@ -647,9 +682,7 @@ pub async fn github_viewed(
         {
             Ok(snapshot) => return Ok(snapshot.into_state()),
             Err(error) if error.kind == "viewed_unavailable" => {}
-            Err(error)
-                if error.kind == "session_expired" && repository.installation_id.is_none() =>
-            {
+            Err(error) if error.kind == "session_expired" && repository.public => {
                 session_expired = true;
             }
             Err(error) => return Err(error),
@@ -661,7 +694,11 @@ pub async fn github_viewed(
         .map(|session| session.access_token.as_str());
     let revision_checked = token.is_some() || check_public == Some(true);
     let current = if revision_checked {
-        github.pull(token, &repository, number).await?.revision()
+        github
+            .read_pull(token, &repository, number, &mut session_expired)
+            .await?
+            .0
+            .revision()
     } else {
         revision
     };
@@ -693,14 +730,19 @@ pub async fn github_set_viewed(
     };
     let token = &session.access_token;
     repository.validate()?;
-    if !github.has_review_access(token, &repository).await? {
-        return Ok(ViewedState {
-            revision,
-            viewed: None,
-            session_expired: false,
-            revision_checked: false,
-        });
+    if !repository.public && !session.account.private_repositories {
+        return Err(GitHubError::new(PRIVATE_ACCESS_REQUIRED));
     }
+    github
+        .verify_repository(token, &repository)
+        .await
+        .map_err(|error| {
+            if repository.public && error.kind == "repository_access" {
+                viewed_unavailable()
+            } else {
+                error
+            }
+        })?;
     let snapshot = github
         .viewed_snapshot(token, &repository, number, &revision)
         .await?;

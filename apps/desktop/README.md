@@ -13,13 +13,15 @@ pnpm --filter @diffest/desktop dev
 
 ### GitHub pull request development
 
-Enable Device Flow on a test GitHub App and grant **Pull requests: Read and write**. Install the App on the test repository and authorize it as a GitHub user who can review there. Set the App’s public Client ID for local development or in the release environment variable `DIFFEST_GITHUB_CLIENT_ID`. On Linux, the signed-in desktop session needs a Secret Service provider such as GNOME Keyring or KWallet.
+Register a GitHub **OAuth App** and enable **Device Flow**. Use the Diffest repository URL as the homepage and `http://127.0.0.1/oauth/callback` as the authorization callback URL. Device Flow completes sign-in through GitHub’s device page. Use the OAuth App’s public Client ID for local development or update `DIFFEST_GITHUB_CLIENT_ID` in the `release-signing` environment for release builds. On Linux, the signed-in desktop session needs a Secret Service provider such as GNOME Keyring or KWallet. [GitHub OAuth App setup](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
 
 ```sh
 DIFFEST_GITHUB_CLIENT_ID=YOUR_CLIENT_ID pnpm --filter @diffest/desktop dev
 ```
 
-In **Settings → GitHub**, choose **Connect GitHub** and enter the device code in the browser. In Projects, choose **Add Project → Add a GitHub repository**. Search by owner or repository name, or paste a repository or pull request URL. Confirm the selection to save the repository in Projects and open its pull requests without cloning. Open a small PR, mark a file viewed in Diffest, and confirm the change in GitHub. Unmark it in GitHub, then focus Diffest and check that progress updates. Push to the test PR and confirm the original diff stays visible until you choose **Refresh**.
+In **Settings → GitHub**, choose **Connect GitHub** and enter the device code in the browser. The default `public_repo` scope supports syncing viewed marks on public pull requests, including repositories where the reviewer only has read access. Select **Include private repositories** before signing in to request the broader `repo` scope. Organization access policies may restrict OAuth writes or require approval.
+
+Existing Diffest users reconnect once after the OAuth migration. Saved projects, review positions, and locally queued viewed marks still use the same GitHub identities and repository IDs. In Projects, choose **Add Project → Add a GitHub repository**. Search by owner or repository name, or paste a repository or pull request URL. Confirm the selection to save the repository in Projects and open its pull requests without cloning. Open a small PR, mark a file viewed in Diffest, and confirm the change in GitHub. Unmark it in GitHub, then focus Diffest and check that progress updates. Push to the test PR and confirm the original diff stays visible until you choose **Refresh**.
 
 ## Build and test
 

@@ -72,12 +72,12 @@ class GitHubConnection {
     }
   }
 
-  public async connect(): Promise<void> {
+  public async connect(privateRepositories = false): Promise<void> {
     const operation = ++this.#operation;
     this.action = "connecting";
     this.error = "";
     try {
-      const code = await invoke<GitHubDeviceCode>("github_begin_sign_in");
+      const code = await invoke<GitHubDeviceCode>("github_begin_sign_in", { privateRepositories });
       if (operation !== this.#operation) return;
 
       this.device = code;
@@ -99,14 +99,6 @@ class GitHubConnection {
       await invoke("github_open_device_page");
     } catch (error) {
       if (operation === this.#operation) this.#showError(error);
-    }
-  }
-
-  public async manageInstallations(): Promise<void> {
-    try {
-      await invoke("github_manage_installations");
-    } catch (error) {
-      this.#showError(error);
     }
   }
 
@@ -135,7 +127,9 @@ class GitHubConnection {
     try {
       await invoke("github_cancel_sign_in");
       const saved = await invoke<GitHubAccount | null>("github_session");
-      if (operation === this.#operation && saved?.id !== this.account?.id) this.#setAccount(saved);
+      const accountChanged = saved?.id !== this.account?.id
+        || saved?.privateRepositories !== this.account?.privateRepositories;
+      if (operation === this.#operation && accountChanged) this.#setAccount(saved);
     } catch (error) {
       if (operation === this.#operation) this.#showError(error);
     } finally {

@@ -11,8 +11,11 @@ const API: &str = "https://api.github.com";
 const DEVICE_PAGE: &str = "https://github.com/login/device";
 const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 const PAGE_SIZE: usize = 100;
-const ACCESS_ERROR: &str = "This repository is outside your GitHub App access. Check the installation’s repository access and your GitHub permissions.";
-const PUBLIC_MISSING: &str = "GitHub could not find a public repository at this address. Connect GitHub and grant the App access to open a private repository.";
+const ACCESS_ERROR: &str =
+    "Cannot access this repository with the current GitHub account. Check your GitHub permissions.";
+const PRIVATE_ACCESS_REQUIRED: &str =
+    "This repository is private. Connect GitHub with private repository access to open it.";
+const PUBLIC_MISSING: &str = "GitHub could not find a public repository at this address. Connect GitHub with private repository access to open a private repository.";
 
 type Result<T> = std::result::Result<T, GitHubError>;
 
@@ -39,9 +42,12 @@ impl GitHubError {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Account {
     id: u64,
     login: String,
+    #[serde(default)]
+    private_repositories: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -57,10 +63,29 @@ struct OAuthToken {
     access_token: Option<String>,
     refresh_token: Option<String>,
     expires_in: Option<u64>,
+    scope: Option<String>,
     error: Option<String>,
 }
 
 impl OAuthToken {
+    fn repository_access(&self) -> Result<bool> {
+        let mut public = false;
+        for scope in self.scope.as_deref().unwrap_or_default().split([',', ' ']) {
+            match scope {
+                "repo" => return Ok(true),
+                "public_repo" => public = true,
+                _ => {}
+            }
+        }
+        if public {
+            Ok(false)
+        } else {
+            Err(GitHubError::new(
+                "GitHub did not grant repository access. Check the OAuth App Client ID and consent.",
+            ))
+        }
+    }
+
     fn credentials(self, account: Account) -> Result<Credentials> {
         Ok(Credentials {
             account,
@@ -87,6 +112,7 @@ struct OAuthDeviceCode {
 }
 
 struct PendingCode {
+    private_repositories: bool,
     attempt: u64,
     secret: String,
     expires: Instant,
@@ -148,7 +174,7 @@ impl GitHub {
 
     fn client_id(&self) -> Result<&str> {
         self.client_id.as_deref().ok_or_else(|| GitHubError::new(
-            "This Diffest build needs a GitHub App Client ID. Set DIFFEST_GITHUB_CLIENT_ID and restart Diffest.",
+            "This Diffest build needs a GitHub OAuth App Client ID. Set DIFFEST_GITHUB_CLIENT_ID and restart Diffest.",
         ))
     }
 
@@ -156,7 +182,7 @@ impl GitHub {
         &self,
         operation: impl FnOnce(keyring::Entry) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let service = format!("com.diffest.github.{}", self.client_id()?);
+        let service = format!("com.diffest.github.oauth.{}", self.client_id()?);
         tauri::async_runtime::spawn_blocking(move || {
             let entry =
                 keyring::Entry::new(&service, "active-account").map_err(|_| credential_error())?;
@@ -239,6 +265,10 @@ impl GitHub {
             self.delete_credentials().await?;
             return Err(GitHubError::expired());
         }
+        if token.repository_access().ok() != Some(credentials.account.private_repositories) {
+            self.delete_credentials().await?;
+            return Err(GitHubError::expired());
+        }
         let updated = token.credentials(credentials.account)?;
         self.store_credentials(&updated).await?;
         Ok(Some(updated))
@@ -281,46 +311,31 @@ impl GitHub {
         decode(checked(send(request).await?, missing)?).await
     }
 
-    async fn repositories(&self, token: &str) -> Result<Vec<Repository>> {
+    async fn repositories(&self, session: &Credentials) -> Result<Vec<Repository>> {
         let mut repositories = Vec::new();
+        let visibility = if session.account.private_repositories {
+            "all"
+        } else {
+            "public"
+        };
         for page in 1.. {
-            let result: Installations = self
+            let entries: Vec<RepositoryDetails> = self
                 .json(
-                    paged(self.get("/user/installations", token), page),
-                    "Cannot list the GitHub App installations for this account.",
+                    paged(
+                        self.get("/user/repos", &session.access_token)
+                            .query(&[("visibility", visibility), ("sort", "full_name")]),
+                        page,
+                    ),
+                    "Cannot list repositories for this GitHub account.",
                 )
                 .await?;
-            let count = result.installations.len();
-            for installation in result.installations {
-                if installation.suspended_at.is_some() {
-                    continue;
-                }
-                for repo_page in 1.. {
-                    let list = match self
-                        .installation_repositories(token, installation.id, repo_page)
-                        .await
-                    {
-                        Ok(list) => list,
-                        Err(error) if error.kind == "repository_access" => {
-                            repositories.retain(|repo: &Repository| {
-                                repo.installation_id != Some(installation.id)
-                            });
-                            break;
-                        }
-                        Err(error) => return Err(error),
-                    };
-                    let count = list.len();
-                    repositories.extend(list.into_iter().map(|repo| Repository {
-                        id: repo.id,
-                        full_name: repo.full_name,
-                        installation_id: Some(installation.id),
-                        public: repo.visibility.as_deref() == Some("public"),
-                    }));
-                    if count < PAGE_SIZE {
-                        break;
-                    }
-                }
-            }
+            let count = entries.len();
+            repositories.extend(
+                entries
+                    .into_iter()
+                    .filter(|entry| session.account.private_repositories || entry.is_public())
+                    .map(Repository::from),
+            );
             if count < PAGE_SIZE {
                 break;
             }
@@ -331,42 +346,29 @@ impl GitHub {
         Ok(repositories)
     }
 
-    async fn installation_repositories(
+    async fn repository_details(
         &self,
-        token: &str,
-        id: u64,
-        page: usize,
-    ) -> Result<Vec<InstalledRepository>> {
-        let result: Repositories = self
+        full_name: &str,
+        token: Option<&str>,
+        missing: &'static str,
+    ) -> Result<RepositoryDetails> {
+        validate_repository_name(full_name)?;
+        let found: RepositoryDetails = self
             .json(
-                paged(
-                    self.get(&format!("/user/installations/{id}/repositories"), token),
-                    page,
-                ),
-                ACCESS_ERROR,
+                self.rest_get(&format!("/repos/{full_name}"), token),
+                missing,
             )
             .await?;
-        Ok(result.repositories)
+        validate_repository_name(&found.full_name)?;
+        Ok(found)
     }
 
     async fn verify_repository(&self, token: &str, repository: &Repository) -> Result<()> {
-        repository.validate()?;
-        let Some(installation_id) = repository.installation_id else {
-            return Err(GitHubError::new(ACCESS_ERROR));
-        };
-        for page in 1.. {
-            let repos = self
-                .installation_repositories(token, installation_id, page)
-                .await?;
-            if repos.iter().any(|entry| {
-                entry.id == repository.id
-                    && entry.full_name.eq_ignore_ascii_case(&repository.full_name)
-            }) {
-                return Ok(());
-            }
-            if repos.len() < PAGE_SIZE {
-                break;
-            }
+        let found = self
+            .repository_details(&repository.full_name, Some(token), ACCESS_ERROR)
+            .await?;
+        if found.id == repository.id && (!repository.public || found.is_public()) {
+            return Ok(());
         }
         Err(GitHubError {
             kind: "repository_access",
@@ -375,19 +377,16 @@ impl GitHub {
     }
 
     async fn public_repository(&self, full_name: &str) -> Result<Repository> {
-        validate_repository_name(full_name)?;
-        let path = format!("/repos/{full_name}");
-        let found: PublicRepository = self.json(self.rest_get(&path, None), PUBLIC_MISSING).await?;
-        if found.private {
-            return Err(GitHubError::new(PUBLIC_MISSING));
+        let found = self
+            .repository_details(full_name, None, PUBLIC_MISSING)
+            .await?;
+        if !found.is_public() {
+            return Err(GitHubError {
+                kind: "public_repository_missing",
+                message: PUBLIC_MISSING,
+            });
         }
-        validate_repository_name(&found.full_name)?;
-        Ok(Repository {
-            id: found.id,
-            installation_id: None,
-            full_name: found.full_name,
-            public: true,
-        })
+        Ok(found.into())
     }
 
     async fn verify_public_repository(&self, repository: &Repository) -> Result<()> {
@@ -466,29 +465,22 @@ fn paged(request: RequestBuilder, page: usize) -> RequestBuilder {
 }
 
 #[derive(Deserialize)]
-struct Installation {
-    id: u64,
-    suspended_at: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Installations {
-    installations: Vec<Installation>,
-}
-
-#[derive(Deserialize)]
-struct InstalledRepository {
-    id: u64,
-    full_name: String,
-    visibility: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct PublicRepository {
+struct RepositoryDetails {
     id: u64,
     full_name: String,
     private: bool,
+    visibility: Option<String>,
     parent: Option<RepositoryParent>,
+}
+
+impl RepositoryDetails {
+    fn is_public(&self) -> bool {
+        !self.private
+            && self
+                .visibility
+                .as_deref()
+                .is_none_or(|value| value == "public")
+    }
 }
 
 #[derive(Deserialize)]
@@ -496,19 +488,22 @@ struct RepositoryParent {
     full_name: String,
 }
 
-#[derive(Deserialize)]
-struct Repositories {
-    repositories: Vec<InstalledRepository>,
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Repository {
     id: u64,
-    installation_id: Option<u64>,
     full_name: String,
-    #[serde(default)]
     public: bool,
+}
+
+impl From<RepositoryDetails> for Repository {
+    fn from(details: RepositoryDetails) -> Self {
+        Self {
+            public: details.is_public(),
+            id: details.id,
+            full_name: details.full_name,
+        }
+    }
 }
 
 impl Repository {
@@ -568,16 +563,24 @@ pub async fn github_session(github: State<'_, GitHub>) -> Result<Option<Account>
 }
 
 #[tauri::command]
-pub async fn github_begin_sign_in(github: State<'_, GitHub>) -> Result<DeviceCode> {
+pub async fn github_begin_sign_in(
+    github: State<'_, GitHub>,
+    private_repositories: bool,
+) -> Result<DeviceCode> {
     let mut auth = github.auth.lock().await;
     auth.pending = None;
     let client_id = github.client_id()?;
+    let scope = if private_repositories {
+        "repo offline_access"
+    } else {
+        "public_repo offline_access"
+    };
     let code: OAuthDeviceCode = github.oauth("https://github.com/login/device/code", &[
         ("client_id", client_id),
-        ("scope", "offline_access"),
+        ("scope", scope),
     ]).await.map_err(|error| {
         if error.message == "GitHub returned an unexpected response. Try again." {
-            GitHubError::new("GitHub could not start device authorization. Check the App Client ID and enable device flow.")
+            GitHubError::new("GitHub could not start device authorization. Check the OAuth App Client ID and enable device flow.")
         } else { error }
     })?;
     let interval = code.interval.max(1);
@@ -585,6 +588,7 @@ pub async fn github_begin_sign_in(github: State<'_, GitHub>) -> Result<DeviceCod
     let now = Instant::now();
     let attempt = auth.attempt;
     auth.pending = Some(PendingCode {
+        private_repositories,
         attempt,
         secret: code.device_code,
         expires: now + Duration::from_secs(code.expires_in),
@@ -633,14 +637,22 @@ pub async fn github_poll_sign_in(github: State<'_, GitHub>, attempt: u64) -> Res
         .await?;
     let error = match token.error.as_deref() {
         None => {
+            let requested_private = pending.private_repositories;
             auth.pending = None;
+            let private_repositories = token.repository_access()?;
+            if private_repositories && !requested_private {
+                return Err(GitHubError::new(
+                    "GitHub returned private repository access. Revoke Diffest’s OAuth authorization on GitHub to connect with public access.",
+                ));
+            }
             let access_token = token.access_token.as_deref().ok_or_else(device_expired)?;
-            let account: Account = github
+            let mut account: Account = github
                 .json(
                     github.get("/user", access_token),
                     "Cannot identify the GitHub account.",
                 )
                 .await?;
+            account.private_repositories = private_repositories;
             github
                 .store_credentials(&token.credentials(account.clone())?)
                 .await?;
@@ -687,7 +699,7 @@ pub async fn github_repositories(
     account_id: u64,
 ) -> Result<Vec<Repository>> {
     let credentials = github.session(account_id).await?;
-    github.repositories(&credentials.access_token).await
+    github.repositories(&credentials).await
 }
 
 #[tauri::command]
@@ -695,34 +707,18 @@ pub async fn github_repository_parent(
     github: State<'_, GitHub>,
     full_name: String,
     account_id: Option<u64>,
-    installed: Option<Repository>,
 ) -> Result<Option<String>> {
-    validate_repository_name(&full_name)?;
-    let path = format!("/repos/{full_name}");
-    let session = if let (Some(account_id), Some(repo)) = (account_id, installed) {
-        if !repo.full_name.eq_ignore_ascii_case(&full_name) {
-            return Err(GitHubError::new(ACCESS_ERROR));
-        }
-        let session = github.session(account_id).await?;
-        github
-            .verify_repository(&session.access_token, &repo)
-            .await?;
-        Some(session)
-    } else {
-        None
+    let session = match account_id {
+        Some(id) => Some(github.session(id).await?),
+        None => None,
     };
     let token = session
         .as_ref()
         .map(|session| session.access_token.as_str());
-    let found: PublicRepository = github
-        .json(github.rest_get(&path, token), ACCESS_ERROR)
+    let found = github
+        .repository_details(&full_name, token, ACCESS_ERROR)
         .await?;
     Ok(found.parent.map(|parent| parent.full_name))
-}
-
-#[tauri::command]
-pub fn github_manage_installations() -> Result<()> {
-    open_browser("https://github.com/settings/installations")
 }
 
 #[tauri::command]
@@ -740,17 +736,19 @@ pub async fn github_add_project(
     account_id: Option<u64>,
     repository: Repository,
 ) -> Result<Project> {
-    let owner = match repository.installation_id {
-        Some(_) => {
-            let account_id = account_id.ok_or_else(GitHubError::expired)?;
-            let session = github.session(account_id).await?;
-            github.verify_repository(&session.access_token, &repository).await?;
-            Some(account_id)
+    let owner = if repository.public {
+        github.verify_public_repository(&repository).await?;
+        None
+    } else {
+        let account_id = account_id.ok_or_else(|| GitHubError::new(PRIVATE_ACCESS_REQUIRED))?;
+        let session = github.session(account_id).await?;
+        if !session.account.private_repositories {
+            return Err(GitHubError::new(PRIVATE_ACCESS_REQUIRED));
         }
-        None => {
-            github.verify_public_repository(&repository).await?;
-            None
-        }
+        github
+            .verify_repository(&session.access_token, &repository)
+            .await?;
+        Some(account_id)
     };
     let save_error = "Cannot save this GitHub repository in Projects.";
     tauri::async_runtime::spawn_blocking(move || {
@@ -773,7 +771,7 @@ pub async fn github_project_repository(
 ) -> Result<Repository> {
     let session = github.session(account_id).await?;
     github
-        .repositories(&session.access_token)
+        .repositories(&session)
         .await?
         .into_iter()
         .find(|repository| repository.id == repository_id)

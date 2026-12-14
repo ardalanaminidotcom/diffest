@@ -141,7 +141,7 @@ beforeEach(() => {
       if (!repository || typeof repository !== "object") throw new Error("Missing GitHub repository");
       if (!("id" in repository) || typeof repository.id !== "number") throw new Error("Missing repository ID");
       if (!("fullName" in repository) || typeof repository.fullName !== "string") throw new Error("Missing name");
-      const isPublic = "installationId" in repository && repository.installationId === null;
+      const isPublic = "public" in repository && repository.public === true;
       if (!isPublic && typeof accountId !== "number") throw new TypeError("Missing GitHub account ID");
       return {
         id              : repository.id + githubProjectIdOffset,
@@ -463,22 +463,27 @@ async function openGitHubSettings(target: HTMLElement): Promise<HTMLElement> {
 }
 
 const githubAccount = {
-  id   : 451,
-  login: "reviewer",
+  id                 : 451,
+  login              : "reviewer",
+  privateRepositories: true,
+};
+const publicGithubAccount = {
+  ...githubAccount,
+  privateRepositories: false,
 };
 const githubRepository = {
-  id            : 10,
-  installationId: 3,
-  fullName      : "acme/widgets",
+  id      : 10,
+  public  : false,
+  fullName: "acme/widgets",
 };
 const publicGithubRepository = {
   ...githubRepository,
-  installationId: null,
+  public: true,
 };
 const otherGithubRepository = {
-  id            : 11,
-  installationId: 3,
-  fullName      : "acme/gadgets",
+  id      : 11,
+  public  : false,
+  fullName: "acme/gadgets",
 };
 const githubPull = {
   number: 42,
@@ -588,7 +593,7 @@ it("opens an authorized GitHub repository in PRs without a checkout", async () =
     if (command === "github_session") return githubAccount;
     if (command === "github_repositories") return [githubRepository];
     if (command === "github_project_repository") {
-      if (!authorized) throw new Error("This repository is outside your GitHub App access.");
+      if (!authorized) throw new Error("Cannot access this repository with the current GitHub account.");
       return githubRepository;
     }
     if (command === "github_pulls") return pullCatalog([anotherPull], requested);
@@ -626,7 +631,7 @@ it("opens an authorized GitHub repository in PRs without a checkout", async () =
   authorized = false;
   element(target, row).click();
   await vi.waitFor(() => {
-    expect(element(target, "[role=alert]").textContent).toContain("outside your GitHub App access");
+    expect(element(target, "[role=alert]").textContent).toContain("Cannot access this repository");
   });
   expect(element(target, row).textContent).toContain("widgets");
 });
@@ -638,8 +643,9 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
   let waiting = true;
   const authorize = Promise.withResolvers<null>();
   const nextAccount = {
-    id   : 452,
-    login: "work-reviewer",
+    id                 : 452,
+    login              : "work-reviewer",
+    privateRepositories: true,
   };
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") {
@@ -682,7 +688,11 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
   expect(projects.textContent).not.toContain("Connect GitHub");
   const settings = await openGitHubSettings(target);
   await vi.waitFor(() => expect(settings.textContent).toContain("Your GitHub session expired"));
+  element(settings, "input[type=checkbox]").click();
   githubButton(settings, "Connect GitHub").click();
+  await vi.waitFor(() => {
+    expect(githubCommands).toHaveBeenCalledWith("github_begin_sign_in", { privateRepositories: true });
+  });
   await vi.waitFor(() => expect(element(settings, "[aria-label='GitHub device code']").textContent).toBe("ABCD-1234"));
   element(settings, "button[aria-label='Back to Review']").click();
   await vi.waitFor(() => expect(settings.isConnected).toBe(false));
@@ -722,8 +732,9 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
 it("keeps a newly connected account when a previous account's add fails late", async () => {
   revisionCommands.mockResolvedValue([]);
   const nextAccount = {
-    id   : 457,
-    login: "next-reviewer",
+    id                 : 457,
+    login              : "next-reviewer",
+    privateRepositories: true,
   };
   const authorize = Promise.withResolvers<GitHubDevicePoll>();
   const adding = Promise.withResolvers<null>();
@@ -957,8 +968,9 @@ it("ignores stale pull request results after changing pull requests, repositorie
       return {
         status : "connected",
         account: {
-          id   : 453,
-          login: "new-reviewer",
+          id                 : 453,
+          login              : "new-reviewer",
+          privateRepositories: true,
         },
       };
     }
@@ -2814,14 +2826,14 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   });
 });
 
-it("saves public PR marks on this device and syncs the same revision once access is granted", async () => {
+it("saves public PR marks and syncs the same revision when GitHub sync becomes available", async () => {
   globalThis.localStorage.clear();
   onTestFinished(() => globalThis.localStorage.clear());
   revisionCommands.mockResolvedValue([]);
   let granted = false;
   let latestRevision = firstRevision;
   githubCommands.mockImplementation(async (command) => {
-    if (command === "github_session") return githubAccount;
+    if (command === "github_session") return publicGithubAccount;
     if (command === "github_repositories") return [];
     if (command === "github_public_repository") return publicGithubRepository;
     if (command === "github_pulls") return pullCatalog([githubPull], null);
@@ -2876,6 +2888,56 @@ it("saves public PR marks on this device and syncs the same revision once access
   });
 });
 
+it("preserves GitHub viewed marks when a public OAuth write is denied and retries the queued mark", async () => {
+  globalThis.localStorage.clear();
+  onTestFinished(() => globalThis.localStorage.clear());
+  revisionCommands.mockResolvedValue([]);
+  let canWrite = false;
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_session") return publicGithubAccount;
+    if (command === "github_repositories") return [];
+    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull" || command === "github_viewed") {
+      return {
+        ...githubReview,
+        viewed: ["docs.txt"],
+      };
+    }
+    if (command === "github_set_viewed") {
+      const denied = Object.assign(new Error("GitHub rejected the viewed change."), { kind: "viewed_unavailable" });
+      if (!canWrite) throw denied;
+
+      return {
+        revision: firstRevision,
+        viewed  : ["docs.txt", "widget.png"],
+      };
+    }
+    return null;
+  });
+
+  const target = render();
+  await chooseAddProject(target, "github");
+  const dialog = await vi.waitFor(() => element(target, "dialog"));
+  githubField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
+  const add = githubButton(dialog, "Add and open pull request");
+  await vi.waitFor(() => expect(add.disabled).toBe(false));
+  add.click();
+  const progress = "progress[aria-label='Review progress']";
+  await vi.waitFor(() => expect(element(target, progress).getAttribute("value")).toBe("1"));
+  element(target, "input[aria-label='Viewed: widget.png']").click();
+  await vi.waitFor(() => {
+    expect(target.textContent).toContain("Saved on this device");
+    expect(target.textContent).toContain("GitHub denied viewed-mark sync");
+    expect(element(target, progress).getAttribute("value")).toBe("2");
+  });
+
+  canWrite = true;
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(target.textContent).not.toContain("Saved on this device"));
+  expect(element(target, progress).getAttribute("value")).toBe("2");
+});
+
 it("opens a public checkout while signed out and syncs local marks after connecting GitHub", async () => {
   globalThis.localStorage.clear();
   onTestFinished(() => globalThis.localStorage.clear());
@@ -2905,7 +2967,7 @@ it("opens a public checkout while signed out and syncs local marks after connect
       connected = true;
       return {
         status : "connected",
-        account: githubAccount,
+        account: publicGithubAccount,
       };
     }
     return null;
@@ -2924,6 +2986,7 @@ it("opens a public checkout while signed out and syncs local marks after connect
   const settings = await openGitHubSettings(target);
   githubButton(settings, "Connect GitHub").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
+  expect(githubCommands).toHaveBeenCalledWith("github_begin_sign_in", { privateRepositories: false });
   element(settings, "button[aria-label='Back to Review']").click();
   await vi.waitFor(() => {
     expect(githubCommands).toHaveBeenCalledWith("github_set_viewed", expect.objectContaining({
@@ -2976,7 +3039,7 @@ it("keeps the pinned public PR revision and local marks when connecting GitHub",
       connected = true;
       return {
         status : "connected",
-        account: githubAccount,
+        account: publicGithubAccount,
       };
     }
     return null;
@@ -3072,7 +3135,7 @@ it("keeps the picker search and cached PRs while manually reloading the list", a
   let refresh = false;
   const pending = Promise.withResolvers<ReturnType<typeof pullCatalog>>();
   githubCommands.mockImplementation(async (command) => {
-    if (command === "github_session") return githubAccount;
+    if (command === "github_session") return publicGithubAccount;
     if (command === "github_repositories") return [githubRepository];
     if (command === "github_pulls" && refresh) return pending.promise;
     if (command === "github_pulls") return pullCatalog([githubPull, anotherPull], [githubPull.number]);

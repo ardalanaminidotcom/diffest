@@ -64,7 +64,7 @@ const {
 let number = $state<number | null>(null);
 let catalog = $state.raw<GitHubPullCatalog | null>(null);
 let review = $state.raw<GitHubReview | null>(null);
-let canSync = $state<boolean | null>(null);
+let writeDenied = $state(false);
 let viewedPaths = $state.raw<string[] | null>(null);
 let localViewed = $state.raw(new Map<string, boolean>());
 let loadingPulls = $state(false);
@@ -92,7 +92,7 @@ let syncingEpoch: number | null = null;
 let disposed = false;
 let lastPublicCheck: number | null = null;
 let preserveLayoutOnSync = false;
-let previousAccountId: number | null | "initial" = "initial";
+let previousAccount: GitHubAccount | null | "initial" = "initial";
 
 const keepAliveMs = 45_000;
 const catalogFreshnessMs = 60_000;
@@ -252,7 +252,6 @@ function loadStalePulls(): void {
 
 function applyViewed(current: GitHubReview, latest: GitHubViewedState, checked = true): void {
   // A probe without access can echo the pinned revision. Keep an update notice until Refresh.
-  canSync = latest.viewed !== null;
   const changed = !sameGitHubRevision(current.revision, latest.revision);
   if (changed || checked) outdated = changed;
   if (!outdated) {
@@ -317,13 +316,17 @@ async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<vo
       if (disposed || epoch !== viewEpoch) return;
       applyViewed(current, latest);
       if (outdated || latest.viewed === null) return;
+      writeDenied = false;
       localViewed = pendingViewed(key, accountId);
     }
   } catch (error) {
     if (disposed || epoch !== viewEpoch) return;
     if (githubViewedUnavailable(error)) {
-      canSync = false;
-      viewedPaths = null;
+      writeDenied = true;
+      return;
+    }
+    if (githubSessionExpired(error)) {
+      onexpired();
       return;
     }
     syncError = failure(error);
@@ -339,7 +342,7 @@ async function syncViewed(): Promise<void> {
     || globalThis.document.hidden) return;
 
   const now = Date.now();
-  const checkPublic = project.repository.installationId === null
+  const checkPublic = project.repository.public
     && (lastPublicCheck === null || now - lastPublicCheck >= publicCheckInterval);
   if (!account && !checkPublic) return;
   if (checkPublic) lastPublicCheck = now;
@@ -403,7 +406,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     if (!review || !sameGitHubRevision(review.revision, opened.revision)) selected = 0;
     review = opened;
     const sameAccount = scope.accountId === accountId;
-    canSync = sameAccount ? opened.viewed !== null : null;
+    writeDenied = false;
     viewedPaths = sameAccount ? opened.viewed : null;
     if (sameAccount && account && opened.sessionExpired) onexpired();
     lastPublicCheck = Date.now();
@@ -426,10 +429,10 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
 async function writeViewed(change: ViewedChange): Promise<void> {
   const current = review;
   if (!current || writing || loadingReview || outdated) return;
-  if (viewedPaths === null || localViewed.size > 0) {
+  if (viewedPaths === null || writeDenied || localViewed.size > 0) {
     syncError = "";
     rememberViewed(change);
-    if (viewedPaths !== null) void syncViewed();
+    if (viewedPaths !== null && !writeDenied) void syncViewed();
     return;
   }
 
@@ -446,8 +449,7 @@ async function writeViewed(change: ViewedChange): Promise<void> {
     if (disposed || epoch !== viewEpoch) return;
     const expired = githubSessionExpired(error);
     if (expired || githubViewedUnavailable(error)) {
-      canSync = false;
-      viewedPaths = null;
+      writeDenied = !expired;
       rememberViewed(change);
       if (expired) onexpired();
       return;
@@ -474,9 +476,9 @@ function mark(fileIndices: number[], checked: boolean): void {
 }
 
 $effect(() => {
-  const { accountId } = scope;
+  const current = account;
   untrack(() => {
-    if (previousAccountId !== "initial" && accountId !== previousAccountId) {
+    if (previousAccount !== "initial" && current !== previousAccount) {
       stream?.keepViewedLayout();
       preserveLayoutOnSync = true;
       viewEpoch++;
@@ -489,14 +491,14 @@ $effect(() => {
       catalogLoadedAt = null;
       writing = false;
       viewedPaths = null;
-      canSync = null;
+      writeDenied = false;
       failedWrite = null;
       syncError = "";
       if (review) loadLocalMarks();
       if (visible) loadStalePulls();
       void syncViewed();
     }
-    previousAccountId = accountId;
+    previousAccount = current;
   });
 });
 
@@ -600,7 +602,7 @@ onMount(() => {
     <p class="m-0 text-[0.85rem] text-muted" role="status">Loading pull requests…</p>
   {:else if catalog && !catalog.pulls.length}
     <p class="m-0 text-[0.85rem] text-muted" role="status">No open pull requests.</p>
-  {:else if catalog?.requested === null && project.repository.installationId !== null}
+  {:else if catalog?.requested === null && !project.repository.public}
     <p class="m-0 text-[0.85rem] text-muted" role="status">Review requests unavailable.</p>
   {/if}
 {/snippet}
@@ -710,10 +712,8 @@ onMount(() => {
             <p class="m-0 text-[0.85rem] text-muted" role="status">Saved on this device</p>
             {#if connectionExpired}
               <Button variant="text" onclick={onsettings}>Reconnect GitHub</Button>
-            {:else if account && canSync === false}
-              <Button variant="text" onclick={() => {
-                void invoke("github_manage_installations").catch((error: unknown) => { syncError = failure(error); });
-              }}>Grant repository access</Button>
+            {:else if account && writeDenied}
+              <p class="m-0 text-[0.85rem] text-muted" role="status">GitHub denied viewed-mark sync for this repository.</p>
             {/if}
           {/if}
           <label class="flex items-center gap-2 text-[0.85rem]">
@@ -730,8 +730,8 @@ onMount(() => {
         {#if failedWrite && !outdated}
           <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">Could not save the viewed change. {failedWrite.message}</p>
           <Button onclick={() => { if (failedWrite) void writeViewed(failedWrite.change); }}>Retry viewed change</Button>
-        {:else if syncError && account}
-          <Button onclick={() => void syncViewed()}>Retry sync</Button>
+        {:else if account && (syncError || writeDenied)}
+          <Button disabled={writing || loadingReview} onclick={() => void syncViewed()}>Retry sync</Button>
         {/if}
       </ReviewFilesHeader>
       {#if files.length && (!unviewed || viewed.size < files.length)}

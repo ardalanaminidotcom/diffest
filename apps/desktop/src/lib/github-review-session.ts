@@ -39,7 +39,7 @@ function save(key: string, value: unknown): void {
 }
 
 function sessionKey(project: GitHubProject): string {
-  const actor = project.repository.installationId === null ? "public" : project.account?.id;
+  const actor = project.repository.public ? "public" : project.account?.id;
   return `${ reviewKeyPrefix }${ project.projectId }/${ project.repository.id }/${ actor }`;
 }
 
