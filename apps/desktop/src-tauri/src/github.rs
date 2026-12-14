@@ -14,7 +14,7 @@ const PAGE_SIZE: usize = 100;
 const ACCESS_ERROR: &str = "Cannot access this repository with the current GitHub account. Check repository permissions and your organization’s OAuth App approval.";
 const PRIVATE_ACCESS_REQUIRED: &str =
     "This repository is private. Connect GitHub with private repository access to open it.";
-const PUBLIC_MISSING: &str = "GitHub could not find a public repository at this address. Connect GitHub with private repository access to open a private repository.";
+const PUBLIC_MISSING: &str = "GitHub could not find a public repository at this address. For a private repository, enable private repository access in GitHub Settings.";
 
 type Result<T> = std::result::Result<T, GitHubError>;
 

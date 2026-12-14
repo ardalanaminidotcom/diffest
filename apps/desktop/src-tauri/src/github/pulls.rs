@@ -75,6 +75,8 @@ struct Pull {
     node_id: String,
     body: Option<String>,
     user: Option<Author>,
+    #[serde(default)]
+    requested_reviewers: Vec<Author>,
     base: Branch,
     head: Branch,
     state: String,
@@ -397,16 +399,31 @@ impl GitHub {
             // Keep user text in a quoted phrase so it cannot change the repository qualifier.
             format!(r#"in:title "{}""#, query.replace(['"', '\\'], " "))
         };
+        if let (Some(1), Some(number)) = (page, number) {
+            let pull = match self.pull(token, repository, number).await {
+                Ok(pull) if pull.state == "open" => Some(pull),
+                Ok(_) => None,
+                Err(error) if error.kind == "resource_inaccessible" => None,
+                Err(error) => return Err(error),
+            };
+            let requested = session.map(|session| {
+                pull.iter()
+                    .filter(|pull| {
+                        pull.requested_reviewers.iter().any(|reviewer| {
+                            reviewer.login.eq_ignore_ascii_case(&session.account.login)
+                        })
+                    })
+                    .map(|pull| pull.summary.number)
+                    .collect()
+            });
+            return Ok(PullCatalog {
+                pulls: pull.into_iter().map(|pull| pull.summary).collect(),
+                requested,
+                next_page: None,
+                next_requested_page: None,
+            });
+        }
         let (mut pulls, next_page) = match (page, number) {
-            (Some(1), Some(number)) => {
-                let matches = match self.pull(token, repository, number).await {
-                    Ok(pull) if pull.state == "open" => vec![pull.summary],
-                    Ok(_) => Vec::new(),
-                    Err(error) if error.kind == "resource_inaccessible" => Vec::new(),
-                    Err(error) => return Err(error),
-                };
-                (matches, None)
-            }
             (Some(page), None) if query.is_empty() => {
                 let path = format!("/repos/{}/pulls", repository.full_name);
                 self.catalog_page(

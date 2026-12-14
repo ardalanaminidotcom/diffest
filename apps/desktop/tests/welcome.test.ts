@@ -972,10 +972,10 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   await vi.waitFor(() => expect(target.textContent).toContain("New changes available"));
   expect(target.textContent).toContain("a777777");
   expect(progress.getAttribute("value")).toBe("1");
-  expect(sidebar.textContent).not.toContain("worktree.test.ts");
+  expect(sidebarTree(target)?.querySelector("[title='worktree.test.ts']")).toBeNull();
   overview.click();
   expect(element(target, "#pr-overview-panel").textContent).toContain("4 changed files");
-  expect(sidebar.textContent).not.toContain("worktree.test.ts");
+  expect(sidebarTree(target)?.querySelector("[title='worktree.test.ts']")).toBeNull();
   diff.click();
   const listRequests = githubCommands.mock.calls.filter(([command]) => command === "github_pulls").length;
   const refresh = element(target, "#github-refresh-review");
@@ -985,7 +985,7 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   expect(githubCommands.mock.calls.filter(([command]) => command === "github_pulls")).toHaveLength(listRequests);
   expect(target.textContent).not.toContain("New changes available");
   expect(progress.getAttribute("value")).toBe("0");
-  expect(sidebar.textContent).toContain("worktree.test.ts");
+  await vi.waitFor(() => expect(sidebarRow(target, "[title='worktree.test.ts']")).toBeTruthy());
   await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("newer widget"));
 });
 
@@ -2954,7 +2954,7 @@ it("explains required private access and opens the saved repository after author
       fullName : githubRepository.fullName,
     },
   };
-  revisionCommands.mockImplementation(async command => (command === "list_projects" ? [remoteProject] : null));
+  revisionCommands.mockImplementation(async command => command === "list_projects" ? [remoteProject] : null);
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return publicGithubAccount;
     const missing = new Error("GitHub could not find a public repository.");
@@ -3292,10 +3292,11 @@ it("loads older open pull requests on demand and searches across the repository"
     if (command === "github_open_pull") return githubReview;
     if (command === "github_pulls") {
       if (parameters.query === "restore") return pullCatalog([older]);
-      if (parameters.page === 2) return pullCatalog([older]);
+      if (parameters.page === 2 && parameters.requestedPage === 2) return pullCatalog([older]);
       return {
         ...pullCatalog([githubPull], [githubPull.number]),
-        nextPage: 2,
+        nextPage         : 2,
+        nextRequestedPage: 2,
       };
     }
     return null;
@@ -3318,6 +3319,13 @@ it("loads older open pull requests on demand and searches across the repository"
   githubField(picker, "Title or number", "restore");
   await vi.waitFor(() => expect(picker.textContent).toContain(older.title));
   expect(picker.textContent).not.toContain(githubPull.title);
+  const diff = element(target, "#pr-diff-tab");
+  diff.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  diff.focus();
+  diff.click();
+  expect(picker.hasAttribute("hidden")).toBe(false);
+  expect(element(picker, "input")).toHaveProperty("value", "restore");
+  expect(picker.textContent).toContain(older.title);
 });
 
 it("keeps the picker search and cached PRs while manually reloading the list", async () => {

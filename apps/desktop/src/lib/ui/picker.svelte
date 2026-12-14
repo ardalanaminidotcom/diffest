@@ -56,6 +56,7 @@ interface Properties {
     run(): void;
   };
   loadMore?(): void;
+  keepOpenOn?: string;
   onopen?(): void;
   trigger?: HTMLButtonElement;
   onselect(value: string): void;
@@ -65,7 +66,7 @@ interface Properties {
 let {
   id, label, value, groups, search, placeholder = "", disabled = false, title, class: classes,
   minMenuWidth = 0, iconOnly = false, actionMenu = false, portalMenu = false, displayValue,
-  icon, optionIcon, reload, loadMore, onopen, trigger = $bindable(), onselect,
+  icon, optionIcon, reload, loadMore, keepOpenOn, onopen, trigger = $bindable(), onselect,
 }: Properties = $props();
 const selected = $derived(groups.flatMap(group => group.choices).find(choice => choice.value === value));
 const searchGroup = $derived(groups.find(group => group.search));
@@ -137,7 +138,9 @@ function close(returnFocus = false): void {
 }
 
 function dismissOutside(target: EventTarget | null): void {
-  if (open && target instanceof globalThis.Node && !root.contains(target) && !menu.contains(target)) close();
+  if (!open || !(target instanceof globalThis.Node) || root.contains(target) || menu.contains(target)) return;
+  if (keepOpenOn && target instanceof globalThis.Element && target.closest(keepOpenOn)) return;
+  close();
 }
 
 function mountMenu(node: HTMLDivElement): { destroy(): void; } | undefined {

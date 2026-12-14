@@ -89,6 +89,12 @@ let overview = $state.raw<GitHubPullOverview | null>(null);
 let refreshing = $state(false);
 let panelTabs = $state<HTMLDivElement>();
 const currentOverview = $derived(overview ?? review);
+const pickerSelection = $derived.by(() => {
+  if (!currentOverview) return;
+  const { number: prNumber, title, state } = currentOverview;
+  const suffix = state === "merged" ? " · Merged" : state === "closed" ? " · Closed" : "";
+  return `#${ prNumber } ${ title }${ suffix }`;
+});
 let pickerError = $state("");
 let reviewError = $state("");
 let syncError = $state("");
@@ -99,6 +105,7 @@ let failedWrite = $state.raw<{
 let stream = $state<ReturnType<typeof ReviewStream>>();
 let retainedScroll = $state.raw<ReviewScrollPosition | null>(null);
 let selected = $state(0);
+let activeDiffFile = 0;
 let listRequest = 0;
 let catalogLoadedAt: number | null = null;
 let reviewRequest = 0;
@@ -128,7 +135,7 @@ function pullChoice(pull: GitHubPull): Choice {
 }
 function matchesPull(choice: Choice, query: string): boolean {
   const digits = /^#?(\d+)$/u.exec(query)?.[1];
-  if (digits) return choice.value.startsWith(digits);
+  if (digits) return Number(choice.value) === Number(digits);
   return choice.searchText?.toLowerCase().includes(query) ?? false;
 }
 const pullGroups = $derived.by(() => {
@@ -162,7 +169,7 @@ const viewed = $derived.by(() => {
     if (checked) viewedPathSet.add(path);
     else viewedPathSet.delete(path);
   }
-  return new Set(paths.flatMap((path, index) => viewedPathSet.has(path) ? [index] : []));
+  return new Set(paths.flatMap((path, index) => (viewedPathSet.has(path) ? [index] : [])));
 });
 let categorized = $state.raw<{
   paths: string[];
@@ -236,7 +243,7 @@ async function loadPulls(append = false): Promise<void> {
   const query = pullQuery;
   const previous = query ? searchCatalog : catalog;
   const requestedPage = append ? previous?.nextRequestedPage ?? null : 1;
-  const page = append ? requestedPage === null ? previous?.nextPage ?? null : null : 1;
+  const page = append ? previous?.nextPage ?? null : 1;
   if (page === null && requestedPage === null) return;
 
   const request = ++listRequest;
@@ -263,7 +270,7 @@ async function loadPulls(append = false): Promise<void> {
         nextPage         : page === null ? previous.nextPage : list.nextPage,
         nextRequestedPage: list.nextRequestedPage,
       };
-    } else if (/^#?\d+$/u.test(query) && catalog?.requested) {
+    } else if (list.pulls.length === 1 && catalog?.requested?.includes(Number(query.replace(/^#/u, "")))) {
       list = {
         ...list,
         requested: catalog.requested,
@@ -432,6 +439,7 @@ async function syncViewed(): Promise<void> {
 }
 
 async function openPull(next: number, expected: GitHubRevision | null = null): Promise<void> {
+  if (needsPrivateAccess) return;
   restoringRevision = expected;
   needsLatest = false;
   if (number !== next) {
@@ -463,9 +471,12 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     }
 
     restoringRevision = null;
-    if (!review || !sameGitHubRevision(review.revision, opened.revision)) selected = 0;
+    if (!review || !sameGitHubRevision(review.revision, opened.revision)) {
+      selected = 0;
+      activeDiffFile = 0;
+    }
     review = opened;
-    overview = opened;
+    overview ??= opened;
     const sameAccount = account === openingAccount;
     writeDenied = false;
     viewedPaths = sameAccount ? opened.viewed : null;
@@ -558,22 +569,29 @@ function mark(fileIndices: number[], checked: boolean): void {
   });
 }
 
-function restorePull(allowSnapshot: boolean): void {
+function restorePull(): void {
   if (needsPrivateAccess) return;
   const saved = savedPull(project);
   const requested = project.number ?? saved?.number;
   if (typeof requested === "number") {
     const expected = saved?.number === requested ? saved.revision : null;
-    const snapshot = allowSnapshot && expected ? savedSnapshot(project) : null;
+    const snapshot = expected ? savedSnapshot(project) : null;
     if (snapshot?.number === requested && expected && sameGitHubRevision(snapshot.revision, expected)) {
       number = requested;
       review = snapshot;
+      overview = snapshot;
       loadLocalMarks();
       void syncViewed();
     } else {
       void openPull(requested, expected);
     }
   }
+}
+
+async function restoreAuthorizedPull(current: GitHubAccount | null): Promise<void> {
+  await loadPulls();
+  const canRestore = !disposed && current === account && catalog && !pickerError && !review && !loadingReview;
+  if (canRestore) restorePull();
 }
 
 $effect(() => {
@@ -600,8 +618,9 @@ $effect(() => {
       failedWrite = null;
       syncError = "";
       if (review) loadLocalMarks();
-      else if (!needsPrivateAccess && !project.repository.public) restorePull(false);
-      if (visible) loadStalePulls();
+      const restorePrivate = !review && !project.repository.public && !needsPrivateAccess;
+      if (visible && !restorePrivate) loadStalePulls();
+      if (restorePrivate) void restoreAuthorizedPull(current);
       void syncViewed();
     }
     previousAccount = current;
@@ -612,7 +631,7 @@ $effect.pre(() => {
   if (!active) {
     untrack(() => {
       if (stream) {
-        const index = selected;
+        const index = activeDiffFile;
         retainedScroll = {
           index,
           ...stream.filePosition(index),
@@ -653,7 +672,7 @@ $effect(() => {
 });
 
 onMount(() => {
-  restorePull(true);
+  restorePull();
   const timer = globalThis.setInterval(() => void syncViewed(), keepAliveMs);
   return () => {
     disposed = true;
@@ -683,11 +702,12 @@ export async function refresh(): Promise<void> {
   {#if repositories.length > 1}
     <Picker id="pull-repository-picker" label="Pull request repository" value={project.repository.fullName.toLowerCase()}
       groups={[{ choices: repositories.map(remote => ({ value: remote.fullName.toLowerCase(), label: remote.fullName, hint: remote.name })) }]}
-      disabled={writing || loadingReview} onselect={onrepository} />
+      disabled={writing || loadingReview || needsPrivateAccess} onselect={onrepository} />
   {/if}
   <Picker id="pull-request-picker" label="Open pull requests" value={number?.toString() ?? ""} groups={pullGroups}
-    placeholder="Select a pull request" minMenuWidth={224} disabled={writing}
-    displayValue={review ? `#${review.number} ${review.title}${review.state === "merged" ? " · Merged" : review.state === "closed" ? " · Closed" : ""}` : undefined}
+    placeholder="Select a pull request" minMenuWidth={224} disabled={writing || needsPrivateAccess}
+    displayValue={pickerSelection}
+    keepOpenOn="[data-pr-center]"
     onopen={loadStalePulls} reload={{ label: "Reload pull requests", loading: loadingPulls, run: () => void loadPulls() }}
     loadMore={hasMorePulls ? () => void loadPulls(true) : undefined}
     search={{
@@ -725,7 +745,7 @@ export async function refresh(): Promise<void> {
   "has-[[data-resizing]]:transition-none",
   collapsed ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_var(--files-width)]",
 ]} style:--files-width={`${ filesWidth }px`}>
-  <div class="flex min-h-0 min-w-0 flex-col">
+  <div class="flex min-h-0 min-w-0 flex-col" data-pr-center>
     {#if review && currentOverview}
       <header class="shrink-0 border-be border-divider bg-toolbar px-4 pt-2">
         <div class="flex min-w-0 items-center justify-between gap-2">
@@ -807,7 +827,8 @@ export async function refresh(): Promise<void> {
           {#key reviewKey}
             <ReviewStream {files} {order} {categories} reviewedFiles={viewed} worktree={null}
               comparison={null} checkout="" {theme} {layout} {patches} sizeChange={() => null}
-              busy={loadingReview || writing || outdated} onactivefile={() => {}}
+              busy={loadingReview || writing || outdated}
+              onactivefile={index => { if (panel === "diff") activeDiffFile = index; }}
               onscroll={() => {}} onreview={index => mark([index], !viewed.has(index))} onstage={() => {}} bind:this={stream}>
               {#snippet unavailable()}
                 <p class="m-0 px-[0.8rem] py-[0.55rem] text-muted">Diff unavailable from GitHub</p>

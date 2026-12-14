@@ -1799,6 +1799,16 @@ async function refreshComparison(button: HTMLButtonElement): Promise<void> {
   if (lostFocus) filesToggleButton?.focus({ preventScroll: true });
 }
 
+async function refreshPullReview(button: HTMLButtonElement): Promise<void> {
+  const { document } = globalThis;
+  const hadFocus = document.activeElement === button;
+  const current = pullReview;
+  await current?.refresh();
+  await tick();
+  const lostFocus = hadFocus && !button.isConnected && document.activeElement === document.body;
+  if (lostFocus && current === pullReview) filesToggleButton?.focus({ preventScroll: true });
+}
+
 function switchLayout(next: DiffLayout): void {
   if (next === layout) return;
 
@@ -1941,7 +1951,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             <span class="sr-only" role="status">New changes available</span>
             <Button id="github-refresh-review" class="review-refresh inline-flex shrink-0 items-center gap-1.5"
               title="Refresh review" disabled={busy || pullRefreshStatus === "refreshing"} aria-busy={pullRefreshStatus === "refreshing"}
-              onclick={() => void pullReview?.refresh()}>
+              onclick={event => void refreshPullReview(event.currentTarget)}>
               <Icon icon={rotateCw} class="ui-icon" aria-hidden="true" />
               {pullRefreshStatus === "refreshing" ? "Refreshing…" : "Refresh"}
             </Button>
