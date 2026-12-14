@@ -73,6 +73,7 @@ const moreCatalog = $derived(pullQuery ? searchCatalog : catalog);
 const hasMorePulls = $derived(Boolean(moreCatalog?.nextRequestedPage || moreCatalog?.nextPage));
 let review = $state.raw<GitHubReview | null>(null);
 let writeDenied = $state<"organization" | "repository" | null>(null);
+let readApprovalRequired = $state(false);
 let privateAccessDenied = $state(false);
 const lacksPrivateScope = $derived(!project.repository.public && !account?.privateRepositories);
 const needsPrivateAccess = $derived(privateAccessDenied || lacksPrivateScope);
@@ -170,7 +171,7 @@ const viewed = $derived.by(() => {
     if (checked) viewedPathSet.add(path);
     else viewedPathSet.delete(path);
   }
-  return new Set(paths.flatMap((path, index) => viewedPathSet.has(path) ? [index] : []));
+  return new Set(paths.flatMap((path, index) => (viewedPathSet.has(path) ? [index] : [])));
 });
 let categorized = $state.raw<{
   paths: string[];
@@ -426,7 +427,8 @@ async function syncViewed(): Promise<void> {
     });
     if (disposed || epoch !== viewEpoch) return;
 
-    syncError = latest.syncError ? failure(latest.syncError) : "";
+    readApprovalRequired = githubOrganizationApprovalRequired(latest.syncError);
+    syncError = latest.syncError && !readApprovalRequired ? failure(latest.syncError) : "";
     if (latest.overview?.number === current.number) overview = latest.overview;
     const state = latest.syncError
       ? {
@@ -458,6 +460,8 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     viewedPaths = null;
     localViewed = new Map();
     outdated = false;
+    readApprovalRequired = false;
+    writeDenied = null;
   }
   number = next;
   const request = ++reviewRequest;
@@ -469,10 +473,11 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
   reviewError = "";
   syncError = "";
   try {
-    const opened = await invoke<GitHubReview>("github_open_pull", {
+    const response = await invoke<GitHubReview & Pick<GitHubPullUpdate, "syncError">>("github_open_pull", {
       ...scope,
       number: next,
     });
+    const { syncError: viewedError, ...opened } = response;
     if (disposed || request !== reviewRequest) return;
     if (expected && !sameGitHubRevision(expected, opened.revision)) {
       needsLatest = true;
@@ -488,6 +493,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     overview ??= opened;
     const sameAccount = account === openingAccount;
     writeDenied = null;
+    readApprovalRequired = sameAccount && githubOrganizationApprovalRequired(viewedError);
     viewedPaths = sameAccount ? opened.viewed : null;
     if (sameAccount && account && opened.sessionExpired) onexpired();
     lastPublicCheck = Date.now();
@@ -531,10 +537,10 @@ async function jumpToFile(index: number): Promise<void> {
 async function writeViewed(change: ViewedChange): Promise<void> {
   const current = review;
   if (!current || writing || loadingReview || outdated) return;
-  if (viewedPaths === null || writeDenied || needsPrivateAccess || localViewed.size > 0) {
+  if (viewedPaths === null || writeDenied || readApprovalRequired || needsPrivateAccess || localViewed.size > 0) {
     syncError = "";
     rememberViewed(change);
-    if (viewedPaths !== null && !writeDenied && !needsPrivateAccess) void syncViewed();
+    if (viewedPaths !== null && !writeDenied && !readApprovalRequired && !needsPrivateAccess) void syncViewed();
     return;
   }
 
@@ -621,6 +627,7 @@ $effect(() => {
       writing = false;
       viewedPaths = null;
       writeDenied = null;
+      readApprovalRequired = false;
       privateAccessDenied = false;
       failedWrite = null;
       syncError = "";
@@ -886,12 +893,12 @@ export async function refresh(): Promise<void> {
             {/if}
           {/if}
         {/if}
-        {#if account && writeDenied === "organization"}
+        {#if account && review && (readApprovalRequired || writeDenied === "organization")}
           <div class="grid gap-1 text-[0.85rem]" role="alert">
             <strong>GitHub organization approval required</strong>
             <p class="m-0 wrap-anywhere text-muted">
               An owner of {project.repository.fullName.split("/")[0]} must approve the Diffest OAuth app
-              before you can sync viewed marks for this repository.
+              before you can sync viewed marks for this repository. Once it’s approved, select Retry sync.
             </p>
           </div>
           <Button variant="text" onclick={() => {
@@ -905,7 +912,7 @@ export async function refresh(): Promise<void> {
         {#if failedWrite && !outdated}
           <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">Could not save the viewed change. {failedWrite.message}</p>
           <Button onclick={() => { if (failedWrite) void writeViewed(failedWrite.change); }}>Retry viewed change</Button>
-        {:else if account && (syncError || writeDenied)}
+        {:else if account && review && (syncError || writeDenied || readApprovalRequired)}
           <Button disabled={writing || loadingReview} onclick={() => void syncViewed()}>Retry sync</Button>
         {/if}
       </ReviewFilesHeader>

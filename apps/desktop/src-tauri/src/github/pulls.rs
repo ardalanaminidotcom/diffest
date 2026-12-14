@@ -11,6 +11,7 @@ use tauri::State;
 const PR_MISSING: &str =
     "GitHub could not open this pull request. Check the PR number and your GitHub access.";
 const VIEWED_FORBIDDEN: &str = "GitHub did not allow viewed marks to sync for this repository.";
+const ORGANIZATION_APPROVAL_REQUIRED: &str = "organization_approval_required";
 const REVISION_CHANGED: &str =
     "The pull request changed while its files were loading. Refresh to open the latest revision.";
 const MAX_PULL_FILES: usize = 3_000;
@@ -181,6 +182,7 @@ pub struct Review {
     viewed: ViewedState,
     id: String,
     files: Vec<ChangedFile>,
+    sync_error: Option<GitHubError>,
 }
 
 #[derive(Serialize)]
@@ -224,7 +226,7 @@ impl GraphQl {
                 })
         }) {
             return Err(GitHubError {
-                kind: "organization_approval_required",
+                kind: ORGANIZATION_APPROVAL_REQUIRED,
                 message: "GitHub requires organization approval for the Diffest OAuth app.",
             });
         }
@@ -713,6 +715,7 @@ pub async fn github_open_pull(
     let revision = pull.revision();
     let files = github.pull_files(read_token, &repository, &pull).await?;
     // The files endpoint follows the live PR. Check both SHAs again before displaying its patch.
+    let mut sync_error = None;
     let viewed = if let Some(token) = token.filter(|_| !session_expired) {
         match github
             .viewed_snapshot(token, &pull.node_id, repository.public, &revision)
@@ -722,6 +725,10 @@ pub async fn github_open_pull(
                 return Err(GitHubError::new(REVISION_CHANGED));
             }
             Ok(snapshot) => snapshot.into_state().viewed,
+            Err(error) if error.kind == ORGANIZATION_APPROVAL_REQUIRED => {
+                sync_error = Some(error);
+                None
+            }
             Err(error) if error.kind == "viewed_unavailable" || repository.public => {
                 session_expired |= error.kind == "session_expired";
                 None
@@ -748,6 +755,7 @@ pub async fn github_open_pull(
             revision_checked: true,
         },
         files,
+        sync_error,
     })
 }
 

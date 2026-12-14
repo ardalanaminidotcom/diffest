@@ -2942,22 +2942,32 @@ it("saves public PR marks and syncs the same revision when GitHub sync becomes a
   });
 });
 
-it("explains organization approval and retries the saved viewed mark after access is granted", async () => {
+it.each(["read", "write"])("explains organization approval after a blocked viewed-state %s", async (blocked) => {
   globalThis.localStorage.clear();
   onTestFinished(() => globalThis.localStorage.clear());
   revisionCommands.mockResolvedValue([]);
   let approved = false;
+  const approvalError = Object.assign(new Error("GitHub requires organization approval for the Diffest OAuth app."), {
+    kind: "organization_approval_required",
+  });
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return publicGithubAccount;
     if (command === "github_repositories") return [];
     if (command === "github_repository") return publicGithubRepository;
     if (command === "github_pulls") return pullCatalog([githubPull], null);
-    if (command === "github_open_pull" || command === "github_viewed") return githubReview;
+    if (command === "github_open_pull" || command === "github_viewed") {
+      if (!approved && blocked === "read") {
+        return {
+          ...githubReview,
+          viewed   : null,
+          syncError: approvalError,
+        };
+      }
+      return githubReview;
+    }
     if (command === "github_set_viewed") {
       if (approved) return syncedGithubViewed;
-      throw Object.assign(new Error("GitHub requires organization approval for the Diffest OAuth app."), {
-        kind: "organization_approval_required",
-      });
+      throw approvalError;
     }
     return null;
   });
@@ -2975,6 +2985,7 @@ it("explains organization approval and retries the saved viewed mark after acces
   await vi.waitFor(() => {
     expect(sidebar.textContent).toContain("GitHub organization approval required");
     expect(sidebar.textContent).toContain("An owner of acme must approve the Diffest OAuth app");
+    expect(sidebar.textContent).toContain("Once it’s approved, select Retry sync.");
     expect(sidebar.textContent).toContain("Saved on this device");
   });
   expect(sidebar.textContent).not.toContain("Could not save the viewed change");
@@ -3012,7 +3023,7 @@ it("explains required private access and opens the saved repository after author
       fullName : githubRepository.fullName,
     },
   };
-  revisionCommands.mockImplementation(async command => (command === "list_projects" ? [remoteProject] : null));
+  revisionCommands.mockImplementation(async command => command === "list_projects" ? [remoteProject] : null);
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return publicGithubAccount;
     const missing = new Error("GitHub could not find a public repository.");
