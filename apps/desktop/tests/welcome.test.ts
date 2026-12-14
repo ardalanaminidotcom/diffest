@@ -783,10 +783,15 @@ it("keeps a newly connected account when a previous account's add fails late", a
 it("searches authorized repositories and opens a pull request from its GitHub URL", async () => {
   revisionCommands.mockResolvedValue([]);
   const publicMissing = "GitHub could not find a public repository at this address.";
-  githubCommands.mockImplementation(async (command) => {
+  githubCommands.mockImplementation(async (command, parameters) => {
     if (command === "github_session") return githubAccount;
-    if (command === "github_repositories") return [githubRepository, otherGithubRepository];
-    if (command === "github_public_repository") throw new Error(publicMissing);
+    if (command === "github_repositories") return [otherGithubRepository];
+    if (command === "github_repository") {
+      const directRepository = parameters.accountId === githubAccount.id && parameters.fullName === "ACME/widgets";
+      if (directRepository) return githubRepository;
+
+      throw new Error(publicMissing);
+    }
     if (command === "github_pulls") return pullCatalog([githubPull]);
     if (command === "github_open_pull") return githubReview;
     return null;
@@ -2835,7 +2840,7 @@ it("saves public PR marks and syncs the same revision when GitHub sync becomes a
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return publicGithubAccount;
     if (command === "github_repositories") return [];
-    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_repository") return publicGithubRepository;
     if (command === "github_pulls") return pullCatalog([githubPull], null);
     const review = {
       ...githubReview,
@@ -2896,7 +2901,7 @@ it("preserves GitHub viewed marks when a public OAuth write is denied and retrie
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return publicGithubAccount;
     if (command === "github_repositories") return [];
-    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_repository") return publicGithubRepository;
     if (command === "github_pulls") return pullCatalog([githubPull]);
     if (command === "github_open_pull" || command === "github_viewed") {
       return {
@@ -2938,6 +2943,51 @@ it("preserves GitHub viewed marks when a public OAuth write is denied and retrie
   expect(element(target, progress).getAttribute("value")).toBe("2");
 });
 
+it("keeps the OAuth session when an older public PR load reports expiration after upgrading access", async () => {
+  revisionCommands.mockResolvedValue([]);
+  const opening = Promise.withResolvers<GitHubReview>();
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_session") return publicGithubAccount;
+    if (command === "github_repositories") return [publicGithubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") return opening.promise;
+    if (command === "github_viewed") return syncedGithubViewed;
+    if (command === "github_begin_sign_in") {
+      return {
+        attempt : 1,
+        userCode: "ABCD-1234",
+        interval: 0.01,
+      };
+    }
+    if (command === "github_poll_sign_in") {
+      return {
+        status : "connected",
+        account: githubAccount,
+      };
+    }
+    return null;
+  });
+
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const settings = await openGitHubSettings(target);
+  githubButton(settings, "Enable private repository access").click();
+  await vi.waitFor(() => expect(settings.textContent).toContain("Public and private repositories"));
+  expect(githubCommands).toHaveBeenCalledWith("github_begin_sign_in", { privateRepositories: true });
+  element(settings, "button[aria-label='Back to Review']").click();
+
+  opening.resolve({
+    ...githubReview,
+    sessionExpired: true,
+  });
+  await vi.waitFor(() => {
+    expect(element(target, "input[aria-label='Viewed: widget.png']")).toHaveProperty("checked", true);
+  });
+  const updatedSettings = await openGitHubSettings(target);
+  expect(updatedSettings.textContent).toContain("@reviewer");
+});
+
 it("opens a public checkout while signed out and syncs local marks after connecting GitHub", async () => {
   globalThis.localStorage.clear();
   onTestFinished(() => globalThis.localStorage.clear());
@@ -2957,7 +3007,7 @@ it("opens a public checkout while signed out and syncs local marks after connect
     return null;
   });
   githubCommands.mockImplementation(async (command) => {
-    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_repository") return publicGithubRepository;
     if (command === "github_pulls") return pullCatalog([githubPull], null);
     const review = connected ? githubReview : publicGithubReview;
     if (command === "github_open_pull" || command === "github_viewed") return review;
@@ -3018,7 +3068,7 @@ it("keeps the pinned public PR revision and local marks when connecting GitHub",
     return null;
   });
   githubCommands.mockImplementation(async (command) => {
-    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_repository") return publicGithubRepository;
     if (command === "github_pulls") return pullCatalog([githubPull], null);
     const review = connected
       ? {
@@ -3086,7 +3136,7 @@ it("restores the checkout PR tab, closed PR, and split layout at its pinned revi
     return null;
   });
   githubCommands.mockImplementation(async (command) => {
-    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_repository") return publicGithubRepository;
     if (command === "github_pulls") return pullCatalog([], null);
     if (command === "github_open_pull" || command === "github_viewed") {
       return {
@@ -3135,7 +3185,7 @@ it("keeps the picker search and cached PRs while manually reloading the list", a
   let refresh = false;
   const pending = Promise.withResolvers<ReturnType<typeof pullCatalog>>();
   githubCommands.mockImplementation(async (command) => {
-    if (command === "github_session") return publicGithubAccount;
+    if (command === "github_session") return githubAccount;
     if (command === "github_repositories") return [githubRepository];
     if (command === "github_pulls" && refresh) return pending.promise;
     if (command === "github_pulls") return pullCatalog([githubPull, anotherPull], [githubPull.number]);
@@ -3185,7 +3235,7 @@ it("opens grouped GitHub pull requests from a checkout and returns to its local 
   });
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return githubAccount;
-    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_repository") return githubRepository;
     if (command === "github_pulls") return pullCatalog([githubPull, anotherPull], [githubPull.number]);
     if (command === "github_open_pull") return githubReview;
     return null;
@@ -3274,8 +3324,8 @@ it("defaults a fork's PRs to its configured parent and remembers an explicit rem
   });
   githubCommands.mockImplementation(async (command, parameters) => {
     if (command === "github_repository_parent") return publicGithubRepository.fullName;
-    if (command === "github_public_repository" && parameters.fullName === origin.fullName) return origin;
-    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_repository" && parameters.fullName === origin.fullName) return origin;
+    if (command === "github_repository") return publicGithubRepository;
     if (command === "github_pulls") return pullCatalog([], null);
     return null;
   });

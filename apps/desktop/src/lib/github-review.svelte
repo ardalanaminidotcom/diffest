@@ -145,7 +145,7 @@ const viewed = $derived.by(() => {
     if (checked) viewedPathSet.add(path);
     else viewedPathSet.delete(path);
   }
-  return new Set(paths.flatMap((path, index) => (viewedPathSet.has(path) ? [index] : [])));
+  return new Set(paths.flatMap((path, index) => viewedPathSet.has(path) ? [index] : []));
 });
 let categorized = $state.raw<{
   paths: string[];
@@ -384,7 +384,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
   }
   number = next;
   const request = ++reviewRequest;
-  const { accountId } = scope;
+  const openingAccount = account;
   viewEpoch++;
   loadingReview = true;
   writing = false;
@@ -405,7 +405,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     restoringRevision = null;
     if (!review || !sameGitHubRevision(review.revision, opened.revision)) selected = 0;
     review = opened;
-    const sameAccount = scope.accountId === accountId;
+    const sameAccount = account === openingAccount;
     writeDenied = false;
     viewedPaths = sameAccount ? opened.viewed : null;
     if (sameAccount && account && opened.sessionExpired) onexpired();
@@ -415,12 +415,17 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     savePull(project, opened);
     loadLocalMarks();
   } catch (error) {
-    if (!disposed && request === reviewRequest) reviewError = failure(error);
+    if (disposed || request !== reviewRequest) return;
+    if (account !== openingAccount) {
+      void openPull(next, expected);
+      return;
+    }
+    reviewError = failure(error);
   } finally {
     if (!disposed && request === reviewRequest) loadingReview = false;
   }
   if (!disposed && request === reviewRequest) {
-    const accountChanged = scope.accountId !== accountId;
+    const accountChanged = account !== openingAccount;
     const marksToSync = viewedPaths !== null && localViewed.size > 0;
     if (accountChanged || marksToSync) void syncViewed();
   }

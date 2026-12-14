@@ -11,8 +11,7 @@ const API: &str = "https://api.github.com";
 const DEVICE_PAGE: &str = "https://github.com/login/device";
 const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 const PAGE_SIZE: usize = 100;
-const ACCESS_ERROR: &str =
-    "Cannot access this repository with the current GitHub account. Check your GitHub permissions.";
+const ACCESS_ERROR: &str = "Cannot access this repository with the current GitHub account. Check repository permissions and your organization’s OAuth App approval.";
 const PRIVATE_ACCESS_REQUIRED: &str =
     "This repository is private. Connect GitHub with private repository access to open it.";
 const PUBLIC_MISSING: &str = "GitHub could not find a public repository at this address. Connect GitHub with private repository access to open a private repository.";
@@ -453,7 +452,10 @@ fn checked(response: Response, missing: &'static str) -> Result<Response> {
                 message: missing,
             });
         }
-        return Err(GitHubError::new(missing));
+        return Err(GitHubError {
+            kind: "resource_inaccessible",
+            message: missing,
+        });
     }
     Err(GitHubError::new(
         "GitHub could not complete the request. Try again.",
@@ -475,12 +477,12 @@ struct RepositoryDetails {
 
 impl RepositoryDetails {
     fn is_public(&self) -> bool {
-        !self.private
-            && self
-                .visibility
-                .as_deref()
-                .is_none_or(|value| value == "public")
+        is_public_repository(self.private, self.visibility.as_deref())
     }
+}
+
+fn is_public_repository(private: bool, visibility: Option<&str>) -> bool {
+    !private && visibility.is_none_or(|value| value == "public")
 }
 
 #[derive(Deserialize)]
@@ -709,24 +711,52 @@ pub async fn github_repository_parent(
     account_id: Option<u64>,
 ) -> Result<Option<String>> {
     let session = match account_id {
-        Some(id) => Some(github.session(id).await?),
+        Some(id) => github.session(id).await.ok(),
         None => None,
     };
     let token = session
         .as_ref()
         .map(|session| session.access_token.as_str());
-    let found = github
+    let found = match github
         .repository_details(&full_name, token, ACCESS_ERROR)
-        .await?;
+        .await
+    {
+        Err(_) if token.is_some() => {
+            github
+                .repository_details(&full_name, None, PUBLIC_MISSING)
+                .await?
+        }
+        result => result?,
+    };
     Ok(found.parent.map(|parent| parent.full_name))
 }
 
 #[tauri::command]
-pub async fn github_public_repository(
+pub async fn github_repository(
     github: State<'_, GitHub>,
     full_name: String,
+    account_id: Option<u64>,
 ) -> Result<Repository> {
-    github.public_repository(&full_name).await
+    let Some(account_id) = account_id else {
+        return github.public_repository(&full_name).await;
+    };
+    let error = match github.session(account_id).await {
+        Ok(session) if session.account.private_repositories => {
+            match github
+                .repository_details(&full_name, Some(&session.access_token), ACCESS_ERROR)
+                .await
+            {
+                Ok(details) => return Ok(details.into()),
+                Err(error) => error,
+            }
+        }
+        Ok(_) => return github.public_repository(&full_name).await,
+        Err(error) => error,
+    };
+    github
+        .public_repository(&full_name)
+        .await
+        .map_err(|_| error)
 }
 
 #[tauri::command]

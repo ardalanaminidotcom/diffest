@@ -39,9 +39,9 @@ const pull = $derived(parseGitHubPullUrl(query));
 const pasted = $derived(pull?.repository ?? parseGitHubRepositoryUrl(query));
 const publicName = $derived(pasted ?? (/^[\w.-]+\/[\w.-]+$/u.test(query.trim()) ? query.trim() : null));
 const search = $derived((pasted ?? query.trim()).toLowerCase());
-const matches = $derived(repositories.filter(({ fullName }) => pasted
+const matches = $derived(repositories.filter(({ fullName }) => (pasted
   ? fullName.toLowerCase() === search
-  : fullName.toLowerCase().includes(search)));
+  : fullName.toLowerCase().includes(search))));
 const selected = $derived(pasted ? matches[0] : matches.find(repository => repository.id === selectedId));
 const canAdd = $derived(Boolean(selected || publicName));
 const existingSelection = $derived(selected
@@ -102,7 +102,10 @@ async function addRepository(event: SubmitEvent): Promise<void> {
   error = "";
   try {
     const number = pull?.number ?? null;
-    const repository = selected ?? await invoke<GitHubRepository>("github_public_repository", { fullName: publicName });
+    const repository = selected ?? await invoke<GitHubRepository>("github_repository", {
+      fullName : publicName,
+      accountId: current?.id ?? null,
+    });
     if (disposed || account !== current) return;
     await onadd(current, repository, number);
     if (!disposed && account === current) onclose();

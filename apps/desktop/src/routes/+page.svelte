@@ -1267,11 +1267,13 @@ async function reopenGitHubProject(project: Project): Promise<void> {
         });
       } catch (error_) {
         if (!githubRepositoryAccessDenied(error_)) throw error_;
-        repository = await invoke<GitHubRepository>("github_public_repository", { fullName });
+        repository = await invoke<GitHubRepository>("github_repository", { fullName }).catch(() => {
+          throw new Error(githubError(error_), { cause: error_ });
+        });
       }
     } else {
       try {
-        repository = await invoke<GitHubRepository>("github_public_repository", { fullName });
+        repository = await invoke<GitHubRepository>("github_repository", { fullName });
       } catch (error_) {
         if (!account || !githubPublicRepositoryMissing(error_)) throw error_;
         repository = await invoke<GitHubRepository>("github_project_repository", {
@@ -1313,24 +1315,7 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
     return;
   }
 
-  let account = githubConnection.account;
-  let catalog: GitHubRepository[] = [];
-  let catalogError: unknown;
-  if (account) {
-    try {
-      catalog = await invoke<GitHubRepository[]>("github_repositories", { accountId: account.id });
-    } catch (error_) {
-      if (githubConnection.account !== account || activeProjectId !== project.id) return;
-      catalogError = error_;
-      if (githubSessionExpired(error_)) {
-        githubConnection.expire();
-        account = null;
-      }
-    }
-  }
-
-  const inCatalog = (fullName: string): GitHubRepository | undefined => catalog
-    .find(item => item.fullName.toLowerCase() === fullName.toLowerCase());
+  const account = githubConnection.account;
   let fullName = (remembered ?? primary).fullName.toLowerCase();
   const upstream = remotes.find(remote => remote.name === "upstream");
   if (!remembered && upstream && upstream.fullName.toLowerCase() !== fullName) {
@@ -1342,7 +1327,10 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
   }
 
   try {
-    const repository = inCatalog(fullName) ?? await invoke<GitHubRepository>("github_public_repository", { fullName });
+    const repository = await invoke<GitHubRepository>("github_repository", {
+      fullName,
+      accountId: account?.id ?? null,
+    });
     if (githubConnection.account !== account || activeProjectId !== project.id) return;
 
     showGitHubProject({
@@ -1357,8 +1345,8 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
       openSettings("github");
       return;
     }
-    const cause = account ? catalogError ?? error_ : error_;
-    throw new Error(githubError(cause), { cause: error_ });
+    if (githubSessionExpired(error_)) githubConnection.expire();
+    throw new Error(githubError(error_), { cause: error_ });
   }
 }
 

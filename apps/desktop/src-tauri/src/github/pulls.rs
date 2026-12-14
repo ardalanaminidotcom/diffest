@@ -1,6 +1,6 @@
 use super::{
     ACCESS_ERROR, API, Credentials, GitHub, GitHubError, PAGE_SIZE, PRIVATE_ACCESS_REQUIRED,
-    Repository, Result, paged,
+    Repository, Result, is_public_repository, paged,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -209,7 +209,7 @@ struct ViewedPull {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ViewedRepository {
-    name_with_owner: String,
+    full_database_id: Option<String>,
     visibility: String,
     pull_request: Option<ViewedPull>,
 }
@@ -283,7 +283,7 @@ impl GitHub {
             )
             .await
             .map_err(|error| {
-                if error.message == VIEWED_FORBIDDEN {
+                if error.kind == "resource_inaccessible" {
                     viewed_unavailable()
                 } else {
                     error
@@ -331,6 +331,10 @@ impl GitHub {
         token: Option<&str>,
         repository: &Repository,
     ) -> Result<Vec<PullSummary>> {
+        match token {
+            Some(token) => self.verify_repository(token, repository).await?,
+            None => self.verify_public_repository(repository).await?,
+        }
         let mut pulls = Vec::new();
         let mut seen = HashSet::new();
         let path = format!("/repos/{}/pulls", repository.full_name);
@@ -364,11 +368,7 @@ impl GitHub {
         if pull.base.repo.as_ref().is_none_or(|base| {
             base.id != repository.id
                 || (repository.public
-                    && (base.private
-                        || base
-                            .visibility
-                            .as_deref()
-                            .is_some_and(|value| value != "public")))
+                    && !is_public_repository(base.private, base.visibility.as_deref()))
         }) {
             return Err(GitHubError::new(PR_MISSING));
         }
@@ -386,7 +386,7 @@ impl GitHub {
             Err(error)
                 if repository.public
                     && token.is_some()
-                    && (error.kind == "session_expired" || error.message == PR_MISSING) =>
+                    && matches!(error.kind, "session_expired" | "resource_inaccessible") =>
             {
                 *session_expired |= error.kind == "session_expired";
                 Ok((self.pull(None, repository, number).await?, None))
@@ -445,7 +445,7 @@ impl GitHub {
             .ok_or_else(|| GitHubError::new(ACCESS_ERROR))?;
         let query = "query Viewed($owner: String!, $name: String!, $number: Int!, $after: String) {
             repository(owner: $owner, name: $name) {
-                nameWithOwner visibility
+                fullDatabaseId visibility
                 pullRequest(number: $number) {
                     id baseRefOid headRefOid
                     files(first: 100, after: $after) {
@@ -470,8 +470,10 @@ impl GitHub {
             let pull = data
                 .repository
                 .filter(|repo| {
-                    repo.name_with_owner
-                        .eq_ignore_ascii_case(&repository.full_name)
+                    repo.full_database_id
+                        .as_deref()
+                        .and_then(|id| id.parse::<u64>().ok())
+                        == Some(repository.id)
                         && (!repository.public || repo.visibility == "PUBLIC")
                 })
                 .and_then(|repo| repo.pull_request)
@@ -554,28 +556,18 @@ pub async fn github_pulls(
     repository: Repository,
 ) -> Result<PullCatalog> {
     let (session, _) = github.review_session(account_id, &repository).await?;
-    let pulls = match &session {
-        Some(session) => {
-            let token = &session.access_token;
-            let result = match github.verify_repository(token, &repository).await {
-                Ok(()) => github.pull_list(Some(token), &repository).await,
-                Err(error) => Err(error),
-            };
-            match result {
-                Err(error)
-                    if repository.public
-                        && matches!(error.kind, "repository_access" | "session_expired") =>
-                {
-                    github.verify_public_repository(&repository).await?;
-                    github.pull_list(None, &repository).await?
-                }
-                result => result?,
-            }
-        }
-        None => {
-            github.verify_public_repository(&repository).await?;
+    let token = session
+        .as_ref()
+        .map(|session| session.access_token.as_str());
+    let pulls = match github.pull_list(token, &repository).await {
+        Err(error)
+            if token.is_some()
+                && repository.public
+                && matches!(error.kind, "repository_access" | "session_expired") =>
+        {
             github.pull_list(None, &repository).await?
         }
+        result => result?,
     };
     let requested = if let Some(session) = session {
         match github
