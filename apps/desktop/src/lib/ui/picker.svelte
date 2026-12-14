@@ -49,6 +49,12 @@ interface Properties {
   displayValue?: string;
   icon?: Snippet;
   optionIcon?: Snippet<[Choice]>;
+  reload?: {
+    label: string;
+    loading: boolean;
+    run(): void;
+  };
+  onopen?(): void;
   trigger?: HTMLButtonElement;
   onselect(value: string): void;
 }
@@ -57,7 +63,7 @@ interface Properties {
 let {
   id, label, value, groups, search, placeholder = "", disabled = false, title, class: classes,
   minMenuWidth = 0, iconOnly = false, actionMenu = false, portalMenu = false, displayValue,
-  icon, optionIcon, trigger = $bindable(), onselect,
+  icon, optionIcon, reload, onopen, trigger = $bindable(), onselect,
 }: Properties = $props();
 const selected = $derived(groups.flatMap(group => group.choices).find(choice => choice.value === value));
 const searchGroup = $derived(groups.find(group => group.search));
@@ -70,6 +76,7 @@ const descriptionIds = $derived(searchConfig && selected?.detail ? `${ id }-valu
 let root: HTMLDivElement;
 let menu: HTMLDivElement;
 let searchInput: HTMLInputElement | undefined = $state();
+let reloadButton: HTMLButtonElement | undefined = $state();
 let open = $state(false);
 let left = $state(0);
 let top = $state(0);
@@ -140,6 +147,7 @@ async function show(): Promise<void> {
   if (disabled) return;
 
   open = true;
+  onopen?.();
   await tick();
   if (!open) return;
 
@@ -185,6 +193,16 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     return;
   }
   if (event.key === "Tab") {
+    if (reloadButton && event.target !== reloadButton && !event.shiftKey) {
+      event.preventDefault();
+      reloadButton.focus();
+      return;
+    }
+    if (reloadButton && event.target === reloadButton && event.shiftKey) {
+      event.preventDefault();
+      searchInput?.focus();
+      return;
+    }
     close(true);
     return;
   }
@@ -306,6 +324,12 @@ $effect(() => {
         </div>
       {:else}
         <p class="m-0 px-1.5 py-1 text-muted" role="status">{search.emptyMessage}</p>
+      {/if}
+      {#if reload}
+        <Button variant="text" class="mt-1 shrink-0 border-bs border-divider" bind:element={reloadButton}
+          aria-busy={reload.loading} aria-disabled={reload.loading} onclick={reload.run} onkeydown={navigate}>
+          {reload.loading ? "Reloading…" : reload.label}
+        </Button>
       {/if}
     {:else}
     {#each groups as group (group.label)}

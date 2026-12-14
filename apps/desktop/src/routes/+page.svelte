@@ -28,6 +28,9 @@ import { type FileDetails, fileDetailsSource, fileSizeChange } from "../lib/file
 import { directoryTree, hierarchyOrder } from "../lib/file-hierarchy.js";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { GitHubConnection } from "../lib/github-connection.svelte.js";
+import {
+  saveCheckoutPulls, savePullLayout, savedCheckoutPulls, savedPullLayout,
+} from "../lib/github-review-session.js";
 import GitHubReview from "../lib/github-review.svelte";
 import {
   type GitHubAccount, type GitHubProject, type GitHubRepository, githubError, githubPublicRepositoryMissing,
@@ -39,6 +42,7 @@ import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFe
 import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
 import ReviewFileTree from "../lib/review-file-tree.svelte";
+import ReviewFilesHeader from "../lib/review-files-header.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import { type ReviewSession, ReviewSessions, availableReviewRange } from "../lib/review-session.js";
 import ReviewStream from "../lib/review-stream.svelte";
@@ -153,11 +157,6 @@ let checkoutPullReview = $state.raw<GitHubProject | null>(null);
 const mountedGitHubProject = $derived(githubProject ?? checkoutPullReview);
 const selectedProjectId = $derived(githubProject?.projectId ?? activeProjectId);
 const viewingCheckoutPulls = $derived(githubProject !== null && githubProject.projectId === activeProjectId);
-const lastPulls = new Map<string, number>();
-function pullHistoryKey(project: GitHubProject): string {
-  return `${ project.account?.id ?? "public" }/${ project.projectId }/${ project.repository.id }`;
-}
-
 function publicRepositoryReference(repository: GitHubRepository): GitHubRepository {
   if (!repository.public) return repository;
   return {
@@ -167,16 +166,8 @@ function publicRepositoryReference(repository: GitHubRepository): GitHubReposito
 }
 
 const githubConnection = new GitHubConnection(() => {
-  const previous = mountedGitHubProject;
-  const updated = previous?.repository.installationId === null
-    ? {
-        ...previous,
-        account: githubConnection.account,
-        number : lastPulls.get(pullHistoryKey(previous)) ?? previous.number,
-      }
-    : null;
-  githubProject = githubProject ? updated : null;
-  checkoutPullReview = checkoutPullReview ? updated : null;
+  if (githubProject?.repository.installationId !== null) githubProject = null;
+  if (checkoutPullReview?.repository.installationId !== null) checkoutPullReview = null;
   const undoProject = projectUndo?.project;
   if (undoProject && isGitHubOnlyProject(undoProject) && undoProject.githubRepository.accountId) {
     projectUndo = null;
@@ -185,10 +176,39 @@ const githubConnection = new GitHubConnection(() => {
 });
 
 const checkoutProjects = $derived(projects.filter(project => !isGitHubOnlyProject(project)));
+/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+interface GitHubRemote {
+  name: string;
+  fullName: string;
+}
+/* eslint-enable @stylistic/key-spacing */
+
+function githubRemotes(project: Project): GitHubRemote[] {
+  if (project.githubRemotes?.length) return project.githubRemotes;
+  if (!project.githubRepository) return [];
+  return [
+    {
+      name    : "origin",
+      fullName: project.githubRepository.fullName,
+    },
+  ];
+}
+
+function pullRepositories(project: Project): GitHubRemote[] {
+  const seen = new Set<string>();
+  return githubRemotes(project).filter((remote) => {
+    const name = remote.fullName.toLowerCase();
+    if (seen.has(name)) return false;
+
+    seen.add(name);
+    return true;
+  });
+}
+
 function checkoutForRepository(fullName: string): Project | undefined {
   const name = fullName.toLowerCase();
   const checkouts = checkoutProjects.filter(project => project.worktrees.length > 0
-    && project.githubRepository?.fullName.toLowerCase() === name);
+    && githubRemotes(project).some(remote => remote.fullName.toLowerCase() === name));
   return checkouts.find(project => project.id === activeProjectId) ?? checkouts[0];
 }
 
@@ -537,7 +557,9 @@ async function loadReviewSettings(checkout: string | null, filePaths: string[]):
   }
 }
 
+let pullCategoryVersion = $state(0);
 function refreshReviewSettings(): Promise<void> {
+  pullCategoryVersion++;
   return loadReviewSettings(mainCheckout, paths);
 }
 
@@ -1213,7 +1235,7 @@ async function selectLocalProject(project: Project): Promise<void> {
 }
 
 function showGitHubProject(project: GitHubProject): void {
-  if (githubConnection.account !== project.account) return;
+  if (project !== checkoutPullReview && githubConnection.account !== project.account) return;
 
   if (!githubProject) {
     saveActiveReview();
@@ -1226,14 +1248,15 @@ function showGitHubProject(project: GitHubProject): void {
       };
     }
   }
-  if (project !== checkoutPullReview) pullLayoutOverride = null;
-  githubProject = project === checkoutPullReview
-    ? project
-    : {
-        ...project,
-        number: project.number ?? lastPulls.get(pullHistoryKey(project)) ?? null,
-      };
+  pullLayoutOverride = savedPullLayout(project);
+  githubProject = project;
   checkoutPullReview = project.projectId === activeProjectId ? githubProject : null;
+  if (checkoutPullReview) {
+    saveCheckoutPulls(project.projectId, {
+      fullName: project.repository.fullName,
+      active  : true,
+    });
+  }
   error = "";
   filesCollapsed = false;
   reviewSessions.opened(project.projectId);
@@ -1302,6 +1325,80 @@ async function selectProject(...choices: Project[]): Promise<void> {
   if (openError) throw openError;
 }
 
+function closeGitHubProject(): void {
+  if (githubProject && viewingCheckoutPulls) {
+    saveCheckoutPulls(githubProject.projectId, {
+      fullName: githubProject.repository.fullName,
+      active  : false,
+    });
+  }
+  githubProject = null;
+  if (activeProjectId !== null) reviewSessions.opened(activeProjectId);
+}
+
+async function showCheckoutPulls(project: Project, requestedName?: string): Promise<void> {
+  const remotes = githubRemotes(project);
+  const primary = remotes[0];
+  if (!primary) return;
+
+  const preferred = requestedName ?? savedCheckoutPulls(project.id)?.fullName;
+  const remembered = remotes.find(remote => remote.fullName.toLowerCase() === preferred?.toLowerCase());
+  if (checkoutPullReview?.projectId === project.id
+    && checkoutPullReview.repository.fullName.toLowerCase() === remembered?.fullName.toLowerCase()) {
+    showGitHubProject(checkoutPullReview);
+    return;
+  }
+
+  let account = githubConnection.account;
+  let catalog: GitHubRepository[] = [];
+  let installationError: unknown;
+  if (account) {
+    try {
+      catalog = await invoke<GitHubRepository[]>("github_repositories", { accountId: account.id });
+    } catch (error_) {
+      if (githubConnection.account !== account || activeProjectId !== project.id) return;
+      installationError = error_;
+      if (githubSessionExpired(error_)) {
+        githubConnection.expire();
+        account = null;
+      }
+    }
+  }
+
+  const installed = (fullName: string): GitHubRepository | undefined => catalog
+    .find(item => item.fullName.toLowerCase() === fullName.toLowerCase());
+  let fullName = (remembered ?? primary).fullName.toLowerCase();
+  const upstream = remotes.find(remote => remote.name === "upstream");
+  if (!remembered && upstream && primary.name === "origin") {
+    const parent = await invoke<string | null>("github_repository_parent", {
+      fullName,
+      accountId: account?.id ?? null,
+      installed: installed(fullName) ?? null,
+    }).catch(() => null);
+    if (parent?.toLowerCase() === upstream.fullName.toLowerCase()) fullName = upstream.fullName.toLowerCase();
+  }
+
+  try {
+    const repository = installed(fullName) ?? await invoke<GitHubRepository>("github_public_repository", { fullName });
+    if (githubConnection.account !== account || activeProjectId !== project.id) return;
+
+    showGitHubProject({
+      projectId : project.id,
+      account,
+      repository: publicRepositoryReference(repository),
+      number    : null,
+    });
+  } catch (error_) {
+    if (githubConnection.account !== account || activeProjectId !== project.id) return;
+    if (!account && githubPublicRepositoryMissing(error_)) {
+      openSettings("github");
+      return;
+    }
+    const cause = account ? installationError ?? error_ : error_;
+    throw new Error(githubError(cause), { cause: error_ });
+  }
+}
+
 onMount(() => {
   const restoringGitHub = githubConnection.restore();
   void invoke<boolean>("desktop_updates_enabled").then((enabled) => {
@@ -1343,8 +1440,15 @@ onMount(() => {
         }
       }
     }
-    if (canOpenProject(lastProject)) await selectProject(lastProject);
-    else error = lastProject.worktreeError ?? `Cannot reopen ${ lastProject.name }. Its worktree is unavailable.`;
+    if (canOpenProject(lastProject)) {
+      await selectProject(lastProject);
+      if (savedCheckoutPulls(lastProject.id)?.active && activeProjectId === lastProject.id) {
+        await restoringGitHub;
+        await showCheckoutPulls(lastProject);
+      }
+    } else {
+      error = lastProject.worktreeError ?? `Cannot reopen ${ lastProject.name }. Its worktree is unavailable.`;
+    }
   });
   const timer = globalThis.setInterval(() => void checkComparisonUpdate(), comparisonUpdateInterval);
   const localTimer = globalThis.setInterval(() => {
@@ -1367,66 +1471,14 @@ onMount(() => {
   };
 });
 
-function closeGitHubProject(): void {
-  githubProject = null;
-  if (activeProjectId !== null) reviewSessions.opened(activeProjectId);
-}
-
-async function showCheckoutPulls(project: Project): Promise<void> {
-  const fullName = project.githubRepository?.fullName.toLowerCase();
-  if (!fullName) return;
-  if (checkoutPullReview?.projectId === project.id
-    && checkoutPullReview.repository.fullName.toLowerCase() === fullName) {
-    showGitHubProject(checkoutPullReview);
-    return;
-  }
-
-  await run(async () => {
-    let account = githubConnection.account;
-    let repository: GitHubRepository | undefined;
-    let installationError: unknown;
-    if (account) {
-      try {
-        const catalog = await invoke<GitHubRepository[]>("github_repositories", { accountId: account.id });
-        repository = catalog.find(item => item.fullName.toLowerCase() === fullName);
-      } catch (error_) {
-        if (githubConnection.account !== account || activeProjectId !== project.id) return;
-        installationError = error_;
-        if (githubSessionExpired(error_)) {
-          githubConnection.expire();
-          account = null;
-        }
-      }
-    }
-    try {
-      repository ??= await invoke<GitHubRepository>("github_public_repository", { fullName });
-      if (githubConnection.account !== account || activeProjectId !== project.id) return;
-
-      showGitHubProject({
-        projectId : project.id,
-        account,
-        repository: publicRepositoryReference(repository),
-        number    : null,
-      });
-    } catch (error_) {
-      if (githubConnection.account !== account || activeProjectId !== project.id) return;
-      if (!account && githubPublicRepositoryMissing(error_)) {
-        openSettings("github");
-        return;
-      }
-      const cause = account ? installationError ?? error_ : error_;
-      throw new Error(githubError(cause), { cause: error_ });
-    }
-  });
-}
-
 async function selectReviewMode(mode: ReviewMode): Promise<void> {
   const document = globalThis.document;
   const initialFocus = document.activeElement;
   if (mode === "pulls") {
     if (githubProject || !activeProject) return;
 
-    await showCheckoutPulls(activeProject);
+    const project = activeProject;
+    await run(() => showCheckoutPulls(project));
   } else {
     if (viewingCheckoutPulls) closeGitHubProject();
     await selectReviewTab(mode);
@@ -1880,15 +1932,14 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {:else}
         <span class="truncate text-muted">Local Git review</span>
       {/if}
-      {#if githubProject?.account}
-        <span class="truncate text-[0.85rem] text-muted">Reviewing as @{githubProject.account.login}</span>
-      {/if}
-      {#if viewingCheckoutPulls}
-        <div class="ms-auto">
-          <DiffLayoutControl value={pullLayout} label="Diff layout" disabled={busy} onselect={next => { pullLayoutOverride = next; }} />
+      {#if githubProject}
+        <div class="ms-auto flex items-center gap-[0.45rem]">
+          <DiffLayoutControl value={pullLayout} label="Diff layout" disabled={busy} onselect={next => {
+            pullLayoutOverride = next;
+            if (githubProject) savePullLayout(githubProject, next);
+          }} />
+          {#if !viewingCheckoutPulls}<Button variant="text" onclick={closeGitHubProject}>Close project</Button>{/if}
         </div>
-      {:else if githubProject}
-        <Button variant="text" class="ms-auto" onclick={closeGitHubProject}>Close project</Button>
       {:else}
       <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-[0.45rem]">
         <span class="sr-only" role="status">{canRefreshReview && comparisonUpdate !== "branch_deleted"
@@ -2017,10 +2068,17 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {@const opened = mountedGitHubProject}
       {@const active = githubProject === opened}
       {#key opened}
-        <GitHubReview project={opened} {active} collapsed={filesCollapsed} visible={active && !settingsOpen} {filesWidth}
-          {fileSidebarLayout} {defaultLayout} {theme} resize={resizeFiles} reviewTabs={viewingCheckoutPulls ? checkoutPullTabs : undefined}
-          checkoutLayout={opened === checkoutPullReview ? pullLayout : undefined}
-          onpull={number => { lastPulls.set(pullHistoryKey(opened), number); }} onexpired={() => githubConnection.expire()} />
+        <GitHubReview project={opened} account={githubConnection.account} {active}
+          collapsed={filesCollapsed} visible={active && !settingsOpen} {filesWidth}
+          {fileSidebarLayout} layout={pullLayout} {theme} categoryVersion={pullCategoryVersion}
+          mainCheckout={opened === checkoutPullReview ? mainCheckout : null}
+          repositories={opened === checkoutPullReview && activeProject ? pullRepositories(activeProject) : []}
+          connectionExpired={githubConnection.expired} onsettings={() => openSettings("github")}
+          onrepository={name => {
+            const project = activeProject;
+            if (project) void run(() => showCheckoutPulls(project, name));
+          }} resize={resizeFiles} reviewTabs={viewingCheckoutPulls ? checkoutPullTabs : undefined}
+          onexpired={() => githubConnection.expire()} />
       {/key}
     {/if}
     {#if !githubProject && revisions}
@@ -2069,26 +2127,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                 };
               }}
               {busy} oncompare={compare} oncommit={chooseCommit} />
-            <header class="sticky top-0 z-1 border-be border-divider bg-surface px-3 pt-3 pb-2">
-              <div class="flex items-center gap-[0.4rem]">
-                <strong>Files <span class="font-normal text-muted">{files.length}</span></strong>
-                {#if lineTotals.added || lineTotals.removed}
-                  <span class="ms-auto flex min-w-8 shrink-0 justify-end gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums compact:gap-[0.16rem]" role="group"
-                    aria-label={`Total lines added ${ lineTotals.added }, lines removed ${ lineTotals.removed }`}>
-                    {#if lineTotals.added}<span class="text-added-ink" aria-hidden="true">+{lineTotals.added.toLocaleString("en")}</span>{/if}
-                    {#if lineTotals.removed}<span class="text-removed-ink" aria-hidden="true">-{lineTotals.removed.toLocaleString("en")}</span>{/if}
-                  </span>
-                {/if}
-              </div>
-              {#if files.length || review}
-                <p id="review-progress" class="m-0 mt-0.5 text-[0.85rem] text-muted" role="status">{reviewStatus(files.length, reviewedFileCount)}</p>
-              {/if}
-              {#if files.length}
-                <progress class="mbs-[0.4rem] mbe-[0.2rem] block h-[0.2rem] w-full appearance-none overflow-hidden rounded-xs border-0 bg-divider
-                  [&::-webkit-progress-bar]:bg-divider [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent"
-                  aria-label="Review progress" value={reviewedFileCount} max={files.length}></progress>
-              {/if}
-            </header>
+            <ReviewFilesHeader count={files.length} viewed={reviewedFileCount} {lineTotals}
+              status={files.length || review ? reviewStatus(files.length, reviewedFileCount) : ""} />
             {#if files.length}
               {#key reviewSession}
                 <ReviewFileTree layout={fileSidebarLayout} {groups} {paths} {files} worktree={worktreeReview} {patchSummaries}
@@ -2111,7 +2151,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 </div>
 {#if addProjectDialog}
   <ProjectAddDialog mode={addProjectDialog} account={githubConnection.account} {checkoutLabel}
-    {projectForRepository} onadd={addGitHubProject} onclone={registration => void run(() => openRegistration(registration))}
+    {projectForRepository} {checkoutForRepository} onadd={addGitHubProject} onclone={registration => void run(() => openRegistration(registration))}
     onclose={() => void closeAddProject()} onsettings={() => { void closeAddProject(); openSettings("github"); }}
     onexpired={() => githubConnection.expire()} />
 {/if}
@@ -2132,13 +2172,14 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         </p>
       {:else if githubConnection.account}
         <p class="m-0 wrap-anywhere" role="status">Connected as <strong>@{githubConnection.account.login}</strong></p>
-        <p class="mt-1 mb-3 text-muted">Add authorized repositories from the Projects Add menu.</p>
+        <p class="mt-1 mb-3 text-muted">Add repositories from the Projects Add menu. Give the Diffest GitHub App repository access to sync viewed files.</p>
         <div class="flex flex-wrap gap-2">
           <Button onclick={() => void githubConnection.connect()}>Switch account</Button>
           <Button variant="text" onclick={() => void githubConnection.disconnect()}>Sign out</Button>
+          <Button variant="text" onclick={() => void githubConnection.manageInstallations()}>Manage repository access</Button>
         </div>
       {:else}
-        <p class="mt-0 mb-3 text-muted">Connect your account to browse repositories and review pull requests.</p>
+        <p class="mt-0 mb-3 text-muted">You can browse and review public pull requests without signing in. Connect GitHub for private repositories and to sync viewed files on repositories the Diffest GitHub App can access.</p>
         <Button variant="primary" onclick={() => void githubConnection.connect()}>Connect GitHub</Button>
       {/if}
       {#if githubConnection.error}<p class="mb-0 mt-2 wrap-anywhere text-removed-ink" role="alert">{githubConnection.error}</p>{/if}

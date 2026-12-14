@@ -10,7 +10,7 @@ import {
   DEFAULT_CODE_VIEW_FILE_METRICS,
 } from "@pierre/diffs";
 import { invoke } from "@tauri-apps/api/core";
-import { mount, onMount, tick, unmount } from "svelte";
+import { type Snippet, mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
 import { type FileDetails, fileDetailsSource } from "./file-details.js";
@@ -31,6 +31,7 @@ interface Properties {
   patches: ReviewPatch[];
   sizeChange(index: number): number | null;
   busy: boolean;
+  unavailable?: Snippet;
   onactivefile(index: number): void;
   onscroll(): void;
   onreview(index: number): void;
@@ -56,7 +57,7 @@ interface FilePosition {
 
 const {
   files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, theme, patches,
-  sizeChange, busy, onactivefile, onscroll, onreview, onstage,
+  sizeChange, busy, unavailable, onactivefile, onscroll, onreview, onstage,
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
 const imageLayouts = new SvelteMap<string, ImageLayout>();
@@ -251,6 +252,9 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
         },
         onimagelayout(next: ImageLayout) {
           imageLayouts.set(id, next);
+        },
+        get unavailable() {
+          return unavailable;
         },
         get binary() {
           return patches[(entries.get(id) ?? initial).index]?.binary ?? false;

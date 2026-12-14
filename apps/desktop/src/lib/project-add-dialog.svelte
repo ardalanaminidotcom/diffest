@@ -13,6 +13,7 @@ interface Properties {
   mode: "github" | "clone";
   account: GitHubAccount | null;
   checkoutLabel(path: string): string;
+  checkoutForRepository(name: string): Project | undefined;
   projectForRepository(repository: GitHubRepository): Project | undefined;
   onadd(account: GitHubAccount | null, repository: GitHubRepository, number: number | null): Promise<void>;
   onclone(registration: Registration): void;
@@ -23,7 +24,7 @@ interface Properties {
 /* eslint-enable @stylistic/key-spacing */
 
 const {
-  mode, account, checkoutLabel, projectForRepository, onadd, onclone,
+  mode, account, checkoutLabel, checkoutForRepository, projectForRepository, onadd, onclone,
   onclose, onsettings, onexpired,
 }: Properties = $props();
 let dialog: HTMLDialogElement;
@@ -38,12 +39,14 @@ const pull = $derived(parseGitHubPullUrl(query));
 const pasted = $derived(pull?.repository ?? parseGitHubRepositoryUrl(query));
 const publicName = $derived(pasted ?? (/^[\w.-]+\/[\w.-]+$/u.test(query.trim()) ? query.trim() : null));
 const search = $derived((pasted ?? query.trim()).toLowerCase());
-const matches = $derived(repositories.filter(({ fullName }) => (pasted
+const matches = $derived(repositories.filter(({ fullName }) => pasted
   ? fullName.toLowerCase() === search
-  : fullName.toLowerCase().includes(search))));
+  : fullName.toLowerCase().includes(search)));
 const selected = $derived(pasted ? matches[0] : matches.find(repository => repository.id === selectedId));
 const canAdd = $derived(Boolean(selected || publicName));
-const existingSelection = $derived(selected ? projectForRepository(selected) : null);
+const existingSelection = $derived(selected
+  ? projectForRepository(selected)
+  : publicName && checkoutForRepository(publicName));
 
 let source = $state("");
 let parent = $state("");
@@ -223,7 +226,7 @@ async function clone(event: SubmitEvent): Promise<void> {
     {:else}
       <Button type="submit" form="add-project-form" variant="primary" disabled={pending || loading || !canAdd}>
         {#if existingSelection}
-          {pending ? "Opening…" : "Open existing project"}
+          {pending ? "Opening…" : pull ? "Open PR in existing project" : "Open existing project"}
         {:else}
           {pending ? "Adding…" : pull ? "Add and open pull request" : "Add repository"}
         {/if}

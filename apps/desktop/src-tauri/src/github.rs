@@ -377,7 +377,9 @@ impl GitHub {
     async fn public_repository(&self, full_name: &str) -> Result<Repository> {
         validate_repository_name(full_name)?;
         let path = format!("/repos/{full_name}");
-        let found: PublicRepository = self.json(self.rest_get(&path, None), PUBLIC_MISSING).await?;
+        let found: PublicRepository = self
+            .json(self.rest_get(&path, None), PUBLIC_MISSING)
+            .await?;
         if found.private {
             return Err(GitHubError::new(PUBLIC_MISSING));
         }
@@ -488,6 +490,12 @@ struct PublicRepository {
     id: u64,
     full_name: String,
     private: bool,
+    parent: Option<RepositoryParent>,
+}
+
+#[derive(Deserialize)]
+struct RepositoryParent {
+    full_name: String,
 }
 
 #[derive(Deserialize)]
@@ -685,6 +693,41 @@ pub async fn github_repositories(
 }
 
 #[tauri::command]
+pub async fn github_repository_parent(
+    github: State<'_, GitHub>,
+    full_name: String,
+    account_id: Option<u64>,
+    installed: Option<Repository>,
+) -> Result<Option<String>> {
+    validate_repository_name(&full_name)?;
+    let path = format!("/repos/{full_name}");
+    let session = if let (Some(account_id), Some(repo)) = (account_id, installed) {
+        if !repo.full_name.eq_ignore_ascii_case(&full_name) {
+            return Err(GitHubError::new(ACCESS_ERROR));
+        }
+        let session = github.session(account_id).await?;
+        github
+            .verify_repository(&session.access_token, &repo)
+            .await?;
+        Some(session)
+    } else {
+        None
+    };
+    let token = session
+        .as_ref()
+        .map(|session| session.access_token.as_str());
+    let found: PublicRepository = github
+        .json(github.rest_get(&path, token), ACCESS_ERROR)
+        .await?;
+    Ok(found.parent.map(|parent| parent.full_name))
+}
+
+#[tauri::command]
+pub fn github_manage_installations() -> Result<()> {
+    open_browser("https://github.com/settings/installations")
+}
+
+#[tauri::command]
 pub async fn github_public_repository(
     github: State<'_, GitHub>,
     full_name: String,
@@ -703,7 +746,9 @@ pub async fn github_add_project(
         Some(_) => {
             let account_id = account_id.ok_or_else(GitHubError::expired)?;
             let session = github.session(account_id).await?;
-            github.verify_repository(&session.access_token, &repository).await?;
+            github
+                .verify_repository(&session.access_token, &repository)
+                .await?;
             Some(account_id)
         }
         None => {

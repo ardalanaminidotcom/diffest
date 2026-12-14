@@ -28,6 +28,13 @@ pub struct GitHubRepository {
     pub full_name: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubRemote {
+    pub name: String,
+    pub full_name: String,
+}
+
 impl Project {
     pub(crate) fn github(id: i64, account_id: u64, repository_id: u64, full_name: String) -> Self {
         let name = full_name
@@ -43,6 +50,7 @@ impl Project {
             worktrees: Vec::new(),
             worktree_error: None,
             pin_position: None,
+            github_remotes: Vec::new(),
             github_repository: Some(GitHubRepository {
                 account_id: (account_id != PUBLIC_PROJECT_ACCOUNT_ID).then_some(account_id),
                 id: Some(repository_id),
@@ -67,12 +75,16 @@ impl Application {
         let transaction = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| format!("Cannot add GitHub repository: {error}"))?;
-        if let Some(project) = Self::read_projects(&transaction)?.into_iter().find(|project| {
-            !project.worktrees.is_empty()
-                && project.github_repository.as_ref().is_some_and(|repository| {
-                    repository.full_name.eq_ignore_ascii_case(full_name)
-                })
-        }) {
+        if let Some(project) = Self::read_projects(&transaction)?
+            .into_iter()
+            .find(|project| {
+                !project.worktrees.is_empty()
+                    && project
+                        .github_remotes
+                        .iter()
+                        .any(|remote| remote.full_name.eq_ignore_ascii_case(full_name))
+            })
+        {
             return Ok(project);
         }
         let register = || {
@@ -140,22 +152,23 @@ impl Application {
     }
 }
 
-pub(crate) fn checkout_github_repository(checkout: &Path) -> Option<GitHubRepository> {
-    let output = git::git(checkout, &["remote", "-v"]).ok()?;
+pub(crate) fn checkout_github_remotes(checkout: &Path) -> Vec<GitHubRemote> {
+    let Ok(output) = git::git(checkout, &["remote", "-v"]) else {
+        return Vec::new();
+    };
     let output = String::from_utf8_lossy(&output);
-    let full_name = output
+    let mut remotes: Vec<_> = output
         .lines()
         .filter_map(|line| {
             let (remote, url) = line.strip_suffix(" (fetch)")?.split_once('\t')?;
-            Some((remote != "origin", github_name_from_remote(url)?))
+            Some(GitHubRemote {
+                name: remote.into(),
+                full_name: github_name_from_remote(url)?.into(),
+            })
         })
-        .min_by_key(|(non_origin, _)| *non_origin)?
-        .1;
-    Some(GitHubRepository {
-        account_id: None,
-        id: None,
-        full_name: full_name.into(),
-    })
+        .collect();
+    remotes.sort_by_key(|remote| remote.name != "origin");
+    remotes
 }
 
 fn github_name_from_remote(url: &str) -> Option<&str> {

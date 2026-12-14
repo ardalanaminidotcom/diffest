@@ -75,6 +75,8 @@ struct Pull {
     merged: bool,
     changed_files: usize,
     updated_at: String,
+    additions: u32,
+    deletions: u32,
 }
 
 impl Pull {
@@ -135,9 +137,12 @@ pub struct Revision {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ViewedState {
     revision: Revision,
     viewed: Option<Vec<String>>,
+    session_expired: bool,
+    revision_checked: bool,
 }
 
 #[derive(Serialize)]
@@ -155,6 +160,8 @@ pub struct Review {
     state: String,
     files: Vec<ChangedFile>,
     changed_files: usize,
+    additions: u32,
+    deletions: u32,
 }
 
 #[derive(Deserialize)]
@@ -221,6 +228,8 @@ impl ViewedSnapshot {
     fn into_state(self) -> ViewedState {
         ViewedState {
             revision: self.revision,
+            session_expired: false,
+            revision_checked: true,
             viewed: Some(
                 self.files
                     .into_iter()
@@ -251,12 +260,15 @@ impl GitHub {
         &self,
         account_id: Option<u64>,
         repository: &Repository,
-    ) -> Result<Option<Credentials>> {
+    ) -> Result<(Option<Credentials>, bool)> {
         repository.validate()?;
         let access = async {
             if let Some(id) = account_id {
                 let session = self.session(id).await?;
-                if self.has_review_access(&session.access_token, repository).await? {
+                if self
+                    .has_review_access(&session.access_token, repository)
+                    .await?
+                {
                     return Ok(session);
                 }
             }
@@ -264,10 +276,12 @@ impl GitHub {
         }
         .await;
         match access {
-            Ok(session) => Ok(Some(session)),
-            Err(_) if repository.installation_id.is_none() => Ok(None),
+            Ok(session) => Ok((Some(session), false)),
+            Err(error) if repository.installation_id.is_none() => {
+                Ok((None, error.kind == "session_expired"))
+            }
             Err(error) => match self.verify_public_repository(repository).await {
-                Ok(()) => Ok(None),
+                Ok(()) => Ok((None, error.kind == "session_expired")),
                 Err(_) => Err(error),
             },
         }
@@ -517,16 +531,23 @@ pub async fn github_pulls(
     account_id: Option<u64>,
     repository: Repository,
 ) -> Result<PullCatalog> {
-    let session = github.review_session(account_id, &repository).await?;
-    let token = session.as_ref().map(|session| session.access_token.as_str());
+    let (session, _) = github.review_session(account_id, &repository).await?;
+    let token = session
+        .as_ref()
+        .map(|session| session.access_token.as_str());
     if token.is_none() && repository.installation_id.is_none() {
         github.verify_public_repository(&repository).await?;
     }
     let pulls = github.pull_list(token, &repository).await?;
     let requested = if let Some(session) = session {
-        match github.requested_pulls(&session.access_token, &session.account.login, &repository).await {
+        match github
+            .requested_pulls(&session.access_token, &session.account.login, &repository)
+            .await
+        {
             Ok(numbers) => Some(numbers),
-            Err(error) if error.kind == "session_expired" && repository.installation_id.is_some() => {
+            Err(error)
+                if error.kind == "session_expired" && repository.installation_id.is_some() =>
+            {
                 return Err(error);
             }
             Err(_) => None,
@@ -544,19 +565,30 @@ pub async fn github_open_pull(
     repository: Repository,
     number: u32,
 ) -> Result<Review> {
-    let session = github.review_session(account_id, &repository).await?;
-    let token = session.as_ref().map(|session| session.access_token.as_str());
+    let (session, session_expired) = github.review_session(account_id, &repository).await?;
+    let token = session
+        .as_ref()
+        .map(|session| session.access_token.as_str());
     let pull = github.pull(token, &repository, number).await?;
     let revision = pull.revision();
     let files = github.pull_files(token, &repository, &pull).await?;
     // The files endpoint follows the live PR. Check both SHAs again before displaying its patch.
+    let mut session_expired = session_expired;
     let viewed = if let Some(token) = token {
-        match github.viewed_snapshot(token, &repository, number, &revision).await {
+        match github
+            .viewed_snapshot(token, &repository, number, &revision)
+            .await
+        {
             Ok(snapshot) if snapshot.id != pull.node_id || snapshot.revision != revision => {
                 return Err(GitHubError::new(REVISION_CHANGED));
             }
             Ok(snapshot) => snapshot.into_state().viewed,
-            Err(error) if error.kind == "viewed_unavailable" || repository.installation_id.is_none() => None,
+            Err(error)
+                if error.kind == "viewed_unavailable" || repository.installation_id.is_none() =>
+            {
+                session_expired |= error.kind == "session_expired";
+                None
+            }
             Err(error) => return Err(error),
         }
     } else {
@@ -577,7 +609,12 @@ pub async fn github_open_pull(
     };
     Ok(Review {
         summary: current.summary,
-        viewed: ViewedState { revision, viewed },
+        viewed: ViewedState {
+            revision,
+            viewed,
+            session_expired,
+            revision_checked: true,
+        },
         id: current.node_id,
         description: current.body,
         author: current
@@ -588,6 +625,8 @@ pub async fn github_open_pull(
         state,
         files,
         changed_files: current.changed_files,
+        additions: current.additions,
+        deletions: current.deletions,
     })
 }
 
@@ -598,20 +637,39 @@ pub async fn github_viewed(
     repository: Repository,
     number: u32,
     revision: Revision,
+    check_public: Option<bool>,
 ) -> Result<ViewedState> {
-    let Some(session) = github.review_session(account_id, &repository).await? else {
-        // A permission probe should not spend anonymous API requests polling an open public PR.
-        return Ok(ViewedState { revision, viewed: None });
-    };
-    let token = &session.access_token;
-    match github.viewed_snapshot(token, &repository, number, &revision).await {
-        Ok(snapshot) => return Ok(snapshot.into_state()),
-        Err(error) if error.kind == "viewed_unavailable" => {}
-        Err(error) => return Err(error),
+    let (session, mut session_expired) = github.review_session(account_id, &repository).await?;
+    if let Some(session) = &session {
+        match github
+            .viewed_snapshot(&session.access_token, &repository, number, &revision)
+            .await
+        {
+            Ok(snapshot) => return Ok(snapshot.into_state()),
+            Err(error) if error.kind == "viewed_unavailable" => {}
+            Err(error)
+                if error.kind == "session_expired" && repository.installation_id.is_none() =>
+            {
+                session_expired = true;
+            }
+            Err(error) => return Err(error),
+        }
     }
+    let token = session
+        .as_ref()
+        .filter(|_| !session_expired)
+        .map(|session| session.access_token.as_str());
+    let revision_checked = token.is_some() || check_public == Some(true);
+    let current = if revision_checked {
+        github.pull(token, &repository, number).await?.revision()
+    } else {
+        revision
+    };
     Ok(ViewedState {
-        revision: github.pull(Some(token), &repository, number).await?.revision(),
+        revision: current,
         viewed: None,
+        session_expired,
+        revision_checked,
     })
 }
 
@@ -636,7 +694,12 @@ pub async fn github_set_viewed(
     let token = &session.access_token;
     repository.validate()?;
     if !github.has_review_access(token, &repository).await? {
-        return Ok(ViewedState { revision, viewed: None });
+        return Ok(ViewedState {
+            revision,
+            viewed: None,
+            session_expired: false,
+            revision_checked: false,
+        });
     }
     let snapshot = github
         .viewed_snapshot(token, &repository, number, &revision)
@@ -679,6 +742,8 @@ pub async fn github_set_viewed(
             return Ok(ViewedState {
                 revision,
                 viewed: None,
+                session_expired: false,
+                revision_checked: true,
             });
         }
     }

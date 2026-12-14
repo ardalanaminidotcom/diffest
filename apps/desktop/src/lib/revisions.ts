@@ -16,10 +16,16 @@ interface CheckoutGitHubRepository {
   id?: never;
 }
 
+interface GitHubRemote {
+  name: string;
+  fullName: string;
+}
+
 interface Project {
   id: number;
   name: string;
   mainCheckout: string | null;
+  githubRemotes?: GitHubRemote[];
   lastKnownCheckout?: string;
   worktrees: Worktree[];
   worktreeError: string | null;

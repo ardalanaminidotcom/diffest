@@ -39,6 +39,8 @@ interface GitHubRevision {
 interface GitHubViewedState {
   revision: GitHubRevision;
   viewed: string[] | null;
+  sessionExpired?: boolean;
+  revisionChecked?: boolean;
 }
 
 interface GitHubFile extends ChangedFile {
@@ -55,6 +57,8 @@ interface GitHubReview extends GitHubViewedState, GitHubPull {
   state: "open" | "closed" | "merged";
   files: GitHubFile[];
   changedFiles: number;
+  additions?: number;
+  deletions?: number;
 }
 
 interface GitHubDeviceCode {
@@ -129,5 +133,5 @@ export {
 };
 export type {
   GitHubAccount, GitHubDeviceCode, GitHubDevicePoll, GitHubProject, GitHubPull, GitHubPullCatalog,
-  GitHubRepository, GitHubReview, GitHubViewedState,
+  GitHubRepository, GitHubReview, GitHubRevision, GitHubViewedState,
 };

@@ -14,7 +14,7 @@ pub use commit_history::CommitHistoryPage;
 pub use comparison_reviews::{ComparisonUpdate, ReviewRetention, ReviewSelection};
 pub use diff_layout::DiffLayout;
 pub use file_details::{FileDetails, FileDetailsSource};
-pub use project_sources::GitHubRepository;
+pub use project_sources::{GitHubRemote, GitHubRepository};
 pub use review_sessions::{ReviewSession, ReviewTab, SavedReviewSessions};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
 pub use settings::GitFetchSettings;
@@ -65,6 +65,8 @@ pub struct Project {
     pub pin_position: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_repository: Option<GitHubRepository>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub github_remotes: Vec<GitHubRemote>,
 }
 
 #[derive(Deserialize)]
@@ -193,11 +195,12 @@ impl Project {
             worktree_error,
             pin_position: None,
             github_repository: None,
+            github_remotes: Vec::new(),
         }
     }
 
     fn detect_github_repository(&mut self) {
-        self.github_repository = self
+        self.github_remotes = self
             .main_checkout
             .as_deref()
             .or_else(|| {
@@ -205,7 +208,13 @@ impl Project {
                     .first()
                     .map(|worktree| worktree.path.as_path())
             })
-            .and_then(project_sources::checkout_github_repository);
+            .map(project_sources::checkout_github_remotes)
+            .unwrap_or_default();
+        self.github_repository = self.github_remotes.first().map(|remote| GitHubRepository {
+            account_id: None,
+            id: None,
+            full_name: remote.full_name.clone(),
+        });
     }
 }
 

@@ -461,6 +461,10 @@ fn github_repositories_share_the_sidebar_with_local_checkouts() {
         &checkout,
         &["remote", "add", "origin", "git@github.com:acme/local.git"],
     );
+    git(
+        &checkout,
+        &["remote", "add", "upstream", "https://github.com/acme/parent.git"],
+    );
     let database = temp.path().join("diffest.sqlite3");
     let app = Application::new(database.clone());
     let local = app.register_project(&checkout).unwrap().project;
@@ -468,6 +472,10 @@ fn github_repositories_share_the_sidebar_with_local_checkouts() {
     assert_eq!(reused.id, local.id);
     assert_eq!(reused.main_checkout.as_deref(), Some(checkout.as_path()));
     assert_eq!(app.list_projects().unwrap().len(), 1);
+    assert_eq!(local.github_remotes[0].name, "origin");
+    assert_eq!(local.github_remotes[1].full_name, "acme/parent");
+    let reused_parent = app.register_github_project(None, 44, "ACME/Parent").unwrap();
+    assert_eq!(reused_parent.id, local.id);
     let remote = app.register_github_project(Some(7), 42, "acme/remote").unwrap();
     assert_ne!(local.id, remote.id);
     assert!(remote.main_checkout.is_none());

@@ -79,6 +79,7 @@ const defaultViewportHeight = 700;
 let viewportHeight = defaultViewportHeight;
 let sidebarViewportHeight = defaultViewportHeight;
 beforeEach(() => {
+  globalThis.localStorage.clear();
   githubCommands.mockReset().mockResolvedValue(null);
   windowControls.onCloseRequested.mockClear();
   reviewSessionWrites.mockReset().mockResolvedValue(null);
@@ -553,18 +554,21 @@ async function openGitHubRepository(target: HTMLElement, name = githubRepository
   element(target, `[aria-label='Authorized repositories'] label[title='${ name }'] input`).click();
   flushSync();
   githubButton(element(target, "dialog"), "Add repository").click();
-  await vi.waitFor(() => element(target, "#pull-request-picker"));
+  await vi.waitFor(() => {
+    expect(target.querySelector("dialog")).toBeNull();
+    element(target, "#pull-request-picker");
+  });
 }
 
 async function openPullPicker(target: HTMLElement): Promise<HTMLElement> {
   const trigger = await vi.waitFor(() => element(target, "#pull-request-picker"));
-  trigger.click();
+  if (trigger.getAttribute("aria-expanded") !== "true") trigger.click();
   return vi.waitFor(() => element(target, "#pull-request-picker-options:not([hidden])"));
 }
 
 async function chooseGitHubPull(target: HTMLElement, number: number): Promise<void> {
   const menu = await openPullPicker(target);
-  element(menu, `button[value='${ number }']`).click();
+  await vi.waitFor(() => element(menu, `button[value='${ number }']`)).then(option => option.click());
 }
 
 function githubField(target: HTMLElement, label: string, value: string): void {
@@ -603,7 +607,7 @@ it("opens an authorized GitHub repository in PRs without a checkout", async () =
     bubbles: true,
   }));
   requested = [];
-  githubButton(sidebar, "Retry PR list").click();
+  githubButton(await openPullPicker(target), "Reload pull requests").click();
   await vi.waitFor(() => expect(sidebar.textContent).not.toContain("Review requests unavailable."));
   const row = "#projects #project-open-110";
   expect(element(target, row).getAttribute("aria-current")).toBe("true");
@@ -870,6 +874,16 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   const progress = await vi.waitFor(() => element(sidebar, "progress"));
   expect(progress.getAttribute("value")).toBe("0");
 
+  const unavailable = await vi.waitFor(() => element(target, "#file-review-1 a"));
+  expect(unavailable.textContent).toBe("Open on GitHub");
+  expect(element(target, "#file-review-1").textContent).toContain("Diff unavailable from GitHub");
+  remoteViewed = ["widget.png", "docs.txt"];
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(sidebar.textContent).toContain("2 of 2 available files viewed · 1 file unavailable"));
+  remoteViewed = [];
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(progress.getAttribute("value")).toBe("0"));
+
   const file = await vi.waitFor(() => element(target, "#file-review-0 input[type='checkbox']"));
   file.click();
   await vi.waitFor(() => githubButton(sidebar, "Retry viewed change"));
@@ -901,8 +915,10 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   await vi.waitFor(() => expect(target.textContent).toContain("New changes available"));
   expect(target.textContent).toContain("a777777");
   expect(progress.getAttribute("value")).toBe("1");
+  const listRequests = githubCommands.mock.calls.filter(([command]) => command === "github_pulls").length;
   githubButton(target, "Refresh").click();
   await vi.waitFor(() => expect(target.textContent).toContain("c666666"));
+  expect(githubCommands.mock.calls.filter(([command]) => command === "github_pulls")).toHaveLength(listRequests);
   expect(target.textContent).not.toContain("New changes available");
   expect(progress.getAttribute("value")).toBe("0");
   await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("newer widget"));
@@ -2919,6 +2935,159 @@ it("opens a public checkout while signed out and syncs local marks after connect
   });
 });
 
+it("keeps the pinned public PR revision and local marks when connecting GitHub", async () => {
+  globalThis.localStorage.clear();
+  onTestFinished(() => globalThis.localStorage.clear());
+  let connected = false;
+  const device = {
+    attempt : 1,
+    userCode: "ABCD-1234",
+    interval: 0.01,
+  };
+  const checkout = {
+    ...project,
+    githubRepository: { fullName: githubRepository.fullName },
+  };
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [checkout];
+    if (command === "open_worktree") return revisions;
+    return null;
+  });
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_pulls") return pullCatalog([githubPull], null);
+    const review = connected
+      ? {
+          ...githubReview,
+          revision: secondRevision,
+        }
+      : publicGithubReview;
+    if (command === "github_open_pull" || command === "github_viewed") return review;
+    if (command === "github_set_viewed") return syncedGithubViewed;
+    if (command === "github_begin_sign_in") return device;
+    if (command === "github_poll_sign_in") {
+      connected = true;
+      return {
+        status : "connected",
+        account: githubAccount,
+      };
+    }
+    return null;
+  });
+
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow)).then(row => row.click());
+  await vi.waitFor(() => element(target, "#review-tab-pulls")).then(tab => tab.click());
+  await chooseGitHubPull(target, githubPull.number);
+  await vi.waitFor(() => expect(target.textContent).toContain(githubReview.description));
+  expect(target.querySelector("main[aria-label=Settings]")).toBeNull();
+  expect(githubCommands).not.toHaveBeenCalledWith("github_repositories", expect.anything());
+  element(target, "input[aria-label='Viewed: widget.png']").click();
+  await vi.waitFor(() => expect(element(target, "progress").getAttribute("value")).toBe("1"));
+
+  const settings = await openGitHubSettings(target);
+  githubButton(settings, "Connect GitHub").click();
+  await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
+  element(settings, "button[aria-label='Back to Review']").click();
+  await vi.waitFor(() => expect(target.textContent).toContain("New changes available"));
+  expect(element(target, "progress").getAttribute("value")).toBe("1");
+  expect(githubCommands.mock.calls.filter(([command]) => command === "github_open_pull")).toHaveLength(1);
+});
+
+it("restores the checkout PR tab, closed PR, and split layout at its pinned revision", async () => {
+  const checkout = {
+    ...project,
+    githubRepository: { fullName: githubRepository.fullName },
+  };
+  const closed = {
+    ...publicGithubReview,
+    state: "closed",
+  };
+  let latest = firstRevision;
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [checkout];
+    if (command === "open_worktree") return revisions;
+    return null;
+  });
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_pulls") return pullCatalog([], null);
+    if (command === "github_open_pull" || command === "github_viewed") {
+      return {
+        ...closed,
+        revision: latest,
+      };
+    }
+    return null;
+  });
+
+  const target = render();
+  await chooseAddProject(target, "github");
+  const dialog = await vi.waitFor(() => element(target, "dialog"));
+  githubField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
+  githubButton(dialog, "Open PR in existing project").click();
+  const split = ".app-bar [aria-label='Diff layout'] button:last-child";
+  await vi.waitFor(() => expect(element(target, "#pull-request-picker").textContent).toContain("· Closed"));
+  element(target, split).click();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remember_review_project", { projectId: project.id }));
+
+  latest = secondRevision;
+  const reopened = render();
+  await vi.waitFor(() => expect(reopened.textContent).toContain("New changes available"));
+  expect(element(reopened, "#review-tab-pulls").getAttribute("aria-selected")).toBe("true");
+  expect(element(reopened, "#pull-request-picker").textContent).toContain("· Closed");
+  expect(element(reopened, split).getAttribute("aria-pressed")).toBe("true");
+  expect(reopened.textContent).toContain(firstRevision.head.slice(0, 7));
+  expect(githubCommands.mock.calls.filter(([command]) => command === "github_open_pull")).toHaveLength(1);
+  expect(githubCommands).toHaveBeenCalledWith("github_viewed", expect.objectContaining({
+    accountId  : null,
+    checkPublic: true,
+  }));
+
+  const patchKey = Object.keys(globalThis.localStorage).find(key => key.endsWith("/diff"));
+  if (!patchKey) throw new Error("Missing the saved PR patch");
+  globalThis.localStorage.removeItem(patchKey);
+  const withoutPatch = render();
+  const unavailable = await vi.waitFor(() => githubButton(withoutPatch, "Open latest revision"));
+  expect(withoutPatch.textContent).not.toContain(secondRevision.head.slice(0, 7));
+  unavailable.click();
+  await vi.waitFor(() => expect(withoutPatch.textContent).toContain(secondRevision.head.slice(0, 7)));
+});
+
+it("keeps the picker search and cached PRs while manually reloading the list", async () => {
+  revisionCommands.mockResolvedValue([]);
+  let refresh = false;
+  const pending = Promise.withResolvers<ReturnType<typeof pullCatalog>>();
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls" && refresh) return pending.promise;
+    if (command === "github_pulls") return pullCatalog([githubPull, anotherPull], [githubPull.number]);
+
+    if (command === "github_open_pull") return githubReview;
+    return null;
+  });
+
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  await vi.waitFor(() => expect(target.textContent).toContain(githubReview.description));
+  const picker = await openPullPicker(target);
+  githubField(picker, "Title or number", "widget");
+  refresh = true;
+  pressFocusedKey("Tab");
+  expect(document.activeElement).toBe(githubButton(picker, "Reload pull requests"));
+  githubButton(picker, "Reload pull requests").click();
+  await vi.waitFor(() => expect(picker.textContent).toContain("Reloading"));
+  expect(element(picker, `button[value='${ githubPull.number }']`)).toBeTruthy();
+  expect(target.textContent).toContain(githubReview.description);
+  pending.resolve(pullCatalog([anotherPull]));
+
+  await vi.waitFor(() => expect(picker.textContent).toContain("No matching open pull requests"));
+  expect(element(picker, "input")).toHaveProperty("value", "widget");
+  expect(githubCommands.mock.calls.filter(([command]) => command === "github_open_pull")).toHaveLength(1);
+});
+
 it("opens grouped GitHub pull requests from a checkout and returns to its local review", async () => {
   const checkout = {
     ...project,
@@ -3000,6 +3169,52 @@ it("opens grouped GitHub pull requests from a checkout and returns to its local 
   expect(element(target, pullsTab).getAttribute("aria-selected")).toBe("true");
   expect(target.textContent).toContain(githubReview.description);
   expect(githubCommands.mock.calls.filter(([command]) => command === "github_open_pull")).toHaveLength(1);
+});
+
+it("defaults a fork's PRs to its configured parent and remembers an explicit remote", async () => {
+  const origin = {
+    ...publicGithubRepository,
+    fullName: "contributor/widgets",
+    id      : 12,
+  };
+  const checkout = {
+    ...project,
+    githubRepository: { fullName: origin.fullName },
+    githubRemotes   : [
+      {
+        name    : "origin",
+        fullName: origin.fullName,
+      },
+      {
+        name    : "upstream",
+        fullName: publicGithubRepository.fullName,
+      },
+    ],
+  };
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [checkout];
+    if (command === "open_worktree") return revisions;
+    return null;
+  });
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_repository_parent") return publicGithubRepository.fullName;
+    if (command === "github_public_repository" && parameters.fullName === origin.fullName) return origin;
+    if (command === "github_public_repository") return publicGithubRepository;
+    if (command === "github_pulls") return pullCatalog([], null);
+    return null;
+  });
+
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow)).then(row => row.click());
+  await vi.waitFor(() => element(target, "#review-tab-pulls")).then(tab => tab.click());
+  const selector = "#pull-repository-picker";
+  await vi.waitFor(() => expect(element(target, selector).textContent).toContain(publicGithubRepository.fullName));
+  selectPickerOption(target, selector, origin.fullName);
+  await vi.waitFor(() => expect(element(target, selector).textContent).toContain(origin.fullName));
+
+  const reopened = render();
+  await vi.waitFor(() => expect(element(reopened, selector).textContent).toContain(origin.fullName));
+  expect(githubCommands.mock.calls.filter(([command]) => command === "github_repository_parent")).toHaveLength(1);
 });
 
 it("offers to open the matching checkout instead of adding a second project", async () => {

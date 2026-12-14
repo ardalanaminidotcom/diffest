@@ -15,6 +15,8 @@ class GitHubConnection {
 
   public error = $state("");
 
+  public expired = $state(false);
+
   #operation = 0;
 
   #pollTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
@@ -27,12 +29,13 @@ class GitHubConnection {
 
   #setAccount(account: GitHubAccount | null): void {
     this.account = account;
+    this.expired = false;
     this.#onchange();
   }
 
   #showError(failure: unknown): void {
     this.error = githubError(failure);
-    if (githubSessionExpired(failure)) this.#setAccount(null);
+    if (githubSessionExpired(failure)) this.expire();
   }
 
   public async restore(): Promise<void> {
@@ -99,6 +102,14 @@ class GitHubConnection {
     }
   }
 
+  public async manageInstallations(): Promise<void> {
+    try {
+      await invoke("github_manage_installations");
+    } catch (error) {
+      this.#showError(error);
+    }
+  }
+
   public async disconnect(): Promise<void> {
     const operation = ++this.#operation;
     const previous = this.account;
@@ -135,6 +146,7 @@ class GitHubConnection {
   public expire(): void {
     if (!this.action) this.#operation++;
     this.#setAccount(null);
+    this.expired = true;
     this.error = "Your GitHub session expired. Connect GitHub again.";
   }
 

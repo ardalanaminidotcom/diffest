@@ -544,6 +544,8 @@ pub fn run() {
             github::github_sign_out,
             github::github_open_device_page,
             github::github_open_on_web,
+            github::github_repository_parent,
+            github::github_manage_installations,
             github::github_repositories,
             github::github_public_repository,
             github::github_add_project,
