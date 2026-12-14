@@ -111,6 +111,11 @@ function githubViewedUnavailable(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "kind" in error && error.kind === "viewed_unavailable");
 }
 
+function githubOrganizationApprovalRequired(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "kind" in error
+    && error.kind === "organization_approval_required");
+}
+
 function githubPrivateAccessRequired(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "kind" in error && error.kind === "private_access_required");
 }
@@ -145,8 +150,8 @@ function parseGitHubRepositoryUrl(input: string): string | null {
 }
 
 export {
-  githubError, githubPrivateAccessRequired, githubPublicRepositoryMissing, githubRepositoryAccessDenied,
-  githubSessionExpired,
+  githubError, githubOrganizationApprovalRequired, githubPrivateAccessRequired, githubPublicRepositoryMissing,
+  githubRepositoryAccessDenied, githubSessionExpired,
   githubViewedUnavailable, parseGitHubPullUrl, parseGitHubRepositoryUrl, sameGitHubRevision,
 };
 export type {

@@ -15,7 +15,8 @@ import {
 import {
   type GitHubAccount, type GitHubProject, type GitHubPull, type GitHubPullCatalog,
   type GitHubPullOverview, type GitHubPullUpdate, type GitHubReview, type GitHubRevision, type GitHubViewedState,
-  githubError, githubPrivateAccessRequired, githubSessionExpired, githubViewedUnavailable, sameGitHubRevision,
+  githubError, githubOrganizationApprovalRequired, githubPrivateAccessRequired,
+  githubSessionExpired, githubViewedUnavailable, sameGitHubRevision,
 } from "./github.js";
 import { parseReviewPatch } from "./patch.js";
 import ReviewFileTree from "./review-file-tree.svelte";
@@ -71,7 +72,7 @@ const pickerCatalog = $derived(pullQuery ? searchCatalog ?? catalog : catalog);
 const moreCatalog = $derived(pullQuery ? searchCatalog : catalog);
 const hasMorePulls = $derived(Boolean(moreCatalog?.nextRequestedPage || moreCatalog?.nextPage));
 let review = $state.raw<GitHubReview | null>(null);
-let writeDenied = $state(false);
+let writeDenied = $state<"organization" | "repository" | null>(null);
 let privateAccessDenied = $state(false);
 const lacksPrivateScope = $derived(!project.repository.public && !account?.privateRepositories);
 const needsPrivateAccess = $derived(privateAccessDenied || lacksPrivateScope);
@@ -169,7 +170,7 @@ const viewed = $derived.by(() => {
     if (checked) viewedPathSet.add(path);
     else viewedPathSet.delete(path);
   }
-  return new Set(paths.flatMap((path, index) => (viewedPathSet.has(path) ? [index] : [])));
+  return new Set(paths.flatMap((path, index) => viewedPathSet.has(path) ? [index] : []));
 });
 let categorized = $state.raw<{
   paths: string[];
@@ -346,6 +347,18 @@ function rememberViewed(change: ViewedChange): void {
   }
 }
 
+function recordViewedDenial(error: unknown): boolean {
+  if (githubOrganizationApprovalRequired(error)) {
+    writeDenied = "organization";
+    return true;
+  }
+  const needsPrivate = githubPrivateAccessRequired(error);
+  if (!needsPrivate && !githubViewedUnavailable(error)) return false;
+  privateAccessDenied ||= needsPrivate;
+  writeDenied = "repository";
+  return true;
+}
+
 async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<void> {
   const { accountId } = scope;
   if (accountId === null || viewedPaths === null || outdated || localViewed.size === 0 || !visible) return;
@@ -375,16 +388,12 @@ async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<vo
       if (disposed || epoch !== viewEpoch) return;
       applyViewed(current, latest);
       if (outdated || latest.viewed === null) return;
-      writeDenied = false;
+      writeDenied = null;
       localViewed = pendingViewed(key, accountId);
     }
   } catch (error) {
     if (disposed || epoch !== viewEpoch) return;
-    if (githubViewedUnavailable(error) || githubPrivateAccessRequired(error)) {
-      privateAccessDenied ||= githubPrivateAccessRequired(error);
-      writeDenied = true;
-      return;
-    }
+    if (recordViewedDenial(error)) return;
     if (githubSessionExpired(error)) {
       onexpired();
       return;
@@ -478,7 +487,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     review = opened;
     overview ??= opened;
     const sameAccount = account === openingAccount;
-    writeDenied = false;
+    writeDenied = null;
     viewedPaths = sameAccount ? opened.viewed : null;
     if (sameAccount && account && opened.sessionExpired) onexpired();
     lastPublicCheck = Date.now();
@@ -541,9 +550,7 @@ async function writeViewed(change: ViewedChange): Promise<void> {
   } catch (error) {
     if (disposed || epoch !== viewEpoch) return;
     const expired = githubSessionExpired(error);
-    if (expired || githubViewedUnavailable(error) || githubPrivateAccessRequired(error)) {
-      privateAccessDenied ||= githubPrivateAccessRequired(error);
-      writeDenied = !expired;
+    if (expired || recordViewedDenial(error)) {
       rememberViewed(change);
       if (expired) onexpired();
       return;
@@ -613,7 +620,7 @@ $effect(() => {
       catalogLoadedAt = null;
       writing = false;
       viewedPaths = null;
-      writeDenied = false;
+      writeDenied = null;
       privateAccessDenied = false;
       failedWrite = null;
       syncError = "";
@@ -874,10 +881,23 @@ export async function refresh(): Promise<void> {
             {:else if needsPrivateAccess}
               <p class="m-0 text-[0.85rem] text-muted" role="status">Enable private repository access to sync viewed marks.</p>
               <Button variant="text" onclick={onsettings}>Open GitHub Settings</Button>
-            {:else if account && writeDenied}
+            {:else if account && writeDenied === "repository"}
               <p class="m-0 text-[0.85rem] text-muted" role="status">GitHub denied viewed-mark sync for this repository.</p>
             {/if}
           {/if}
+        {/if}
+        {#if account && writeDenied === "organization"}
+          <div class="grid gap-1 text-[0.85rem]" role="alert">
+            <strong>GitHub organization approval required</strong>
+            <p class="m-0 wrap-anywhere text-muted">
+              An owner of {project.repository.fullName.split("/")[0]} must approve the Diffest OAuth app
+              before you can sync viewed marks for this repository.
+            </p>
+          </div>
+          <Button variant="text" onclick={() => {
+            void invoke("github_open_organization_approval_help")
+              .catch((error: unknown) => { syncError = failure(error); });
+          }}>How to get approval</Button>
         {/if}
         {#if syncError}
           <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">{syncError}</p>

@@ -12,6 +12,7 @@ const DEVICE_PAGE: &str = "https://github.com/login/device";
 const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 const PAGE_SIZE: usize = 100;
 const ACCESS_ERROR: &str = "Cannot access this repository with the current GitHub account. Check repository permissions and your organization’s OAuth App approval.";
+const UNEXPECTED_RESPONSE: &str = "GitHub returned an unexpected response. Try again.";
 const PRIVATE_ACCESS_REQUIRED: &str =
     "This repository is private. Connect GitHub with private repository access to open it.";
 const PUBLIC_MISSING: &str = "GitHub could not find a public repository at this address. For a private repository, enable private repository access in GitHub Settings.";
@@ -424,7 +425,7 @@ async fn decode<T: DeserializeOwned>(response: Response) -> Result<T> {
     response
         .json()
         .await
-        .map_err(|_| GitHubError::new("GitHub returned an unexpected response. Try again."))
+        .map_err(|_| GitHubError::new(UNEXPECTED_RESPONSE))
 }
 
 fn checked(response: Response, missing: &'static str) -> Result<Response> {
@@ -551,6 +552,13 @@ pub fn github_open_device_page() -> Result<()> {
 }
 
 #[tauri::command]
+pub fn github_open_organization_approval_help() -> Result<()> {
+    open_browser(
+        "https://docs.github.com/en/organizations/managing-oauth-access-to-your-organizations-data/approving-oauth-apps-for-your-organization",
+    )
+}
+
+#[tauri::command]
 pub fn github_open_on_web(repository: Repository, number: u32) -> Result<()> {
     repository.validate()?;
     open_browser(&format!(
@@ -588,7 +596,7 @@ pub async fn github_begin_sign_in(
         ("client_id", client_id),
         ("scope", scope),
     ]).await.map_err(|error| {
-        if error.message == "GitHub returned an unexpected response. Try again." {
+        if error.message == UNEXPECTED_RESPONSE {
             GitHubError::new("GitHub could not start device authorization. Check the OAuth App Client ID and enable device flow.")
         } else { error }
     })?;

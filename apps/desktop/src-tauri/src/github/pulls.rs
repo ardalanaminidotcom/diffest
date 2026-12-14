@@ -1,6 +1,6 @@
 use super::{
-    ACCESS_ERROR, API, Credentials, GitHub, GitHubError, PAGE_SIZE, Repository, Result, checked,
-    decode, is_public_repository, paged, send,
+    ACCESS_ERROR, API, Credentials, GitHub, GitHubError, PAGE_SIZE, Repository, Result,
+    UNEXPECTED_RESPONSE, checked, decode, is_public_repository, paged, send,
 };
 use reqwest::{RequestBuilder, header::LINK};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -208,10 +208,36 @@ pub struct PullUpdate {
 }
 
 #[derive(Deserialize)]
-struct GraphQl<T> {
-    data: Option<T>,
+struct GraphQl {
+    data: Option<Value>,
     #[serde(default)]
     errors: Vec<Value>,
+}
+
+impl GraphQl {
+    fn into_data<T: DeserializeOwned>(self) -> Result<T> {
+        // GitHub can report a forbidden mutation alongside a null result for that field.
+        if self.errors.iter().any(|error| {
+            error["type"] == "FORBIDDEN"
+                && error["message"].as_str().is_some_and(|message| {
+                    message.contains("has enabled OAuth App access restrictions")
+                })
+        }) {
+            return Err(GitHubError {
+                kind: "organization_approval_required",
+                message: "GitHub requires organization approval for the Diffest OAuth app.",
+            });
+        }
+        let data = self
+            .data
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| GitHubError::new(UNEXPECTED_RESPONSE))?;
+        if !self.errors.is_empty() {
+            return Err(viewed_unavailable());
+        }
+        data.ok_or_else(viewed_unavailable)
+    }
 }
 
 #[derive(Deserialize)]
@@ -309,7 +335,7 @@ impl GitHub {
         query: &str,
         variables: Value,
     ) -> Result<T> {
-        let result: GraphQl<T> = self
+        let result: GraphQl = self
             .json(
                 self.api_request(self.client.post(format!("{API}/graphql")), token)
                     .json(&json!({ "query": query, "variables": variables })),
@@ -323,10 +349,7 @@ impl GitHub {
                     error
                 }
             })?;
-        if !result.errors.is_empty() {
-            return Err(viewed_unavailable());
-        }
-        result.data.ok_or_else(viewed_unavailable)
+        result.into_data()
     }
 
     async fn catalog_page<T: DeserializeOwned>(
@@ -877,4 +900,28 @@ pub async fn github_set_viewed(
         .viewed_snapshot(token, &pull.node_id, repository.public, &revision)
         .await?
         .into_state())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_organization_approval_error_when_viewed_mutation_result_is_null() {
+        let response = serde_json::from_str::<GraphQl>(
+            r#"{
+                "data":{"file0":null},
+                "errors":[{
+                    "type":"FORBIDDEN",
+                    "path":["file0"],
+                    "message":"Although you appear to have the correct authorization credentials, the `ardalanaminidotcom` organization has enabled OAuth App access restrictions, meaning that data access to third-parties is limited."
+                }]
+            }"#,
+        )
+        .expect("GitHub GraphQL response");
+        let Err(error) = response.into_data::<HashMap<String, ViewedMutation>>() else {
+            panic!("expected a GitHub organization approval error");
+        };
+        assert_eq!(error.kind, "organization_approval_required");
+    }
 }

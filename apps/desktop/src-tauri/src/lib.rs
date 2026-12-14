@@ -543,6 +543,7 @@ pub fn run() {
             github::github_cancel_sign_in,
             github::github_sign_out,
             github::github_open_device_page,
+            github::github_open_organization_approval_help,
             github::github_open_on_web,
             github::github_repository_parent,
             github::github_repositories,

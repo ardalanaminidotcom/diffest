@@ -2942,6 +2942,64 @@ it("saves public PR marks and syncs the same revision when GitHub sync becomes a
   });
 });
 
+it("explains organization approval and retries the saved viewed mark after access is granted", async () => {
+  globalThis.localStorage.clear();
+  onTestFinished(() => globalThis.localStorage.clear());
+  revisionCommands.mockResolvedValue([]);
+  let approved = false;
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_session") return publicGithubAccount;
+    if (command === "github_repositories") return [];
+    if (command === "github_repository") return publicGithubRepository;
+    if (command === "github_pulls") return pullCatalog([githubPull], null);
+    if (command === "github_open_pull" || command === "github_viewed") return githubReview;
+    if (command === "github_set_viewed") {
+      if (approved) return syncedGithubViewed;
+      throw Object.assign(new Error("GitHub requires organization approval for the Diffest OAuth app."), {
+        kind: "organization_approval_required",
+      });
+    }
+    return null;
+  });
+
+  const target = render();
+  await chooseAddProject(target, "github");
+  const dialog = await vi.waitFor(() => element(target, "dialog"));
+  githubField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
+  const add = githubButton(dialog, "Add and open pull request");
+  await vi.waitFor(() => expect(add.disabled).toBe(false));
+  add.click();
+  const sidebar = await vi.waitFor(() => element(target, "#changed-files"));
+  const viewed = await vi.waitFor(() => element(sidebar, "input[aria-label='Viewed: widget.png']"));
+  viewed.click();
+  await vi.waitFor(() => {
+    expect(sidebar.textContent).toContain("GitHub organization approval required");
+    expect(sidebar.textContent).toContain("An owner of acme must approve the Diffest OAuth app");
+    expect(sidebar.textContent).toContain("Saved on this device");
+  });
+  expect(sidebar.textContent).not.toContain("Could not save the viewed change");
+  expect(element(sidebar, "progress").getAttribute("value")).toBe("1");
+  githubButton(sidebar, "How to get approval").click();
+  expect(vi.mocked(invoke)).toHaveBeenCalledWith("github_open_organization_approval_help");
+
+  approved = true;
+  githubCommands.mockClear();
+  githubButton(sidebar, "Retry sync").click();
+  await vi.waitFor(() => {
+    expect(githubCommands).toHaveBeenCalledWith("github_set_viewed", {
+      accountId : publicGithubAccount.id,
+      repository: publicGithubRepository,
+      number    : githubPull.number,
+      revision  : firstRevision,
+      paths     : ["widget.png"],
+      viewed    : true,
+    });
+    expect(sidebar.textContent).not.toContain("GitHub organization approval required");
+    expect(sidebar.textContent).not.toContain("Saved on this device");
+  });
+  expect(element(sidebar, "progress").getAttribute("value")).toBe("1");
+});
+
 it("explains required private access and opens the saved repository after authorization", async () => {
   const remoteProject = {
     ...project,
@@ -2954,7 +3012,7 @@ it("explains required private access and opens the saved repository after author
       fullName : githubRepository.fullName,
     },
   };
-  revisionCommands.mockImplementation(async command => command === "list_projects" ? [remoteProject] : null);
+  revisionCommands.mockImplementation(async command => (command === "list_projects" ? [remoteProject] : null));
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return publicGithubAccount;
     const missing = new Error("GitHub could not find a public repository.");
