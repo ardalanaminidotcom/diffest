@@ -189,7 +189,7 @@ impl GitHub {
         &self,
         operation: impl FnOnce(keyring::Entry) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let service = format!("com.diffest.github.oauth.{}", self.client_id()?);
+        let service = format!("app.diffest.github.oauth.{}", self.client_id()?);
         tauri::async_runtime::spawn_blocking(move || {
             let entry =
                 keyring::Entry::new(&service, "active-account").map_err(|_| credential_error())?;
