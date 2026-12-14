@@ -25,15 +25,17 @@ import {
 } from "../lib/category-settings.js";
 import CategorySettings from "../lib/category-settings.svelte";
 import { type FileDetails, fileDetailsSource, fileSizeChange } from "../lib/file-details.js";
-import { directoryTree, hierarchyOrder } from "../lib/file-hierarchy.js";
+import { reviewFileOrder, samePaths } from "../lib/file-hierarchy.js";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { GitHubConnection } from "../lib/github-connection.svelte.js";
 import {
-  saveCheckoutPulls, savePullLayout, savedCheckoutPulls, savedPullLayout,
+  removeOtherAccountSnapshots, removeProjectSnapshots, saveCheckoutPulls,
+  savePullLayout, savedCheckoutPulls, savedPullLayout,
 } from "../lib/github-review-session.js";
 import GitHubReview from "../lib/github-review.svelte";
 import {
-  type GitHubAccount, type GitHubProject, type GitHubRepository, githubError, githubPublicRepositoryMissing,
+  type GitHubAccount, type GitHubProject, type GitHubPullCatalog, type GitHubRepository,
+  githubError, githubPublicRepositoryMissing,
   githubRepositoryAccessDenied, githubSessionExpired,
 } from "../lib/github.js";
 import { parseReviewPatch } from "../lib/patch.js";
@@ -139,10 +141,6 @@ interface ReviewPosition {
 }
 /* eslint-enable @stylistic/key-spacing */
 
-function samePaths(first: string[], second: string[]): boolean {
-  return first.length === second.length && first.every((path, index) => path === second[index]);
-}
-
 let projects = $state<Project[]>([]);
 let pinnedProjectIds = $state<number[]>([]);
 let projectAnnouncement = $state("");
@@ -165,7 +163,10 @@ function publicRepositoryReference(repository: GitHubRepository): GitHubReposito
   };
 }
 
+const pullCatalogs = new Map<string, GitHubPullCatalog>();
 const githubConnection = new GitHubConnection(() => {
+  pullCatalogs.clear();
+  removeOtherAccountSnapshots(githubConnection.account?.id ?? null);
   if (githubProject?.repository.installationId !== null) githubProject = null;
   if (checkoutPullReview?.repository.installationId !== null) checkoutPullReview = null;
   const undoProject = projectUndo?.project;
@@ -328,12 +329,7 @@ const categories = $derived(categorizedFiles?.checkout === mainCheckout && sameP
   ? categorizedFiles.categories
   : null);
 const groups = $derived(groupFiles(paths, categories ?? []));
-const orderedIndices = $derived.by(() => {
-  const subgroups = [...groups.values()].flatMap(group => [...group.values()]);
-  if (fileSidebarLayout === "flat") return subgroups.flat();
-
-  return subgroups.flatMap(indices => hierarchyOrder(directoryTree(paths, indices)));
-});
+const orderedIndices = $derived(reviewFileOrder(paths, groups, fileSidebarLayout));
 const selectedIndex = $derived(activeFileIndex ?? orderedIndices[0] ?? 0);
 const selectedWorktreePatch = $derived(worktreeReview?.[selectedIndex]);
 let error = $state("");
@@ -1304,34 +1300,7 @@ async function reopenGitHubProject(project: Project): Promise<void> {
   }
 }
 
-async function selectProject(...choices: Project[]): Promise<void> {
-  let openError: unknown;
-  for (const project of choices) {
-    if (!projectIsVisible(project)) continue;
-
-    try {
-      if (isGitHubOnlyProject(project)) {
-        // eslint-disable-next-line no-await-in-loop -- Prefer the first available project in sidebar order.
-        await reopenGitHubProject(project);
-        if (githubProject?.projectId === project.id) return;
-      } else {
-        // eslint-disable-next-line no-await-in-loop -- Only try the next project if this one fails to open.
-        return await selectLocalProject(project);
-      }
-    } catch (error_) {
-      openError = error_;
-    }
-  }
-  if (openError) throw openError;
-}
-
 function closeGitHubProject(): void {
-  if (githubProject && viewingCheckoutPulls) {
-    saveCheckoutPulls(githubProject.projectId, {
-      fullName: githubProject.repository.fullName,
-      active  : false,
-    });
-  }
   githubProject = null;
   if (activeProjectId !== null) reviewSessions.opened(activeProjectId);
 }
@@ -1369,7 +1338,7 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
     .find(item => item.fullName.toLowerCase() === fullName.toLowerCase());
   let fullName = (remembered ?? primary).fullName.toLowerCase();
   const upstream = remotes.find(remote => remote.name === "upstream");
-  if (!remembered && upstream && primary.name === "origin") {
+  if (!remembered && upstream && upstream.fullName.toLowerCase() !== fullName) {
     const parent = await invoke<string | null>("github_repository_parent", {
       fullName,
       accountId: account?.id ?? null,
@@ -1397,6 +1366,32 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
     const cause = account ? installationError ?? error_ : error_;
     throw new Error(githubError(cause), { cause: error_ });
   }
+}
+
+async function selectProject(...choices: Project[]): Promise<void> {
+  let openError: unknown;
+  for (const project of choices) {
+    if (!projectIsVisible(project)) continue;
+
+    try {
+      if (isGitHubOnlyProject(project)) {
+        // eslint-disable-next-line no-await-in-loop -- Prefer the first available project in sidebar order.
+        await reopenGitHubProject(project);
+        if (githubProject?.projectId === project.id) return;
+      } else {
+        // eslint-disable-next-line no-await-in-loop -- Only try the next project if this one fails to open.
+        await selectLocalProject(project);
+        if (savedCheckoutPulls(project.id)?.active) {
+          // eslint-disable-next-line no-await-in-loop -- Restore the selected checkout's review before returning.
+          await showCheckoutPulls(project);
+        }
+        return;
+      }
+    } catch (error_) {
+      openError = error_;
+    }
+  }
+  if (openError) throw openError;
 }
 
 onMount(() => {
@@ -1441,11 +1436,8 @@ onMount(() => {
       }
     }
     if (canOpenProject(lastProject)) {
+      if (savedCheckoutPulls(lastProject.id)?.active) await restoringGitHub;
       await selectProject(lastProject);
-      if (savedCheckoutPulls(lastProject.id)?.active && activeProjectId === lastProject.id) {
-        await restoringGitHub;
-        await showCheckoutPulls(lastProject);
-      }
     } else {
       error = lastProject.worktreeError ?? `Cannot reopen ${ lastProject.name }. Its worktree is unavailable.`;
     }
@@ -1480,7 +1472,13 @@ async function selectReviewMode(mode: ReviewMode): Promise<void> {
     const project = activeProject;
     await run(() => showCheckoutPulls(project));
   } else {
-    if (viewingCheckoutPulls) closeGitHubProject();
+    if (viewingCheckoutPulls && githubProject) {
+      saveCheckoutPulls(githubProject.projectId, {
+        fullName: githubProject.repository.fullName,
+        active  : false,
+      });
+      closeGitHubProject();
+    }
     await selectReviewTab(mode);
   }
   await tick();
@@ -1495,8 +1493,12 @@ async function selectReviewMode(mode: ReviewMode): Promise<void> {
 async function openProject(project: Project): Promise<void> {
   if (project.id === selectedProjectId) return;
 
-  if (project.id === activeProjectId) closeGitHubProject();
-  else if (canOpenProject(project)) await run(() => selectProject(project));
+  if (project.id === activeProjectId) {
+    closeGitHubProject();
+    if (savedCheckoutPulls(project.id)?.active) await run(() => showCheckoutPulls(project));
+  } else if (canOpenProject(project)) {
+    await run(() => selectProject(project));
+  }
 }
 
 async function openSearchResult(project: Project): Promise<boolean> {
@@ -1567,6 +1569,7 @@ async function removeProject(project: Project): Promise<void> {
       removed  : true,
     });
     projects = projects.filter(item => item.id !== project.id);
+    removeProjectSnapshots(project.id);
     if (projectIsVisible(project)) {
       projectUndo = {
         project,
@@ -2070,7 +2073,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {#key opened}
         <GitHubReview project={opened} account={githubConnection.account} {active}
           collapsed={filesCollapsed} visible={active && !settingsOpen} {filesWidth}
-          {fileSidebarLayout} layout={pullLayout} {theme} categoryVersion={pullCategoryVersion}
+          {pullCatalogs} {fileSidebarLayout} layout={pullLayout} {theme} categoryVersion={pullCategoryVersion}
           mainCheckout={opened === checkoutPullReview ? mainCheckout : null}
           repositories={opened === checkoutPullReview && activeProject ? pullRepositories(activeProject) : []}
           connectionExpired={githubConnection.expired} onsettings={() => openSettings("github")}

@@ -7,7 +7,7 @@ import check from "@iconify-icons/lucide/check";
 import { invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type Categorization, type FileCategory, type FileSidebarLayout, groupFiles } from "./category-settings.js";
-import { directoryTree, hierarchyOrder } from "./file-hierarchy.js";
+import { reviewFileOrder, samePaths } from "./file-hierarchy.js";
 import { savePull, savedPull, savedSnapshot } from "./github-review-session.js";
 import {
   type ViewedChange, claimLocalViewed, clearLocalViewed, pendingViewed, saveLocalViewed,
@@ -28,6 +28,7 @@ interface Properties {
   project: GitHubProject;
   account: GitHubAccount | null;
   connectionExpired: boolean;
+  pullCatalogs: Map<string, GitHubPullCatalog>;
   repositories: Array<{
     name: string;
     fullName: string;
@@ -55,7 +56,7 @@ interface ReviewScrollPosition {
 }
 
 const {
-  project, account, connectionExpired, repositories, onrepository, onsettings, active, collapsed, visible,
+  project, account, connectionExpired, pullCatalogs, repositories, onrepository, onsettings, active, collapsed, visible,
   filesWidth, fileSidebarLayout, mainCheckout, categoryVersion, layout, theme,
   resize, reviewTabs, onexpired,
 }: Properties = $props();
@@ -90,6 +91,7 @@ let viewEpoch = 0;
 let syncingEpoch: number | null = null;
 let disposed = false;
 let lastPublicCheck: number | null = null;
+let preserveLayoutOnSync = false;
 let previousAccountId: number | null | "initial" = "initial";
 
 const keepAliveMs = 45_000;
@@ -99,6 +101,7 @@ const scope = $derived({
   accountId : account?.id ?? null,
   repository: project.repository,
 });
+const catalogKey = $derived(`${ scope.repository.id }/${ scope.accountId ?? "public" }`);
 function pullChoice(pull: GitHubPull): Choice {
   return {
     value: pull.number.toString(),
@@ -144,7 +147,14 @@ const viewed = $derived.by(() => {
   }
   return new Set(paths.flatMap((path, index) => (viewedPathSet.has(path) ? [index] : [])));
 });
-let categories = $state.raw<FileCategory[]>([]);
+let categorized = $state.raw<{
+  paths: string[];
+  checkout: string | null;
+  categories: FileCategory[];
+} | null>(null);
+const categories = $derived(categorized?.checkout === mainCheckout && samePaths(categorized.paths, paths)
+  ? categorized.categories
+  : []);
 const groups = $derived(groupFiles(paths, categories));
 const visibleGroups = $derived.by(() => {
   if (!unviewed) return groups;
@@ -160,12 +170,7 @@ const visibleGroups = $derived.by(() => {
   }
   return pending;
 });
-const order = $derived.by(() => {
-  const subgroups = [...groups.values()].flatMap(group => [...group.values()]);
-  if (fileSidebarLayout === "flat") return subgroups.flat();
-
-  return subgroups.flatMap(indices => hierarchyOrder(directoryTree(paths, indices)));
-});
+const order = $derived(reviewFileOrder(paths, groups, fileSidebarLayout));
 const unavailableCount = $derived(Math.max(0, (review?.changedFiles ?? 0) - files.length));
 const lineTotals = $derived({
   added  : review?.additions ?? files.reduce((total, file) => total + file.additions, 0),
@@ -194,10 +199,16 @@ $effect(() => {
     mainCheckout: settings.checkout,
     paths       : filePaths,
   }).then((result) => {
-    if (current && settings.version === categoryVersion) categories = result.categories;
+    if (current && settings.version === categoryVersion) {
+      categorized = {
+        paths     : filePaths,
+        checkout  : settings.checkout,
+        categories: result.categories,
+      };
+    }
   })
     .catch(() => {
-      if (current) categories = [];
+      if (current) categorized = null;
     });
   return () => {
     current = false;
@@ -218,11 +229,13 @@ function failure(error: unknown): string {
 async function loadPulls(): Promise<void> {
   if (loadingPulls) return;
   const request = ++listRequest;
+  const key = catalogKey;
   loadingPulls = true;
   pickerError = "";
   try {
     const list = await invoke<GitHubPullCatalog>("github_pulls", scope);
-    if (!disposed && request === listRequest) {
+    if (!disposed && request === listRequest && key === catalogKey) {
+      pullCatalogs.set(key, list);
       catalog = list;
       catalogLoadedAt = Date.now();
     }
@@ -242,7 +255,11 @@ function applyViewed(current: GitHubReview, latest: GitHubViewedState, checked =
   canSync = latest.viewed !== null;
   const changed = !sameGitHubRevision(current.revision, latest.revision);
   if (changed || checked) outdated = changed;
-  if (!outdated) viewedPaths = latest.viewed;
+  if (!outdated) {
+    if (preserveLayoutOnSync) stream?.keepViewedLayout();
+    preserveLayoutOnSync = false;
+    viewedPaths = latest.viewed;
+  }
 }
 
 function setViewed(current: GitHubReview, change: ViewedChange): Promise<GitHubViewedState> {
@@ -427,10 +444,12 @@ async function writeViewed(change: ViewedChange): Promise<void> {
     if (!outdated && latest.viewed === null) rememberViewed(change);
   } catch (error) {
     if (disposed || epoch !== viewEpoch) return;
-    if (githubViewedUnavailable(error)) {
+    const expired = githubSessionExpired(error);
+    if (expired || githubViewedUnavailable(error)) {
       canSync = false;
       viewedPaths = null;
       rememberViewed(change);
+      if (expired) onexpired();
       return;
     }
 
@@ -458,6 +477,8 @@ $effect(() => {
   const { accountId } = scope;
   untrack(() => {
     if (previousAccountId !== "initial" && accountId !== previousAccountId) {
+      stream?.keepViewedLayout();
+      preserveLayoutOnSync = true;
       viewEpoch++;
       listRequest++;
       loadingPulls = false;
@@ -506,10 +527,19 @@ $effect(() => {
 });
 
 $effect(() => {
+  if (!active) return;
+
+  untrack(() => {
+    catalog ??= pullCatalogs.get(catalogKey) ?? null;
+    if (visible) void loadPulls();
+  });
+});
+
+$effect(() => {
   if (!visible) return;
 
   untrack(() => {
-    loadStalePulls();
+    if (catalogLoadedAt === null) loadStalePulls();
     void syncViewed();
   });
 });

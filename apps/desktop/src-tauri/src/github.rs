@@ -377,9 +377,7 @@ impl GitHub {
     async fn public_repository(&self, full_name: &str) -> Result<Repository> {
         validate_repository_name(full_name)?;
         let path = format!("/repos/{full_name}");
-        let found: PublicRepository = self
-            .json(self.rest_get(&path, None), PUBLIC_MISSING)
-            .await?;
+        let found: PublicRepository = self.json(self.rest_get(&path, None), PUBLIC_MISSING).await?;
         if found.private {
             return Err(GitHubError::new(PUBLIC_MISSING));
         }
@@ -746,9 +744,7 @@ pub async fn github_add_project(
         Some(_) => {
             let account_id = account_id.ok_or_else(GitHubError::expired)?;
             let session = github.session(account_id).await?;
-            github
-                .verify_repository(&session.access_token, &repository)
-                .await?;
+            github.verify_repository(&session.access_token, &repository).await?;
             Some(account_id)
         }
         None => {

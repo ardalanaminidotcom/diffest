@@ -70,6 +70,7 @@ let retainedFocus: HTMLElement | null = null;
 let jumpedFile: string | null = null;
 let jumpedFileOffset = 0;
 let hasScrolled = false;
+let preserveViewedLayout = false;
 let activeFileSyncQueued = false;
 const activeFileViewportFraction = 0.2;
 const streamLayout = {
@@ -419,7 +420,7 @@ onMount(() => {
       // Reset a manual override when a review mark changes. Clearing a mark opens the file.
       for (const [id, entry] of next) {
         const previous = previousEntries.get(id);
-        if (previous && previous.reviewed !== entry.reviewed) {
+        if (!preserveViewedLayout && previous && previous.reviewed !== entry.reviewed) {
           if (entry.reviewed) overrides.delete(id);
           else overrides.set(id, false);
         }
@@ -450,6 +451,14 @@ function scrollToFile(id: string, offset: number): void {
     id,
     align : "start",
     offset: -offset,
+  });
+}
+
+export function keepViewedLayout(): void {
+  preserveViewedLayout = true;
+  for (const [id, entry] of entries) overrides.set(id, entry.collapsed);
+  void tick().then(() => {
+    preserveViewedLayout = false;
   });
 }
 

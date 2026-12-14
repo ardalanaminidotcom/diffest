@@ -1,4 +1,6 @@
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+import type { FileGroups, FileSidebarLayout } from "./category-settings.js";
+
 interface Directory {
   folders: Map<string, Directory>;
   files: number[];
@@ -32,5 +34,16 @@ function hierarchyOrder(directory: Directory): number[] {
   return [...[...directory.folders.values()].flatMap(hierarchyOrder), ...directory.files];
 }
 
-export { directoryTree, hierarchyOrder };
+function reviewFileOrder(paths: string[], groups: FileGroups, layout: FileSidebarLayout): number[] {
+  const subgroups = [...groups.values()].flatMap(group => [...group.values()]);
+  if (layout === "flat") return subgroups.flat();
+
+  return subgroups.flatMap(indices => hierarchyOrder(directoryTree(paths, indices)));
+}
+
+function samePaths(first: string[], second: string[]): boolean {
+  return first.length === second.length && first.every((path, index) => path === second[index]);
+}
+
+export { directoryTree, reviewFileOrder, samePaths };
 export type { Directory };

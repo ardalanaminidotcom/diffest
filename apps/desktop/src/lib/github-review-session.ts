@@ -55,11 +55,20 @@ function isPosition(value: unknown): value is ReviewPosition {
     && "revision" in value && isRevision(value.revision);
 }
 
+function isFile(value: unknown): boolean {
+  return typeof value === "object" && value !== null
+    && "path" in value && typeof value.path === "string"
+    && "patch" in value && typeof value.patch === "string"
+    && "status" in value && typeof value.status === "string"
+    && "additions" in value && typeof value.additions === "number"
+    && "deletions" in value && typeof value.deletions === "number";
+}
+
 function isSnapshot(value: unknown): value is GitHubReview {
   return isPosition(value)
     && "id" in value && typeof value.id === "string"
     && "title" in value && typeof value.title === "string"
-    && "files" in value && Array.isArray(value.files);
+    && "files" in value && Array.isArray(value.files) && value.files.every(isFile);
 }
 
 function isLayout(value: unknown): value is DiffLayout {
@@ -115,6 +124,28 @@ function savePull(project: GitHubProject, review: GitHubReview): void {
   }
 }
 
+function removeSnapshots(matches: (project: string, actor: string) => boolean): void {
+  try {
+    const storage = globalThis.localStorage;
+    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
+    for (const key of keys) {
+      if (!key?.startsWith(reviewKeyPrefix) || !key.endsWith(snapshotSuffix)) continue;
+      const [project, , actor] = key.slice(reviewKeyPrefix.length).split("/");
+      if (project && actor && matches(project, actor)) storage.removeItem(key);
+    }
+  } catch {
+    // Access to saved reviews is still scoped to the current account.
+  }
+}
+
+function removeOtherAccountSnapshots(accountId: number | null): void {
+  removeSnapshots((_, actor) => actor !== "public" && actor !== String(accountId));
+}
+
+function removeProjectSnapshots(projectId: number): void {
+  removeSnapshots(project => project === String(projectId));
+}
+
 function savedPullLayout(project: GitHubProject): DiffLayout | null {
   return read(`${ sessionKey(project) }/layout`, isLayout);
 }
@@ -132,5 +163,6 @@ function saveCheckoutPulls(projectId: number, choice: CheckoutPulls): void {
 }
 
 export {
-  saveCheckoutPulls, savePull, savePullLayout, savedCheckoutPulls, savedPull, savedPullLayout, savedSnapshot,
+  removeOtherAccountSnapshots, removeProjectSnapshots, saveCheckoutPulls, savePull, savePullLayout,
+  savedCheckoutPulls, savedPull, savedPullLayout, savedSnapshot,
 };

@@ -2939,6 +2939,7 @@ it("keeps the pinned public PR revision and local marks when connecting GitHub",
   globalThis.localStorage.clear();
   onTestFinished(() => globalThis.localStorage.clear());
   let connected = false;
+  let latestRevision = secondRevision;
   const device = {
     attempt : 1,
     userCode: "ABCD-1234",
@@ -2959,11 +2960,17 @@ it("keeps the pinned public PR revision and local marks when connecting GitHub",
     const review = connected
       ? {
           ...githubReview,
-          revision: secondRevision,
+          revision: latestRevision,
+          viewed  : ["docs.txt"],
         }
       : publicGithubReview;
     if (command === "github_open_pull" || command === "github_viewed") return review;
-    if (command === "github_set_viewed") return syncedGithubViewed;
+    if (command === "github_set_viewed") {
+      return {
+        revision: firstRevision,
+        viewed  : ["widget.png", "docs.txt"],
+      };
+    }
     if (command === "github_begin_sign_in") return device;
     if (command === "github_poll_sign_in") {
       connected = true;
@@ -2991,6 +2998,12 @@ it("keeps the pinned public PR revision and local marks when connecting GitHub",
   element(settings, "button[aria-label='Back to Review']").click();
   await vi.waitFor(() => expect(target.textContent).toContain("New changes available"));
   expect(element(target, "progress").getAttribute("value")).toBe("1");
+  const disclosure = "#file-review-1 [data-review-disclosure]";
+  expect(element(target, disclosure).getAttribute("aria-expanded")).toBe("true");
+  latestRevision = firstRevision;
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(element(target, "progress").getAttribute("value")).toBe("2"));
+  expect(element(target, disclosure).getAttribute("aria-expanded")).toBe("true");
   expect(githubCommands.mock.calls.filter(([command]) => command === "github_open_pull")).toHaveLength(1);
 });
 
