@@ -18,6 +18,7 @@ import {
   githubError, githubOrganizationApprovalRequired, githubPrivateAccessRequired,
   githubSessionExpired, githubViewedUnavailable, sameGitHubRevision,
 } from "./github.js";
+import MarkdownDocument from "./markdown-document.svelte";
 import { parseReviewPatch } from "./patch.js";
 import ReviewFileTree from "./review-file-tree.svelte";
 import ReviewFilesHeader from "./review-files-header.svelte";
@@ -91,6 +92,7 @@ let overview = $state.raw<GitHubPullOverview | null>(null);
 let refreshing = $state(false);
 let panelTabs = $state<HTMLDivElement>();
 const currentOverview = $derived(overview ?? review);
+const reviewUrl = $derived(`https://github.com/${ project.repository.fullName }/pull/${ review?.number ?? "" }`);
 const pickerSelection = $derived.by(() => {
   if (!currentOverview) return;
   const { number: prNumber, title, state } = currentOverview;
@@ -770,7 +772,7 @@ export async function refresh(): Promise<void> {
             </span>
           </p>
           <a class="ui-button inline-flex shrink-0 items-center gap-1.5 no-underline hover:bg-hover"
-            href={`https://github.com/${ project.repository.fullName }/pull/${ review.number }`}
+            href={reviewUrl}
             onclick={event => {
               event.preventDefault();
               void invoke("github_open_on_web", { repository: project.repository, number: review?.number })
@@ -794,10 +796,7 @@ export async function refresh(): Promise<void> {
           @{currentOverview.author} · <code>{currentOverview.headBranch}</code> → <code>{currentOverview.baseBranch}</code>
         </p>
         {#if currentOverview.description}
-          <div class="mt-3 border-bs border-divider pt-3">
-            <h3 class="m-0 text-[0.9rem]">Description</h3>
-            <p class="mb-0 mt-1 max-w-[75ch] whitespace-pre-wrap wrap-anywhere">{currentOverview.description}</p>
-          </div>
+          <MarkdownDocument source={currentOverview.description} baseUrl={reviewUrl} />
         {/if}
         <p class="mb-0 mt-3 text-[0.85rem] text-muted">
           {currentOverview.changedFiles} changed {currentOverview.changedFiles === 1 ? "file" : "files"}

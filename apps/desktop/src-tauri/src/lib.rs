@@ -21,6 +21,18 @@ use tauri_plugin_dialog::DialogExt;
 type WorktreeWatcher = Mutex<Option<RecommendedWatcher>>;
 
 #[tauri::command]
+fn open_external_url(url: &str) -> Result<(), &'static str> {
+    let url = reqwest::Url::parse(url).map_err(|_| "The link is invalid.")?;
+    if !matches!(url.scheme(), "https" | "http" | "mailto")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("This link cannot be opened.");
+    }
+    open::that_detached(url.as_str()).map_err(|_| "Diffest could not open your default browser.")
+}
+
+#[tauri::command]
 async fn list_projects(app: State<'_, Application>) -> Result<Vec<Project>, String> {
     app.clean_comparison_reviews()?;
     app.list_projects()
@@ -537,6 +549,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            open_external_url,
             github::github_session,
             github::github_begin_sign_in,
             github::github_poll_sign_in,
