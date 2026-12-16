@@ -8,12 +8,12 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(null)
 
 const baseUrl = "https://gitlab.example/widgets/review/-/merge_requests/42";
 
-function render(source: string): HTMLElement {
+function render(source: string, reviewUrl = baseUrl): HTMLElement {
   const target = document.createElement("div");
   document.body.append(target);
   const properties = {
     source,
-    baseUrl,
+    baseUrl: reviewUrl,
   };
   const instance = mount(MarkdownDocument, {
     target,
@@ -32,7 +32,7 @@ it("renders one continuous Markdown document and preserves safe embedded HTML", 
     "## Review steps",
     "",
     "| Change | Result |",
-    "| --- | --- |",
+    "| --- | ---: |",
     "| Review files | **Ready** |",
     "",
     "- [x] Checked the explanation",
@@ -53,6 +53,7 @@ it("renders one continuous Markdown document and preserves safe embedded HTML", 
   ].join("\n");
   const target = render(source);
   expect(target.querySelector("table strong")?.textContent).toBe("Ready");
+  expect(target.querySelector("table td:nth-child(2)")?.classList.contains("markdown-align-right")).toBe(true);
   expect(target.querySelector("pre code")?.textContent).toContain("const remaining");
   expect(target.querySelector(".footnotes")?.textContent).toContain("The review tracks the displayed revision.");
   const checkboxes = [...target.querySelectorAll<HTMLInputElement>("input")];
@@ -73,6 +74,26 @@ it("renders one continuous Markdown document and preserves safe embedded HTML", 
   flushSync();
   expect(target.querySelector("pre[aria-label='Markdown source']")).toBeNull();
   expect(target.querySelector("table strong")?.textContent).toBe("Ready");
+});
+
+it("supports heading links, absolute links, and embedded raster images in local Markdown", () => {
+  const target = render([
+    "## Résumé",
+    "",
+    "[Jump to the résumé](#résumé)",
+    "[Reference](https://commonmark.org/)",
+    "",
+    "![Pixel](data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=)",
+  ].join("\n"), "");
+  const headingLink = target.querySelector<HTMLAnchorElement>("a[href^='#']");
+  const heading = target.querySelector("h2");
+  expect(headingLink?.getAttribute("href")).toBe(`#${ heading?.id }`);
+  expect(heading?.id).toBe("user-content-résumé");
+  if (heading) heading.scrollIntoView = vi.fn();
+  headingLink?.click();
+  expect(document.activeElement).toBe(heading);
+  expect(target.querySelector<HTMLAnchorElement>("a[href^='https:']")?.href).toBe("https://commonmark.org/");
+  expect(target.querySelector("img")?.alt).toBe("Pixel");
 });
 
 it("resolves links with the review host and opens external resources in the default browser", async () => {

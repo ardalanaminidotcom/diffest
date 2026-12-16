@@ -17,15 +17,28 @@ const markdownClasses = new Set([
   "footnote-ref",
   "footnote-anchor",
   "footnote-backref",
+  "markdown-align-left",
+  "markdown-align-center",
+  "markdown-align-right",
   "task-list-container",
   "task-list-item",
   "task-list-item-label",
   "task-list-item-checkbox",
 ]);
 
-function resolveLink(href: string, baseUrl: string): string | null {
+// Preserve Markdown table alignment without passing inline styles through the sanitizer.
+parser.core.ruler.after("block", "table-alignment", ({ tokens }) => {
+  for (const token of tokens) {
+    if (token.type !== "th_open" && token.type !== "td_open") continue;
+    const style = token.attrGet("style");
+    if (typeof style !== "string" || !style.startsWith("text-align:")) continue;
+    token.attrSet("class", `markdown-align-${ style.slice("text-align:".length) }`);
+  }
+});
+
+function resolveLink(href: string, baseUrl?: string): string | null {
   try {
-    const url = new URL(href, baseUrl);
+    const url = baseUrl ? new URL(href, baseUrl) : new URL(href);
     const allowed = url.protocol === "https:" || url.protocol === "http:" || url.protocol === "mailto:";
     return allowed && !url.username && !url.password ? url.href : null;
   } catch {
@@ -33,7 +46,37 @@ function resolveLink(href: string, baseUrl: string): string | null {
   }
 }
 
-function renderMarkdown(source: string, baseUrl: string): DocumentFragment | null {
+function addHeadingIds(fragment: DocumentFragment): Set<string> {
+  const ids = new Set([...fragment.querySelectorAll("[id]")].map(element => element.id));
+  const suffixes = new Map<string, number>();
+  for (const heading of fragment.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+    if (heading.id) continue;
+    const slug = heading.textContent.trim().toLowerCase()
+      .replaceAll(/[^\p{L}\p{M}\p{N}\s_-]/gu, "")
+      .replaceAll(/\s+/gu, "-");
+    if (!slug) continue;
+    const prefix = idPrefix + slug;
+    let suffix = suffixes.get(prefix) ?? 0;
+    let id = suffix ? `${ prefix }-${ suffix }` : prefix;
+    while (ids.has(id)) id = `${ prefix }-${ ++suffix }`;
+    suffixes.set(prefix, suffix + 1);
+    heading.id = id;
+    ids.add(id);
+  }
+  return ids;
+}
+
+function localAnchor(href: string, ids: Set<string>): string | null {
+  if (!href.startsWith("#")) return null;
+  try {
+    const id = idPrefix + decodeURIComponent(href.slice(1));
+    return ids.has(id) ? `#${ id }` : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderMarkdown(source: string, baseUrl?: string): DocumentFragment | null {
   if (!DOMPurify.isSupported) return null;
 
   const fragment = DOMPurify.sanitize(parser.render(source), {
@@ -118,10 +161,11 @@ function renderMarkdown(source: string, baseUrl: string): DocumentFragment | nul
     else input.remove();
   }
 
-  // The desktop CSP permits local images. Remote attachments remain accessible as links.
+  // The desktop CSP permits embedded raster images. Remote attachments become links.
   for (const image of fragment.querySelectorAll("img")) {
     const label = image.alt || "Open image";
     const imageSource = image.getAttribute("src");
+    if (imageSource && /^data:image\/(?:avif|gif|jpeg|png|webp);base64,/iu.test(imageSource)) continue;
     if (!imageSource || image.closest("a")) {
       image.replaceWith(label);
       continue;
@@ -132,14 +176,12 @@ function renderMarkdown(source: string, baseUrl: string): DocumentFragment | nul
     image.replaceWith(link);
   }
 
+  const ids = addHeadingIds(fragment);
   for (const link of fragment.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     const href = link.getAttribute("href") ?? "";
 
     // DOMPurify prefixes author-provided IDs. Keep footnote navigation inside the document.
-    const anchor = href.startsWith("#")
-      ? fragment.querySelector(`#${ globalThis.CSS.escape(idPrefix + href.slice(1)) }`)
-      : null;
-    const url = anchor ? `#${ anchor.id }` : resolveLink(href, baseUrl);
+    const url = localAnchor(href, ids) ?? resolveLink(href, baseUrl);
     if (url) link.setAttribute("href", url);
     else link.removeAttribute("href");
   }

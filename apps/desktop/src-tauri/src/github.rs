@@ -542,8 +542,7 @@ fn validate_repository_name(full_name: &str) -> Result<()> {
 }
 
 fn open_browser(url: &str) -> Result<()> {
-    open::that_detached(url)
-        .map_err(|_| GitHubError::new("Diffest could not open your default browser."))
+    super::open_browser(url).map_err(GitHubError::new)
 }
 
 #[tauri::command]

@@ -20,6 +20,10 @@ use tauri_plugin_dialog::DialogExt;
 
 type WorktreeWatcher = Mutex<Option<RecommendedWatcher>>;
 
+fn open_browser(url: &str) -> Result<(), &'static str> {
+    open::that_detached(url).map_err(|_| "Diffest could not open your default browser.")
+}
+
 #[tauri::command]
 fn open_external_url(url: &str) -> Result<(), &'static str> {
     let url = reqwest::Url::parse(url).map_err(|_| "The link is invalid.")?;
@@ -29,7 +33,7 @@ fn open_external_url(url: &str) -> Result<(), &'static str> {
     {
         return Err("This link cannot be opened.");
     }
-    open::that_detached(url.as_str()).map_err(|_| "Diffest could not open your default browser.")
+    open_browser(url.as_str())
 }
 
 #[tauri::command]

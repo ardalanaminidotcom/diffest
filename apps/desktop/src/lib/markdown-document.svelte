@@ -6,7 +6,7 @@ import Button from "./ui/button.svelte";
 interface Properties {
   source: string;
 
-  baseUrl: string;
+  baseUrl?: string;
 }
 
 const { source, baseUrl }: Properties = $props();
@@ -174,6 +174,23 @@ function showDocument(element: HTMLElement): () => void {
 
   .markdown-document :global(th) {
     background: var(--ui-toolbar);
+  }
+
+  .markdown-document :global(.markdown-align-left) {
+    text-align: left;
+  }
+
+  .markdown-document :global(.markdown-align-center) {
+    text-align: center;
+  }
+
+  .markdown-document :global(.markdown-align-right) {
+    text-align: right;
+  }
+
+  .markdown-document :global(img) {
+    max-width: 100%;
+    height: auto;
   }
 
   .markdown-document :global(hr) {
