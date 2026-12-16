@@ -2910,8 +2910,30 @@ it("saves public PR marks and syncs the same revision when GitHub sync becomes a
   add.click();
   const progress = "progress[aria-label='Review progress']";
   await vi.waitFor(() => element(target, progress));
-  element(target, "input[aria-label='Viewed: widget.png']").click();
+  element(target, "#pr-diff-tab").click();
+  const center = "#pr-diff-panel input[aria-label='Reviewed: widget.png']";
+  const sidebar = "#changed-files input[aria-label='Viewed: widget.png']";
+  await vi.waitFor(() => element(target, center));
+
+  function clickViewed(selector: string): void {
+    // A real pointer click can flush rendering before the browser finishes checkbox activation.
+    globalThis.addEventListener("click", () => flushSync(), { once: true });
+    element(target, selector).click();
+  }
+
+  function expectViewed(checked: boolean): void {
+    expect(target.querySelector<HTMLInputElement>(sidebar)?.checked).toBe(checked);
+    expect(target.querySelector<HTMLInputElement>(center)?.checked).toBe(checked);
+  }
+
+  expectViewed(false);
+  clickViewed(center);
   await vi.waitFor(() => expect(element(target, progress).getAttribute("value")).toBe("1"));
+  expectViewed(true);
+  clickViewed(sidebar);
+  await vi.waitFor(() => expectViewed(false));
+  clickViewed(sidebar);
+  await vi.waitFor(() => expectViewed(true));
   expect(target.textContent).toContain("Saved on this device");
   expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
 

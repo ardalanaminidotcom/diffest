@@ -27,7 +27,6 @@ import type { DiffLayout } from "./revisions.js";
 import type { Theme } from "./theme.js";
 import type { Snippet } from "svelte";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
-import check from "@iconify-icons/lucide/check";
 import chevronRight from "@iconify-icons/lucide/chevron-right";
 import externalLink from "@iconify-icons/lucide/external-link";
 import { invoke } from "@tauri-apps/api/core";
@@ -47,6 +46,7 @@ import {
 } from "./image-viewer.js";
 import Button from "./ui/button.svelte";
 import Picker from "./ui/picker.svelte";
+import ViewedCheckbox from "./ui/viewed-checkbox.svelte";
 
 interface Properties {
   entry: ReviewEntry;
@@ -161,15 +161,8 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
         <span class="sr-only">Toggle diff for {name}</span>
       </Button>
     </h2>
-    <span class="ui-checkbox-control">
-      <input class="ui-checkbox"
-        type="checkbox" checked={reviewed} aria-disabled={busy} aria-label={"Reviewed: " + name}
-        title={reviewed ? "Clear review mark" : "Mark as reviewed"} onclick={(event) => {
-          event.preventDefault();
-          if (!busy) onreview(index);
-        }} />
-      <Icon icon={check} class="ui-checkbox-check" aria-hidden="true" />
-    </span>
+    <ViewedCheckbox label={`Reviewed: ${ name }`} checked={reviewed} disabled={busy}
+      title={reviewed ? "Clear review mark" : "Mark as reviewed"} onchange={() => onreview(index)} />
   </div>
 
   <div class="flex flex-wrap items-center gap-1 text-foreground" use:portal={slots.metadata}>
