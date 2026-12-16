@@ -95,11 +95,15 @@ it("renders proxied images and signed GitHub attachments inline", async () => {
     `<img src="${ signed }">`,
   ].join(""));
   const target = render([
-    "![Preview](https://images.example/preview.gif)",
+    '<img src="https://images.example/preview.gif" alt="Preview" width="120" height="24" style="width: 600px">',
     `[![Attachment](/user-attachments/assets/${ id })](https://github.com/example/project)`,
     `![Legacy attachment](/example/project/assets/123/${ id })`,
   ].join("\n\n"), "https://github.com/example/project/pull/42", images);
-  await vi.waitFor(() => expect(target.querySelector("img[alt='Preview']")?.getAttribute("src")).toBe(pixel));
+  const preview = target.querySelector("img[alt='Preview']");
+  await vi.waitFor(() => expect(preview?.getAttribute("src")).toBe(pixel));
+  expect(preview?.getAttribute("width")).toBe("120");
+  expect(preview?.getAttribute("height")).toBe("24");
+  expect(preview?.hasAttribute("style")).toBe(false);
   expect(target.querySelector("a img[alt='Attachment']")?.getAttribute("src")).toBe(pixel);
   expect(target.querySelector("img[alt='Legacy attachment']")?.getAttribute("src")).toBe(pixel);
   expect(invoke).toHaveBeenCalledWith("load_markdown_image", {

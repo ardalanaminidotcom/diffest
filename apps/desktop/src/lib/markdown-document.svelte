@@ -196,7 +196,7 @@ function showDocument(element: HTMLElement): () => void {
 
   .markdown-document :global(img) {
     max-width: 100%;
-    height: auto;
+    object-fit: contain;
   }
 
   .markdown-document :global(hr) {

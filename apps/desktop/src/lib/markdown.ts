@@ -9,6 +9,7 @@ const parser = new MarkdownIt({
 }).use(tasklist)
   .use(footnote);
 const idPrefix = "user-content-";
+const imageDimensions = ["width", "height"];
 const markdownClasses = new Set([
   "footnotes",
   "footnotes-sep",
@@ -143,6 +144,7 @@ function renderMarkdown(source: string, baseUrl?: string): DocumentFragment | nu
       "title",
       "type",
     ],
+    ADD_ATTR            : (name, tag) => tag === "img" && imageDimensions.includes(name),
     ALLOW_ARIA_ATTR     : false,
     ALLOW_DATA_ATTR     : false,
     SANITIZE_NAMED_PROPS: true,
@@ -163,6 +165,10 @@ function renderMarkdown(source: string, baseUrl?: string): DocumentFragment | nu
 
   // Resource URLs are resolved separately from the sanitized document.
   for (const image of fragment.querySelectorAll("img")) {
+    for (const dimension of imageDimensions) {
+      const value = image.getAttribute(dimension);
+      if (value !== null && !/^\d+$/u.test(value.trim())) image.removeAttribute(dimension);
+    }
     const imageSource = image.getAttribute("src");
     if (imageSource && /^data:image\/(?:avif|gif|jpeg|png|webp);base64,/iu.test(imageSource)) continue;
     const url = imageSource && resolveLink(imageSource, baseUrl);
