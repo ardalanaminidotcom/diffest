@@ -2,7 +2,10 @@ use super::{
     ACCESS_ERROR, API, Credentials, GitHub, GitHubError, PAGE_SIZE, Repository, Result,
     UNEXPECTED_RESPONSE, checked, decode, is_public_repository, paged, send,
 };
-use reqwest::{RequestBuilder, header::LINK};
+use reqwest::{
+    RequestBuilder,
+    header::{ACCEPT, HeaderMap, HeaderValue, LINK},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -75,6 +78,7 @@ struct Pull {
     summary: PullSummary,
     node_id: String,
     body: Option<String>,
+    body_html: Option<String>,
     user: Option<Author>,
     #[serde(default)]
     requested_reviewers: Vec<Author>,
@@ -99,6 +103,7 @@ impl Pull {
         PullOverview {
             summary: self.summary,
             description: self.body,
+            description_html: self.body_html,
             author: self
                 .user
                 .map_or_else(|| "ghost".to_owned(), |user| user.login),
@@ -191,6 +196,7 @@ struct PullOverview {
     #[serde(flatten)]
     summary: PullSummary,
     description: Option<String>,
+    description_html: Option<String>,
     author: String,
     base_branch: String,
     head_branch: String,
@@ -425,7 +431,7 @@ impl GitHub {
             format!(r#"in:title "{}""#, query.replace(['"', '\\'], " "))
         };
         if let (Some(1), Some(number)) = (page, number) {
-            let pull = match self.pull(token, repository, number).await {
+            let pull = match self.pull(token, repository, number, false).await {
                 Ok(pull) if pull.state == "open" => Some(pull),
                 Ok(_) => None,
                 Err(error) if error.kind == "resource_inaccessible" => None,
@@ -498,9 +504,17 @@ impl GitHub {
         token: Option<&str>,
         repository: &Repository,
         number: u32,
+        rendered_description: bool,
     ) -> Result<Pull> {
         let path = format!("/repos/{}/pulls/{number}", repository.full_name);
-        let pull: Pull = self.json(self.rest_get(&path, token), PR_MISSING).await?;
+        let mut request = self.rest_get(&path, token);
+        if rendered_description {
+            request = request.headers(HeaderMap::from_iter([(
+                ACCEPT,
+                HeaderValue::from_static("application/vnd.github.full+json"),
+            )]));
+        }
+        let pull: Pull = self.json(request, PR_MISSING).await?;
         if pull.base.repo.as_ref().is_none_or(|base| {
             base.id != repository.id
                 || (repository.public
@@ -516,16 +530,24 @@ impl GitHub {
         token: Option<&'token str>,
         repository: &Repository,
         number: u32,
+        rendered_description: bool,
         session_expired: &mut bool,
     ) -> Result<(Pull, Option<&'token str>)> {
-        match self.pull(token, repository, number).await {
+        match self
+            .pull(token, repository, number, rendered_description)
+            .await
+        {
             Err(error)
                 if repository.public
                     && token.is_some()
                     && matches!(error.kind, "session_expired" | "resource_inaccessible") =>
             {
                 *session_expired |= error.kind == "session_expired";
-                Ok((self.pull(None, repository, number).await?, None))
+                Ok((
+                    self.pull(None, repository, number, rendered_description)
+                        .await?,
+                    None,
+                ))
             }
             result => result.map(|pull| (pull, token)),
         }
@@ -710,7 +732,7 @@ pub async fn github_open_pull(
         .as_ref()
         .map(|session| session.access_token.as_str());
     let (pull, read_token) = github
-        .read_pull(token, &repository, number, &mut session_expired)
+        .read_pull(token, &repository, number, false, &mut session_expired)
         .await?;
     let revision = pull.revision();
     let files = github.pull_files(read_token, &repository, &pull).await?;
@@ -738,7 +760,7 @@ pub async fn github_open_pull(
     } else {
         None
     };
-    let current = github.pull(read_token, &repository, number).await?;
+    let current = github.pull(read_token, &repository, number, true).await?;
     if current.node_id != pull.node_id
         || current.revision() != revision
         || current.changed_files != pull.changed_files
@@ -787,7 +809,7 @@ pub async fn github_viewed(
     }
 
     let (current, read_token) = github
-        .read_pull(token, &repository, number, &mut session_expired)
+        .read_pull(token, &repository, number, true, &mut session_expired)
         .await?;
     let current_revision = current.revision();
     let mut viewed = ViewedState {
@@ -841,7 +863,7 @@ pub async fn github_set_viewed(
         return Err(GitHubError::private_access_required());
     }
     let pull = github
-        .pull(Some(token), &repository, number)
+        .pull(Some(token), &repository, number, false)
         .await
         .map_err(|error| {
             if repository.public && error.kind == "resource_inaccessible" {

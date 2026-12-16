@@ -1,6 +1,7 @@
 mod category_settings;
 mod github;
 mod image_viewer;
+mod markdown_image;
 
 use diffest_core::category_settings::CategorySettings;
 use diffest_core::{
@@ -554,6 +555,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_external_url,
+            markdown_image::load_markdown_image,
             github::github_session,
             github::github_begin_sign_in,
             github::github_poll_sign_in,

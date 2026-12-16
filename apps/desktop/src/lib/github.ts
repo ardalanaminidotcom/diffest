@@ -52,6 +52,7 @@ interface GitHubFile extends ChangedFile {
 
 interface GitHubPullOverview extends GitHubPull {
   description: string | null;
+  descriptionHtml?: string | null;
   author: string;
   baseBranch: string;
   headBranch: string;

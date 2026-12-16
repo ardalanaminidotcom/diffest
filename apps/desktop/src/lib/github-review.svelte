@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type Categorization, type FileCategory, type FileSidebarLayout, groupFiles } from "./category-settings.js";
 import { reviewFileOrder, samePaths } from "./file-hierarchy.js";
+import { githubMarkdownImages } from "./github-markdown-images.js";
 import { savePull, savedPull, savedSnapshot } from "./github-review-session.js";
 import {
   type ViewedChange, claimLocalViewed, clearLocalViewed, pendingViewed, saveLocalViewed,
@@ -92,6 +93,7 @@ let overview = $state.raw<GitHubPullOverview | null>(null);
 let refreshing = $state(false);
 let panelTabs = $state<HTMLDivElement>();
 const currentOverview = $derived(overview ?? review);
+const resolveOverviewImage = $derived(githubMarkdownImages(currentOverview?.descriptionHtml));
 const reviewUrl = $derived(`https://github.com/${ project.repository.fullName }/pull/${ review?.number ?? "" }`);
 const pickerSelection = $derived.by(() => {
   if (!currentOverview) return;
@@ -173,7 +175,7 @@ const viewed = $derived.by(() => {
     if (checked) viewedPathSet.add(path);
     else viewedPathSet.delete(path);
   }
-  return new Set(paths.flatMap((path, index) => (viewedPathSet.has(path) ? [index] : [])));
+  return new Set(paths.flatMap((path, index) => viewedPathSet.has(path) ? [index] : []));
 });
 let categorized = $state.raw<{
   paths: string[];
@@ -796,7 +798,7 @@ export async function refresh(): Promise<void> {
           @{currentOverview.author} · <code>{currentOverview.headBranch}</code> → <code>{currentOverview.baseBranch}</code>
         </p>
         {#if currentOverview.description}
-          <MarkdownDocument source={currentOverview.description} baseUrl={reviewUrl} />
+          <MarkdownDocument source={currentOverview.description} baseUrl={reviewUrl} resolveImage={resolveOverviewImage} />
         {/if}
         <p class="mb-0 mt-3 text-[0.85rem] text-muted">
           {currentOverview.changedFiles} changed {currentOverview.changedFiles === 1 ? "file" : "files"}

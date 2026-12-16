@@ -1,19 +1,26 @@
 // @vitest-environment jsdom
 import { invoke } from "@tauri-apps/api/core";
 import { flushSync, mount, unmount } from "svelte";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { githubMarkdownImages } from "../src/lib/github-markdown-images.js";
 import MarkdownDocument from "../src/lib/markdown-document.svelte";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(null) }));
 
-const baseUrl = "https://gitlab.example/widgets/review/-/merge_requests/42";
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
-function render(source: string, reviewUrl = baseUrl): HTMLElement {
+const baseUrl = "https://gitlab.example/widgets/review/-/merge_requests/42";
+const pixel = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
+
+function render(source: string, reviewUrl = baseUrl, resolveImage?: (source: string) => string | null): HTMLElement {
   const target = document.createElement("div");
   document.body.append(target);
   const properties = {
     source,
     baseUrl: reviewUrl,
+    resolveImage,
   };
   const instance = mount(MarkdownDocument, {
     target,
@@ -76,6 +83,32 @@ it("renders one continuous Markdown document and preserves safe embedded HTML", 
   expect(target.querySelector("table strong")?.textContent).toBe("Ready");
 });
 
+it("renders proxied images and signed GitHub attachments inline", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(pixel)
+    .mockResolvedValueOnce(pixel);
+  const proxy = "https://camo.githubusercontent.com/hash/preview";
+  const id = "09fddee8-cd50-43ce-ac4a-70e041d0c749";
+  const signed = `https://private-user-images.githubusercontent.com/123/456-${ id }.gif?jwt=signature`;
+  const images = githubMarkdownImages([
+    `<img src="${ proxy }" data-canonical-src="https://images.example/preview.gif">`,
+    `<img src="${ signed }">`,
+  ].join(""));
+  const target = render([
+    "![Preview](https://images.example/preview.gif)",
+    `[![Attachment](/user-attachments/assets/${ id })](https://github.com/example/project)`,
+  ].join("\n\n"), "https://github.com/example/project/pull/42", images);
+  await vi.waitFor(() => expect(target.querySelector("img[alt='Preview']")?.getAttribute("src")).toBe(pixel));
+  expect(target.querySelector("a img[alt='Attachment']")?.getAttribute("src")).toBe(pixel);
+  expect(invoke).toHaveBeenCalledWith("load_markdown_image", {
+    url      : proxy,
+    automatic: true,
+  });
+  expect(invoke).toHaveBeenCalledWith("load_markdown_image", {
+    url      : signed,
+    automatic: true,
+  });
+});
+
 it("supports heading links, absolute links, and embedded raster images in local Markdown", () => {
   const target = render([
     "## Résumé",
@@ -96,7 +129,7 @@ it("supports heading links, absolute links, and embedded raster images in local 
   expect(target.querySelector("img")?.alt).toBe("Pixel");
 });
 
-it("resolves links with the review host and opens external resources in the default browser", async () => {
+it("loads images from other hosts only when requested and keeps ordinary links external", async () => {
   const target = render([
     "[Work item](/widgets/review/-/issues/4)",
     "",
@@ -105,13 +138,34 @@ it("resolves links with the review host and opens external resources in the defa
     "<a href=\"javascript:void(0)\">Unsafe link</a>",
   ].join("\n"));
   const links = [...target.querySelectorAll<HTMLAnchorElement>("a[href]")];
-  expect(links.map(link => link.getAttribute("href"))).toEqual([
-    "https://gitlab.example/widgets/review/-/issues/4",
-    "https://gitlab.example/uploads/demo.png",
-  ]);
-  expect(target.querySelector("img")).toBeNull();
+  expect(links.filter(link => !link.hidden).map(link => link.href)).toEqual(["https://gitlab.example/widgets/review/-/issues/4"]);
+  expect(target.querySelector("img[src]")).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+  vi.mocked(invoke).mockResolvedValueOnce(pixel);
+  const load = [...target.querySelectorAll("button")].find(button => button.textContent.includes("Load image"));
+  load?.click();
+  await vi.waitFor(() => expect(target.querySelector("img[alt='Screenshot']")?.getAttribute("src")).toBe(pixel));
+  expect(invoke).toHaveBeenCalledWith("load_markdown_image", {
+    url      : "https://gitlab.example/uploads/demo.png",
+    automatic: false,
+  });
   links[0]?.click();
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("open_external_url", {
     url: "https://gitlab.example/widgets/review/-/issues/4",
   }));
+});
+
+it("keeps an image retry and a browser link available if loading fails", async () => {
+  vi.mocked(invoke).mockRejectedValueOnce("This image format cannot be previewed.")
+    .mockResolvedValueOnce(pixel);
+  const target = render("![Attachment](/uploads/preview)");
+  const load = [...target.querySelectorAll("button")].find(button => button.textContent.includes("Load image"));
+  load?.click();
+  await vi.waitFor(() => {
+    expect(target.querySelector("[role='status']")?.textContent).toContain("This image format cannot be previewed.");
+    expect(target.querySelector<HTMLAnchorElement>("a:not([hidden])")?.href)
+      .toBe("https://gitlab.example/uploads/preview");
+  });
+  load?.click();
+  await vi.waitFor(() => expect(target.querySelector("img[src]")?.getAttribute("src")).toBe(pixel));
 });

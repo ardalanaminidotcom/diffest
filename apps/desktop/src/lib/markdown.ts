@@ -161,19 +161,18 @@ function renderMarkdown(source: string, baseUrl?: string): DocumentFragment | nu
     else input.remove();
   }
 
-  // The desktop CSP permits embedded raster images. Remote attachments become links.
+  // Resource URLs are resolved separately from the sanitized document.
   for (const image of fragment.querySelectorAll("img")) {
-    const label = image.alt || "Open image";
     const imageSource = image.getAttribute("src");
     if (imageSource && /^data:image\/(?:avif|gif|jpeg|png|webp);base64,/iu.test(imageSource)) continue;
-    if (!imageSource || image.closest("a")) {
-      image.replaceWith(label);
+    const url = imageSource && resolveLink(imageSource, baseUrl);
+    if (!url || !/^https?:/u.test(url)) {
+      image.replaceWith(image.alt);
       continue;
     }
-    const link = fragment.ownerDocument.createElement("a");
-    link.setAttribute("href", imageSource);
-    link.textContent = label;
-    image.replaceWith(link);
+    image.removeAttribute("src");
+    image.dataset.markdownImage = url;
+    image.hidden = true;
   }
 
   const ids = addHeadingIds(fragment);

@@ -17,6 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.7.6", features = [] }
 
 [dependencies]
+base64 = "0.23"
 tauri-plugin-dialog = "2"
 diffest-core = { path = "../../../crates/diffest-core" }
 notify = "8.2"
@@ -30,4 +31,4 @@ serde_json = "1"
 # Capabilities are defined at build time.
 tauri = { version = "2.12.7", default-features = false, features = ["wry", "common-controls-v6", "x11", "dbus", "compression"] }
 tauri-plugin-updater = "2.14.1"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["net", "sync"] }
