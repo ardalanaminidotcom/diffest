@@ -16,20 +16,25 @@ function imageUrl(source: string | null): URL | null {
   }
 }
 
+function isGitHubImage(url: URL): boolean {
+  return url.protocol === "https:" && !url.port && gitHubImageHosts.has(url.hostname);
+}
+
 function githubMarkdownImages(html?: string | null): (source: string) => string | null {
   const imageUrls = new Map<string, string>();
+  const signedAttachments = new Map<string, string>();
   if (html) {
     // Read URL metadata from the inert template without inserting GitHub's markup into the app.
     const template = globalThis.document.createElement("template");
     template.innerHTML = html;
     for (const image of template.content.querySelectorAll("img[src]")) {
       const source = imageUrl(image.getAttribute("src"));
-      if (source?.protocol !== "https:" || source.port || !gitHubImageHosts.has(source.hostname)) continue;
+      if (!source || !isGitHubImage(source)) continue;
       const canonical = imageUrl(image.getAttribute("data-canonical-src"));
-      if (canonical && source.hostname === "camo.githubusercontent.com") imageUrls.set(canonical.href, source.href);
+      if (canonical) imageUrls.set(canonical.href, source.href);
       if (source.hostname === "private-user-images.githubusercontent.com") {
         const asset = /-(?<id>[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.[^/]+$/iu.exec(source.pathname)?.groups?.id;
-        if (asset) imageUrls.set(`https://github.com/user-attachments/assets/${ asset.toLowerCase() }`, source.href);
+        if (asset) signedAttachments.set(asset.toLowerCase(), source.href);
       }
     }
   }
@@ -37,8 +42,12 @@ function githubMarkdownImages(html?: string | null): (source: string) => string 
   return (source) => {
     const url = imageUrl(source);
     if (!url) return null;
-    const trusted = url.protocol === "https:" && !url.port && gitHubImageHosts.has(url.hostname);
-    return imageUrls.get(url.href) ?? (trusted ? url.href : null);
+    const resolved = imageUrls.get(url.href);
+    if (resolved) return resolved;
+    if (isGitHubImage(url)) return url.href;
+    if (url.origin !== "https://github.com") return null;
+    const asset = /^\/(?:user-attachments\/assets|[^/]+\/[^/]+\/assets\/\d+)\/([^/]+)$/iu.exec(url.pathname)?.[1];
+    return asset ? signedAttachments.get(asset.toLowerCase()) ?? null : null;
   };
 }
 

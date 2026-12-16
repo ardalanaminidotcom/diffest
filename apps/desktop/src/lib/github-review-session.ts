@@ -100,8 +100,9 @@ function savePull(project: GitHubProject, review: GitHubReview): void {
     const snapshotKey = `${ key }${ snapshotSuffix }`;
     const snapshot = JSON.stringify({
       ...review,
-      sessionExpired: false,
-      viewed        : null,
+      descriptionHtml: null,
+      sessionExpired : false,
+      viewed         : null,
     });
     if (snapshot.length > snapshotBudget) {
       storage.removeItem(snapshotKey);

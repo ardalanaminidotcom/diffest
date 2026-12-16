@@ -1,6 +1,5 @@
 <script lang="ts">
 import { invoke } from "@tauri-apps/api/core";
-import { untrack } from "svelte";
 import { showMarkdownImages } from "./markdown-images.js";
 import { renderMarkdown } from "./markdown.js";
 import Button from "./ui/button.svelte";
@@ -44,11 +43,11 @@ function openLink(event: MouseEvent): void {
 function showDocument(element: HTMLElement): () => void {
   element.replaceChildren(rendered?.cloneNode(true) ?? source);
 
-  // Refreshed signed URLs should not reset already displayed images.
-  showMarkdownImages(element, untrack(() => resolveImage));
+  const removeImages = showMarkdownImages(element, sourceUrl => resolveImage?.(sourceUrl) ?? null);
   element.addEventListener("click", openLink);
   element.addEventListener("auxclick", openLink);
   return () => {
+    removeImages();
     element.removeEventListener("click", openLink);
     element.removeEventListener("auxclick", openLink);
   };

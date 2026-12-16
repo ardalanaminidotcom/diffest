@@ -93,7 +93,9 @@ let overview = $state.raw<GitHubPullOverview | null>(null);
 let refreshing = $state(false);
 let panelTabs = $state<HTMLDivElement>();
 const currentOverview = $derived(overview ?? review);
-const resolveOverviewImage = $derived(githubMarkdownImages(currentOverview?.descriptionHtml));
+const description = $derived(currentOverview?.description);
+const descriptionHtml = $derived(currentOverview?.descriptionHtml);
+const resolveOverviewImage = $derived(githubMarkdownImages(descriptionHtml));
 const reviewUrl = $derived(`https://github.com/${ project.repository.fullName }/pull/${ review?.number ?? "" }`);
 const pickerSelection = $derived.by(() => {
   if (!currentOverview) return;
@@ -797,8 +799,8 @@ export async function refresh(): Promise<void> {
         <p class="mb-0 mt-2 text-[0.85rem] wrap-anywhere text-muted">
           @{currentOverview.author} · <code>{currentOverview.headBranch}</code> → <code>{currentOverview.baseBranch}</code>
         </p>
-        {#if currentOverview.description}
-          <MarkdownDocument source={currentOverview.description} baseUrl={reviewUrl} resolveImage={resolveOverviewImage} />
+        {#if description}
+          <MarkdownDocument source={description} baseUrl={reviewUrl} resolveImage={resolveOverviewImage} />
         {/if}
         <p class="mb-0 mt-3 text-[0.85rem] text-muted">
           {currentOverview.changedFiles} changed {currentOverview.changedFiles === 1 ? "file" : "files"}

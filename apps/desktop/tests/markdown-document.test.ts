@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { invoke } from "@tauri-apps/api/core";
 import { flushSync, mount, unmount } from "svelte";
+import { createSubscriber } from "svelte/reactivity";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { githubMarkdownImages } from "../src/lib/github-markdown-images.js";
 import MarkdownDocument from "../src/lib/markdown-document.svelte";
@@ -96,9 +97,11 @@ it("renders proxied images and signed GitHub attachments inline", async () => {
   const target = render([
     "![Preview](https://images.example/preview.gif)",
     `[![Attachment](/user-attachments/assets/${ id })](https://github.com/example/project)`,
+    `![Legacy attachment](/example/project/assets/123/${ id })`,
   ].join("\n\n"), "https://github.com/example/project/pull/42", images);
   await vi.waitFor(() => expect(target.querySelector("img[alt='Preview']")?.getAttribute("src")).toBe(pixel));
   expect(target.querySelector("a img[alt='Attachment']")?.getAttribute("src")).toBe(pixel);
+  expect(target.querySelector("img[alt='Legacy attachment']")?.getAttribute("src")).toBe(pixel);
   expect(invoke).toHaveBeenCalledWith("load_markdown_image", {
     url      : proxy,
     automatic: true,
@@ -107,6 +110,31 @@ it("renders proxied images and signed GitHub attachments inline", async () => {
     url      : signed,
     automatic: true,
   });
+});
+
+it("uses fresh attachment metadata without resetting previews already loaded in the document", async () => {
+  const refresh = new globalThis.EventTarget();
+  const observe = createSubscriber((update) => {
+    refresh.addEventListener("change", update);
+    return () => refresh.removeEventListener("change", update);
+  });
+  let url = "https://private-user-images.githubusercontent.com/attachment?jwt=old";
+  vi.mocked(invoke).mockRejectedValueOnce("The image could not be downloaded.")
+    .mockResolvedValueOnce(pixel);
+  const target = render("![Attachment](https://github.com/user-attachments/assets/image)", baseUrl, () => {
+    observe();
+    return url;
+  });
+  await vi.waitFor(() => expect(target.querySelector("[role='status']")?.textContent)
+    .toContain("The image could not be downloaded."));
+  url = "https://private-user-images.githubusercontent.com/attachment?jwt=fresh";
+  refresh.dispatchEvent(new globalThis.Event("change"));
+  await vi.waitFor(() => expect(target.querySelector("img[src]")?.getAttribute("src")).toBe(pixel));
+  url = "https://private-user-images.githubusercontent.com/attachment?jwt=next";
+  refresh.dispatchEvent(new globalThis.Event("change"));
+  flushSync();
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(target.querySelector("img[src]")?.getAttribute("src")).toBe(pixel);
 });
 
 it("supports heading links, absolute links, and embedded raster images in local Markdown", () => {
