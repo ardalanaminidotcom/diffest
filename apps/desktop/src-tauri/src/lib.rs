@@ -504,6 +504,11 @@ async fn read_diff_context(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The GitHub client and updater share the process-wide TLS provider.
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .expect("failed to install the Rustls crypto provider");
+
     let updater = tauri_plugin_updater::Builder::new();
     #[cfg(target_os = "macos")]
     let updater = match option_env!("DIFFEST_MACOS_UPDATER_TARGET") {

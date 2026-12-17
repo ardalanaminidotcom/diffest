@@ -157,7 +157,6 @@ pub struct GitHub {
 
 impl GitHub {
     pub fn new() -> std::result::Result<Self, reqwest::Error> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::builder()
             .user_agent(concat!("Diffest/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
