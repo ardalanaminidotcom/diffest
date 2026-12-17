@@ -644,6 +644,138 @@ it("opens an authorized GitHub repository in PRs without a checkout", async () =
   expect(element(target, row).textContent).toContain("widgets");
 });
 
+it("compares a PR image and binary document without a checkout", async () => {
+  revisionCommands.mockResolvedValue([]);
+  const files = ["icon.png", "report.pdf"].map(path => ({
+    path,
+    previousPath: null,
+    status      : "M",
+    patch       : "",
+    additions   : 0,
+    deletions   : 0,
+  }));
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        files,
+        changedFiles: files.length,
+      };
+    }
+    if (command === "github_read_file") {
+      const path = parameters.source.path;
+      const version = path === "icon.png"
+        ? {
+            path,
+            format : "PNG",
+            preview: "data:image/png;base64,iVBORw0KGgo=",
+          }
+        : {
+            path,
+            format : "PDF",
+            preview: null,
+          };
+      return {
+        before: {
+          ...version,
+          byteSize: 48,
+        },
+        after: {
+          ...version,
+          byteSize: 120,
+        },
+      };
+    }
+    return null;
+  });
+
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const diffTab = await vi.waitFor(() => element(target, "#pr-diff-tab"));
+  diffTab.click();
+  await vi.waitFor(() => {
+    const image = element(target, "#file-review-0 [aria-label='Image comparison']");
+    expect(image.querySelectorAll("img")).toHaveLength(2);
+    const report = element(target, "#file-review-1 [aria-label='File comparison']");
+    expect(report.textContent).toContain("48 B");
+    expect(report.textContent).toContain("120 B");
+  });
+  expect(element(target, "#pr-diff-panel").textContent).not.toContain("unavailable from GitHub");
+});
+
+it("expands omitted PR context when GitHub returns a patch without its final newline", async () => {
+  const path = "workspace-brand.svelte";
+  const before = [
+    "<script>",
+    "import desktopPackage from './package.json';",
+    "const name = 'Diffest';",
+    "</script>",
+    "<span>{name}</span>",
+    "",
+  ].join("\n");
+  const after = before.replace("<span>{name}</span>", "<strong>{name}</strong>");
+  const file = {
+    path,
+    previousPath: null,
+    status      : "M",
+    patch       : [
+      "@@ -3,3 +3,3 @@",
+      " const name = 'Diffest';",
+      " </script>",
+      "-<span>{name}</span>",
+      "+<strong>{name}</strong>",
+    ].join("\n"),
+    additions: 1,
+    deletions: 1,
+  };
+  revisionCommands.mockResolvedValue([]);
+  const context = Promise.withResolvers<unknown>();
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        files       : [file],
+        changedFiles: 1,
+      };
+    }
+    if (command === "github_read_file" && parameters.text) return context.promise;
+    return null;
+  });
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const diffTab = await vi.waitFor(() => element(target, "#pr-diff-tab"));
+  diffTab.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("<strong>{name}</strong>"));
+  expect(displayedPatch(target)).not.toContain("import desktopPackage");
+  context.resolve({
+    before: {
+      path,
+      text: before,
+    },
+    after: {
+      path,
+      text: after,
+    },
+  });
+
+  const expand = await vi.waitFor(() => {
+    const button = diffPanes(target).at(0)
+      ?.querySelector<HTMLElement>("[data-expand-button]");
+    if (!button) throw new Error("Missing context expansion button");
+    return button;
+  });
+  expand.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("import desktopPackage"));
+});
+
 it("manages GitHub in Settings and browses repositories from Projects", async () => {
   revisionCommands.mockResolvedValue([]);
   let account: typeof githubAccount | null = null;

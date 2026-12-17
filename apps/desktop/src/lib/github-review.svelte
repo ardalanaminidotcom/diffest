@@ -22,7 +22,7 @@ import {
   githubSessionExpired, githubViewedUnavailable, sameGitHubRevision,
 } from "./github.js";
 import MarkdownDocument from "./markdown-document.svelte";
-import { parseReviewPatch } from "./patch.js";
+import { parseGitHubReviewPatch } from "./patch.js";
 import ReviewFileTree from "./review-file-tree.svelte";
 import ReviewFilesHeader from "./review-files-header.svelte";
 import ReviewStream from "./review-stream.svelte";
@@ -251,9 +251,11 @@ $effect(() => {
 });
 
 // GitHub can return a text patch for an image path, such as a Git LFS pointer change.
-const patches = $derived(files.map(file => parseReviewPatch(file, false)));
-const missing = $derived(files.filter((file, index) => !file.patch
-  || patches[index].added < file.additions || patches[index].removed < file.deletions));
+const patches = $derived(files.map(parseGitHubReviewPatch));
+const missing = $derived(files.filter((file, index) => {
+  const { added, removed } = patches[index];
+  return added < file.additions || removed < file.deletions;
+}));
 const reviewKey = $derived(review ? `${ review.id }/${ review.revision.base }/${ review.revision.head }` : "");
 
 function failure(error: unknown): string {
@@ -865,14 +867,12 @@ export async function refresh(): Promise<void> {
         {#if files.length}
           {#key reviewKey}
             <ReviewStream {files} {order} {categories} reviewedFiles={viewed} worktree={null}
-              comparison={null} checkout="" {theme} {layout} {patches} sizeChange={() => null}
+              comparison={null} checkout={mainCheckout ?? ""} {theme} {layout} {patches} sizeChange={() => null}
+              github={{ ...scope, number: review.number, revision: review.revision,
+                mergeBase: review.mergeBase ?? null, headRepository: review.headRepository ?? null }}
               busy={loadingReview || outdated}
               onactivefile={index => { if (panel === "diff") activeDiffFile = index; }}
-              onscroll={() => {}} onreview={index => mark([index], !viewed.has(index))} onstage={() => {}} bind:this={stream}>
-              {#snippet unavailable()}
-                <p class="m-0 px-[0.8rem] py-[0.55rem] text-muted">Diff unavailable from GitHub</p>
-              {/snippet}
-            </ReviewStream>
+              onscroll={() => {}} onreview={index => mark([index], !viewed.has(index))} onstage={() => {}} bind:this={stream} />
           {/key}
         {:else}
           <p class="m-0 p-5" role="status">No changed files.</p>

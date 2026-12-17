@@ -135,5 +135,21 @@ function hydrateReviewDiff(diff: FileDiffMetadata, { before, after }: FileDetail
   return matches ? hydrated : null;
 }
 
-export { hydrateReviewDiff, parseReviewPatch };
+function parseGitHubReviewPatch(file: ChangedFile): ReviewPatch {
+  const { patch } = file;
+  if (!patch) {
+    return {
+      ...parseReviewPatch(file, false),
+      binary: true,
+    };
+  }
+
+  // GitHub omits the last patch newline, including when the blob has one.
+  return parseReviewPatch({
+    ...file,
+    patch: patch.endsWith("\n") ? patch : `${ patch }\n`,
+  }, false);
+}
+
+export { hydrateReviewDiff, parseGitHubReviewPatch, parseReviewPatch };
 export type { ReviewPatch };

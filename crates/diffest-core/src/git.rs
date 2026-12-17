@@ -375,6 +375,51 @@ pub(crate) fn fetch_branches(checkout: &Path, background: bool) -> Result<(), St
     })
 }
 
+pub(crate) fn fetch_pull_objects(
+    checkout: &Path,
+    remote: &str,
+    number: u32,
+    commits: &[&str],
+) -> Result<(), String> {
+    check_transport_config(checkout)?;
+    let default_ssh = std::env::var_os("GIT_SSH_COMMAND").is_none()
+        && std::env::var_os("GIT_SSH").is_none()
+        && git(checkout, &["config", "--get", "core.sshCommand"]).is_err();
+    without_hooks(checkout, |run| {
+        let mut args = vec!["-c", NONINTERACTIVE_CREDENTIALS, "-c", "core.askPass="];
+        if default_ssh {
+            args.extend_from_slice(&["-c", "core.sshCommand=ssh -o BatchMode=yes"]);
+        }
+        args.extend_from_slice(&[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--refmap=",
+            "--",
+            remote,
+        ]);
+        let fetch = |refs: &[&str]| run(&[args.as_slice(), refs].concat());
+        if fetch(commits).is_err() {
+            let pull_ref = format!("refs/pull/{number}/head");
+            fetch(&[&pull_ref])?;
+            let missing: Vec<_> = commits
+                .iter()
+                .copied()
+                .filter(|commit| resolve_commit(checkout, commit).is_err())
+                .collect();
+            if !missing.is_empty() {
+                fetch(&missing)?;
+            }
+        }
+        // A moved PR ref must never substitute for the pinned commits.
+        commits
+            .iter()
+            .try_for_each(|commit| resolve_commit(checkout, commit).map(|_| ()))
+    })
+}
+
 fn check_transport_config(checkout: &Path) -> Result<(), String> {
     check_repository_config(
         checkout,

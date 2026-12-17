@@ -9,11 +9,10 @@ import {
   CodeView,
   DEFAULT_CODE_VIEW_FILE_METRICS,
 } from "@pierre/diffs";
-import { invoke } from "@tauri-apps/api/core";
-import { type Snippet, mount, onMount, tick, unmount } from "svelte";
+import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
-import { type FileDetails, fileDetailsSource } from "./file-details.js";
+import { type GitHubFileReview, fileDetailsSource, readReviewFile } from "./file-details.js";
 import { type ReviewPatch, hydrateReviewDiff } from "./patch.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
 import { getReviewWorkerPool } from "./review-worker-pool.js";
@@ -26,12 +25,12 @@ interface Properties {
   worktree: WorktreePatch[] | null;
   comparison: Comparison | null;
   checkout: string;
+  github?: GitHubFileReview;
   layout: DiffLayout;
   theme: Theme;
   patches: ReviewPatch[];
   sizeChange(index: number): number | null;
   busy: boolean;
-  unavailable?: Snippet;
   onactivefile(index: number): void;
   onscroll(): void;
   onreview(index: number): void;
@@ -56,8 +55,8 @@ interface FilePosition {
 }
 
 const {
-  files, order, categories, reviewedFiles, worktree, comparison, checkout, layout, theme, patches,
-  sizeChange, busy, unavailable, onactivefile, onscroll, onreview, onstage,
+  files, order, categories, reviewedFiles, worktree, comparison, checkout, github, layout, theme, patches,
+  sizeChange, busy, onactivefile, onscroll, onreview, onstage,
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
 const imageLayouts = new SvelteMap<string, ImageLayout>();
@@ -140,7 +139,7 @@ function restoreFocus(): void {
   retainedFocus = null;
 }
 
-const contextKey = $derived(JSON.stringify([checkout, comparison?.start, comparison?.end]));
+const contextKey = $derived(JSON.stringify([checkout, comparison?.start, comparison?.end, github]));
 
 function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
   const { id, index, collapsed } = entry;
@@ -187,17 +186,14 @@ async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
   const entry = entries.get(id);
   const current = itemsById.get(id);
   if (!entry || entry.file.status === "U" || !current || current.item !== item || current.requestedContext) return;
-  const source = fileDetailsSource(entry.file, comparison, entry.patch?.fingerprint ?? null);
+  const source = fileDetailsSource(entry.file, comparison, github ?? entry.patch?.fingerprint ?? null);
   if (!source) return;
   current.requestedContext = true;
   try {
-    const details = await invoke<FileDetails>("read_diff_context", {
-      checkout,
-      source,
-    });
+    const details = await readReviewFile(checkout, source, true);
     const latest = itemsById.get(id);
     const active = entries.get(id);
-    if (!viewer || !latest || !active || latest.contextKey !== contextKey
+    if (!details || !viewer || !latest || !active || latest.contextKey !== contextKey
       || current.contextKey !== contextKey || patches[active.index] !== current.data
       || latest.item.type !== "diff" || latest.item.fileDiff !== fileDiff) return;
     const hydrated = hydrateReviewDiff(fileDiff, details);
@@ -242,6 +238,9 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
         get comparison() {
           return comparison;
         },
+        get github() {
+          return github;
+        },
         get diffLayout() {
           return layout;
         },
@@ -253,9 +252,6 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
         },
         onimagelayout(next: ImageLayout) {
           imageLayouts.set(id, next);
-        },
-        get unavailable() {
-          return unavailable;
         },
         get binary() {
           return patches[(entries.get(id) ?? initial).index]?.binary ?? false;

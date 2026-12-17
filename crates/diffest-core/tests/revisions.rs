@@ -29,6 +29,54 @@ fn init_project(directory: &Path) -> PathBuf {
 }
 
 #[test]
+fn pull_file_fallback_reads_the_pinned_comparison_without_switching_branches() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    let path = checkout.join("notes.txt");
+    fs::write(&path, "merge base\n").unwrap();
+    git(&checkout, &["add", "notes.txt"]);
+    git(&checkout, &["commit", "-m", "Common ancestor"]);
+    let ancestor = git(&checkout, &["rev-parse", "HEAD"]);
+    git(&checkout, &["switch", "-c", "topic"]);
+    fs::write(&path, "pinned head\n").unwrap();
+    git(&checkout, &["commit", "-am", "Pull request head"]);
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    fs::write(&path, "advanced head\n").unwrap();
+    git(&checkout, &["commit", "-am", "Advance topic after opening the PR"]);
+    git(&checkout, &["switch", "main"]);
+    fs::write(&path, "base branch tip\n").unwrap();
+    git(&checkout, &["commit", "-am", "Diverge from topic"]);
+    let base = git(&checkout, &["rev-parse", "HEAD"]);
+    fs::write(&path, "working edits\n").unwrap();
+    git(&checkout, &["remote", "add", "upstream", "https://github.com/acme/widgets.git"]);
+
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    app.register_project(&checkout).unwrap();
+    let start = app
+        .prepare_pull_comparison(&checkout, "acme/widgets", 42, [&base, &head], None)
+        .unwrap();
+    assert_eq!(start, ancestor);
+    let details = app
+        .file_details_with_text(
+            &checkout,
+            FileDetailsSource::Comparison {
+                start,
+                end: head,
+                path: "notes.txt".to_owned(),
+                previous_path: None,
+                path_bytes: None,
+                previous_path_bytes: None,
+                status: 'M',
+            },
+        )
+        .unwrap();
+    assert_eq!(details.before.unwrap().text.as_deref(), Some("merge base\n"));
+    assert_eq!(details.after.unwrap().text.as_deref(), Some("pinned head\n"));
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), "main");
+    assert_eq!(fs::read_to_string(path).unwrap(), "working edits\n");
+}
+
+#[test]
 fn review_sessions_and_the_last_opened_project_survive_a_database_reopen() {
     let temp = tempfile::tempdir().unwrap();
     let first = tempfile::tempdir_in(temp.path()).unwrap();

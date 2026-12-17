@@ -25,15 +25,16 @@ export type { ReviewEntry, ReviewSlots };
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { DiffLayout } from "./revisions.js";
 import type { Theme } from "./theme.js";
-import type { Snippet } from "svelte";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import chevronRight from "@iconify-icons/lucide/chevron-right";
 import externalLink from "@iconify-icons/lucide/external-link";
-import { invoke } from "@tauri-apps/api/core";
 import { generatedCategory } from "./category-settings.js";
-import { type FileDetails, fileDetailsSource, fileName, fileSizeChange } from "./file-details.js";
+import {
+  type FileDetails, type GitHubFileReview, fileDetailsSource, fileName, fileSizeChange, openReviewImage, readReviewFile,
+} from "./file-details.js";
 import FilePreviews from "./file-previews.svelte";
 import FileSizeChange from "./file-size-change.svelte";
+import { githubError } from "./github.js";
 import {
   type ImageLayout,
   type ImageSide,
@@ -55,6 +56,7 @@ interface Properties {
   slots: ReviewSlots;
   checkout: string;
   comparison: Comparison | null;
+  github?: GitHubFileReview | undefined;
   binary: boolean;
   diffLayout: DiffLayout;
   imageLayoutOverride?: ImageLayout | undefined;
@@ -63,14 +65,13 @@ interface Properties {
   sizeChange: number | null;
   modes: string;
   busy: boolean;
-  unavailable?: Snippet | undefined;
   ontoggle(): void;
   onreview(index: number): void;
   onstage(patch: WorktreePatch): void;
 }
 
 const {
-  entry, position, host, slots, checkout, comparison, binary, sizeChange, modes, busy, unavailable,
+  entry, position, host, slots, checkout, comparison, github, binary, sizeChange, modes, busy,
   ontoggle, onreview, onstage, diffLayout, imageLayoutOverride, theme, onimagelayout,
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
@@ -81,7 +82,7 @@ let viewerError = $state("");
 let openingViewer = $state(false);
 let selectedSide = $state<ImageSide>("after");
 let reveal = $state(defaultImageReveal);
-const source = $derived(fileDetailsSource(file, comparison, patch?.fingerprint ?? null));
+const source = $derived(fileDetailsSource(file, comparison, github ?? patch?.fingerprint ?? null));
 const imageLayout = $derived(imageLayoutOverride ?? defaultImageLayout(diffLayout));
 const imageSide = $derived(availableImageSide(details, selectedSide));
 const imagePair = $derived(details !== null && hasImagePair(details));
@@ -103,16 +104,14 @@ $effect(() => {
   let current = true;
   detailsError = "";
   viewerError = "";
-  void invoke<FileDetails>("read_file_details", {
-    checkout,
-    source,
-  }).then(
+  void readReviewFile(checkout, source).then(
     (result) => {
       if (!current) return;
       details = result;
+      if (!result && source.kind === "github") detailsError = "Diff unavailable from GitHub";
     },
     (error: unknown) => {
-      if (current) detailsError = String(error);
+      if (current) detailsError = githubError(error);
     },
   );
   return () => {
@@ -133,13 +132,9 @@ async function openImage(layout: ImageLayout, side: ImageSide): Promise<void> {
   openingViewer = true;
   viewerError = "";
   try {
-    await invoke("open_image_viewer", {
-      checkout,
-      source,
-      options,
-    });
+    await openReviewImage(checkout, source, options);
   } catch (error) {
-    viewerError = String(error);
+    viewerError = githubError(error);
   } finally {
     openingViewer = false;
   }
@@ -200,11 +195,7 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
           onopen={(next, side) => { void openImage(next, side); }} />
         {#if viewerError}<p class="m-0 px-3 pb-3 text-removed-ink" role="alert">{viewerError}</p>{/if}
       {:else if (binary || !file.patch) && !detailsError}
-        {#if unavailable && !source}
-          {@render unavailable()}
-        {:else}
-          <p class="m-0 px-[0.8rem] py-[0.55rem] text-muted" role="status">{details ? "No text diff available." : "Loading file…"}</p>
-        {/if}
+        <p class="m-0 px-[0.8rem] py-[0.55rem] text-muted" role="status">{details ? "No text diff available." : "Loading file…"}</p>
       {/if}
     {/if}
   </div>

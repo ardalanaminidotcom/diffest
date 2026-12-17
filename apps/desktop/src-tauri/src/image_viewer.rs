@@ -1,4 +1,4 @@
-use diffest_core::{Application, FileDetailsSource};
+use diffest_core::{Application, FileDetails, FileDetailsSource};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -38,6 +38,18 @@ pub async fn open_image_viewer(
     }
     let checkout = app.require_registered_checkout(&checkout, false)?;
     let details = app.file_details(&checkout, source)?;
+    show_image_viewer(&window, &viewers, details, options)
+}
+
+pub(crate) fn show_image_viewer(
+    window: &WebviewWindow,
+    viewers: &ImageViewers,
+    details: FileDetails,
+    options: Value,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Open image viewers from the review window.".to_owned());
+    }
     let file = [&details.after, &details.before]
         .into_iter()
         .filter_map(Option::as_ref)

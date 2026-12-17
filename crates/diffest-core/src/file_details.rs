@@ -13,14 +13,14 @@ const PREVIEW_LIMIT: u64 = 16 * 1024 * 1024;
 const DIFF_TEXT_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FileRead {
+pub enum FileRead {
     Metadata,
     Preview,
     DiffText,
 }
 
 impl FileRead {
-    fn limit(self) -> u64 {
+    pub fn limit(self) -> u64 {
         match self {
             Self::Metadata => 0,
             Self::Preview => PREVIEW_LIMIT,
@@ -71,6 +71,12 @@ pub struct FileVersionDetails {
     pub text: Option<String>,
 }
 
+impl FileVersionDetails {
+    pub fn from_content(path: &str, size: u64, bytes: Option<&[u8]>, read: FileRead) -> Self {
+        version_details(path.as_bytes(), "", Some(size), bytes, read)
+    }
+}
+
 impl Application {
     pub fn file_details(
         &self,
@@ -102,7 +108,7 @@ impl Application {
         self.read_file_versions(checkout, source, FileRead::DiffText)
     }
 
-    fn read_file_versions(
+    pub fn read_file_versions(
         &self,
         checkout: &Path,
         source: FileDetailsSource,

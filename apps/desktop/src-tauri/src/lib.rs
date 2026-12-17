@@ -576,6 +576,8 @@ pub fn run() {
             github::github_project_repository,
             github::pulls::github_pulls,
             github::pulls::github_open_pull,
+            github::pulls::file_contents::github_read_file,
+            github::pulls::file_contents::github_open_image_viewer,
             github::pulls::github_viewed,
             github::pulls::github_set_viewed,
             desktop_updates_enabled,
