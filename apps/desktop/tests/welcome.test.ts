@@ -1002,6 +1002,7 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
   expect(target.textContent).toContain("GitHub returned 2 of 3 changed files.");
   expect(element(target, "details[open], details").textContent).toContain("docs.txt");
   expect(element(target, "#pr-diff-panel").textContent).not.toMatch(/Base b555555|Head a777777/u);
+  element(target, "#pr-diff-tab").click();
   await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("new widget"));
   githubButton(target, "Split").click();
   await vi.waitFor(() => expect(githubButton(target, "Split").getAttribute("aria-pressed")).toBe("true"));
@@ -3583,13 +3584,16 @@ it("keeps the pinned public PR revision and local marks when connecting GitHub",
   element(target, "input[aria-label='Viewed: widget.png']").click();
   await vi.waitFor(() => expect(element(target, "progress").getAttribute("value")).toBe("1"));
 
+  const disclosure = "#file-review-1 [data-review-disclosure]";
+  element(target, "#pr-diff-tab").click();
+  await vi.waitFor(() => expect(element(target, disclosure).getAttribute("aria-expanded")).toBe("true"));
+
   const settings = await openGitHubSettings(target);
   githubButton(settings, "Connect GitHub").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
   element(settings, "button[aria-label='Back to Review']").click();
   await vi.waitFor(() => expect(target.textContent).toContain("New changes available"));
   expect(element(target, "progress").getAttribute("value")).toBe("1");
-  const disclosure = "#file-review-1 [data-review-disclosure]";
   expect(element(target, disclosure).getAttribute("aria-expanded")).toBe("true");
   latestRevision = firstRevision;
   globalThis.dispatchEvent(new Event("focus"));
