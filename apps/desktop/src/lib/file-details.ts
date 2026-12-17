@@ -159,4 +159,4 @@ export {
   fileDetailsSource, fileName, fileSizeChange, formatByteSize, formatSizeChange, isImageVersion,
   openReviewImage, readReviewFile,
 };
-export type { FileDetails, FileVersion, GitHubFileReview };
+export type { FileDetails, FileDetailsSource, FileVersion, GitHubFileReview };

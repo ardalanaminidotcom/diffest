@@ -55,11 +55,12 @@ function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
         reviewed : false,
         collapsed: false,
       },
-      position  : "first",
+      position   : "first",
       host,
       slots,
-      checkout  : "/checkout",
-      comparison: {
+      readPreview: () => details,
+      checkout   : "/checkout",
+      comparison : {
         baseLabel  : "main",
         targetLabel: "head",
         mode       : "between",

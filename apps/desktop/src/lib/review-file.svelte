@@ -30,7 +30,8 @@ import chevronRight from "@iconify-icons/lucide/chevron-right";
 import externalLink from "@iconify-icons/lucide/external-link";
 import { generatedCategory } from "./category-settings.js";
 import {
-  type FileDetails, type GitHubFileReview, fileDetailsSource, fileName, fileSizeChange, openReviewImage, readReviewFile,
+  type FileDetails, type FileDetailsSource, type GitHubFileReview, fileDetailsSource, fileName, fileSizeChange,
+  openReviewImage,
 } from "./file-details.js";
 import FilePreviews from "./file-previews.svelte";
 import FileSizeChange from "./file-size-change.svelte";
@@ -54,6 +55,7 @@ interface Properties {
   position: "first" | "middle" | "last";
   host: HTMLElement;
   slots: ReviewSlots;
+  readPreview(source: FileDetailsSource): FileDetails | Promise<FileDetails | null>;
   checkout: string;
   comparison: Comparison | null;
   github?: GitHubFileReview | undefined;
@@ -71,7 +73,7 @@ interface Properties {
 }
 
 const {
-  entry, position, host, slots, checkout, comparison, github, binary, sizeChange, modes, busy,
+  entry, position, host, slots, readPreview, checkout, comparison, github, binary, sizeChange, modes, busy,
   ontoggle, onreview, onstage, diffLayout, imageLayoutOverride, theme, onimagelayout,
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
@@ -101,14 +103,21 @@ $effect(() => {
 });
 
 $effect(() => {
+  details = null;
+  detailsError = "";
   if (collapsed) return;
   if (!binary && file.patch) return;
   if (!source) return;
 
-  let current = true;
-  detailsError = "";
   viewerError = "";
-  void readReviewFile(checkout, source).then(
+  const preview = readPreview(source);
+  if (!(preview instanceof Promise)) {
+    details = preview;
+    return;
+  }
+
+  let current = true;
+  void preview.then(
     (result) => {
       if (!current) return;
       details = result;
@@ -120,8 +129,6 @@ $effect(() => {
   );
   return () => {
     current = false;
-    details = null;
-    detailsError = "";
   };
 });
 

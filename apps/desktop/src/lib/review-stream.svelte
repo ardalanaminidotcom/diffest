@@ -12,7 +12,9 @@ import {
 import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
-import { type GitHubFileReview, fileDetailsSource, readReviewFile } from "./file-details.js";
+import {
+  type FileDetails, type FileDetailsSource, type GitHubFileReview, fileDetailsSource, readReviewFile,
+} from "./file-details.js";
 import { type ReviewPatch, hydrateReviewDiff } from "./patch.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
 import { getReviewWorkerPool } from "./review-worker-pool.js";
@@ -54,6 +56,8 @@ interface FilePosition {
   collapsed: boolean | null;
 }
 
+type FilePreview = FileDetails | Promise<FileDetails | null>;
+
 const {
   files, order, categories, reviewedFiles, worktree, comparison, checkout, github, layout, theme, patches,
   sizeChange, busy, onactivefile, onscroll, onreview, onstage,
@@ -62,6 +66,8 @@ const overrides = new SvelteMap<string, boolean>();
 const imageLayouts = new SvelteMap<string, ImageLayout>();
 const itemsById = new Map<string, VersionedItem>();
 const mounted = new Map<string, MountedFile>();
+const previews = new Map<string, FilePreview>();
+let previewContext = "";
 let root: HTMLElement;
 let viewer: CodeView | null = null;
 let pendingFocus: string | null = null;
@@ -140,6 +146,30 @@ function restoreFocus(): void {
 }
 
 const contextKey = $derived(JSON.stringify([checkout, comparison?.start, comparison?.end, github]));
+
+function readPreview(source: FileDetailsSource): FilePreview {
+  if (previewContext !== contextKey) {
+    previews.clear();
+    previewContext = contextKey;
+  }
+  const key = JSON.stringify(source);
+  const cached = previews.get(key);
+  if (cached) return cached;
+
+  const request = readReviewFile(checkout, source);
+  previews.set(key, request);
+  void request.then(
+    (details) => {
+      if (previews.get(key) !== request) return;
+      if (details) previews.set(key, details);
+      else previews.delete(key);
+    },
+    () => {
+      if (previews.get(key) === request) previews.delete(key);
+    },
+  );
+  return request;
+}
 
 function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
   const { id, index, collapsed } = entry;
@@ -237,6 +267,7 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
         },
         host,
         slots,
+        readPreview,
         get checkout() {
           return checkout;
         },
@@ -440,6 +471,7 @@ onMount(() => {
     stop();
     unsubscribe();
     view.cleanUp();
+    previews.clear();
     viewer = null;
   };
 });
