@@ -65,7 +65,7 @@ impl Application {
         let mut query = db
             .prepare(
                 "SELECT id, main_checkout, common_directory FROM projects
-             WHERE id NOT IN (SELECT project_id FROM project_sidebar WHERE removed)",
+             WHERE main_checkout <> '' AND id NOT IN (SELECT project_id FROM project_sidebar WHERE removed)",
             )
             .map_err(settings_error)?;
         let projects = query
@@ -121,7 +121,7 @@ impl Application {
         let checkout = project_id.map(|id| {
             let (main, common): (String, String) = db.query_row(
                 "SELECT main_checkout, common_directory FROM projects
-                 WHERE id = ?1 AND id NOT IN (SELECT project_id FROM project_sidebar WHERE removed)",
+                 WHERE id = ?1 AND main_checkout <> '' AND id NOT IN (SELECT project_id FROM project_sidebar WHERE removed)",
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional().map_err(settings_error)?.ok_or("Project is not registered.")?;

@@ -4,12 +4,28 @@ See the [Diffest README](../../README.md) for installation and usage.
 
 ## Local setup
 
-Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. Install Git and make sure the `git` executable is on your `PATH`. Run these commands from the repository root.
+Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. Install Git and make sure the `git` executable is on your `PATH`.
+
+On Windows ARM64, install the **C++ Clang Compiler for Windows** and **MSBuild support for LLVM (clang-cl) toolset** components in Visual Studio Build Tools. [AWS-LC Windows requirements](https://aws.github.io/aws-lc-rs/requirements/windows.html#build-requirements)
+
+Run these commands from the repository root.
 
 ```sh
 pnpm install
 pnpm --filter @diffest/desktop dev
 ```
+
+### GitHub pull request development
+
+Register a GitHub **OAuth App** and enable **Device Flow**. Use the Diffest repository URL as the homepage and `http://127.0.0.1/oauth/callback` as the authorization callback URL. Device Flow completes sign-in through GitHub’s device page. Use the OAuth App’s public Client ID for local development or update `DIFFEST_GITHUB_CLIENT_ID` in the `release-signing` environment for release builds. On Linux, the signed-in desktop session needs a Secret Service provider such as GNOME Keyring or KWallet. [GitHub OAuth App setup](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
+
+```sh
+DIFFEST_GITHUB_CLIENT_ID=YOUR_CLIENT_ID pnpm --filter @diffest/desktop dev
+```
+
+In **Settings → GitHub**, choose **Connect GitHub** and enter the device code in the browser. The default `public_repo` scope supports syncing viewed marks on public pull requests, including repositories where the reviewer only has read access. Select **Include private repositories** before signing in to request the broader `repo` scope. Organization access policies may restrict OAuth writes or require approval.
+
+Existing Diffest users reconnect once after the OAuth migration. Saved projects, review positions, and locally queued viewed marks still use the same GitHub identities and repository IDs. In Projects, choose **Add Project → Add a GitHub repository**. Search by owner or repository name, or paste a repository or pull request URL. Confirm the selection to save the repository in Projects and open its pull requests without cloning. Open a small PR, mark a file viewed in Diffest, and confirm the change in GitHub. Unmark it in GitHub, then focus Diffest and check that progress updates. Push to the test PR and confirm the original diff stays visible until you choose **Refresh**.
 
 ## Build and test
 

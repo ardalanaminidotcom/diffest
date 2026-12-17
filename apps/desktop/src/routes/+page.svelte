@@ -1,25 +1,11 @@
 <script lang="ts">
-import type {
-  ChangedFile,
-  CommitHistoryPage,
-  CommitHistoryWindow,
-  CommitReviewProgress,
-  Comparison,
-  ComparisonSession,
-  ComparisonUpdate,
-  DiffLayout,
-  Project,
-  Registration,
-  ReviewSelection,
-  ReviewTab,
-  Revisions,
-  StageWorktreePatchResult,
-  WorktreePatch,
-} from "../lib/revisions.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import check from "@iconify-icons/lucide/check";
 import downloadIcon from "@iconify-icons/lucide/download";
+import folderOpen from "@iconify-icons/lucide/folder-open";
 import gitBranch from "@iconify-icons/lucide/git-branch";
 import gitCommitHorizontal from "@iconify-icons/lucide/git-commit-horizontal";
+import githubIcon from "@iconify-icons/lucide/github";
 import panelLeft from "@iconify-icons/lucide/panel-left";
 import panelRight from "@iconify-icons/lucide/panel-right";
 import plus from "@iconify-icons/lucide/plus";
@@ -40,17 +26,50 @@ import {
 } from "../lib/category-settings.js";
 import CategorySettings from "../lib/category-settings.svelte";
 import { type FileDetails, fileDetailsSource, fileSizeChange } from "../lib/file-details.js";
-import { directoryTree, hierarchyOrder } from "../lib/file-hierarchy.js";
+import { reviewFileOrder, samePaths } from "../lib/file-hierarchy.js";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
+import { GitHubConnection } from "../lib/github-connection.svelte.js";
+import {
+  removeOtherAccountSnapshots, removeProjectSnapshots, saveCheckoutPulls,
+  savePullLayout, savedCheckoutPulls, savedPullLayout,
+} from "../lib/github-review-session.js";
+import GitHubReview from "../lib/github-review.svelte";
+import {
+  type GitHubAccount, type GitHubProject, type GitHubPullCatalog, type GitHubRepository,
+  githubError, githubPublicRepositoryMissing,
+  githubRepositoryAccessDenied, githubSessionExpired,
+} from "../lib/github.js";
 import { parseReviewPatch } from "../lib/patch.js";
+import ProjectAddDialog from "../lib/project-add-dialog.svelte";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
 import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
 import ReviewFileTree from "../lib/review-file-tree.svelte";
+import ReviewFilesHeader from "../lib/review-files-header.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import { type ReviewSession, ReviewSessions, availableReviewRange } from "../lib/review-session.js";
 import ReviewStream from "../lib/review-stream.svelte";
+import ReviewTabs, { type ReviewMode } from "../lib/review-tabs.svelte";
 import { getReviewWorkerPool } from "../lib/review-worker-pool.js";
+import {
+  type ChangedFile,
+  type CommitHistoryPage,
+  type CommitHistoryWindow,
+  type CommitReviewProgress,
+  type Comparison,
+  type ComparisonSession,
+  type ComparisonUpdate,
+  type DiffLayout,
+  type Project,
+  type Registration,
+  type ReviewSelection,
+  type ReviewTab,
+  type Revisions,
+  type StageWorktreePatchResult,
+  type WorktreePatch,
+  canOpenProject,
+  isGitHubOnlyProject,
+} from "../lib/revisions.js";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
 import { type Theme, watchTheme } from "../lib/theme.js";
 import Button from "../lib/ui/button.svelte";
@@ -59,6 +78,27 @@ import Picker from "../lib/ui/picker.svelte";
 import WindowTitleBar from "../lib/window-title-bar.svelte";
 import WorkspaceBrand from "../lib/workspace-brand.svelte";
 import WorktreePicker from "../lib/worktree-picker.svelte";
+
+const addProjectOptions = [
+  {
+    value : "local",
+    label : "Add a local project",
+    detail: "Open an existing Git checkout",
+    icon  : folderOpen,
+  },
+  {
+    value : "github",
+    label : "Add a GitHub repository",
+    detail: "Review pull requests without cloning",
+    icon  : githubIcon,
+  },
+  {
+    value : "clone",
+    label : "Clone a Git repository",
+    detail: "Create a local copy from a Git URL",
+    icon  : downloadIcon,
+  },
+];
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 type OpenReview
@@ -102,10 +142,6 @@ interface ReviewPosition {
 }
 /* eslint-enable @stylistic/key-spacing */
 
-function samePaths(first: string[], second: string[]): boolean {
-  return first.length === second.length && first.every((path, index) => path === second[index]);
-}
-
 let projects = $state<Project[]>([]);
 let pinnedProjectIds = $state<number[]>([]);
 let projectAnnouncement = $state("");
@@ -115,6 +151,87 @@ let undoProjectButton = $state<HTMLButtonElement>();
 let checkoutHomePrefix = $state<string | null>(null);
 let activeCheckout = $state("");
 let activeProjectId = $state<number | null>(null);
+let githubProject = $state.raw<GitHubProject | null>(null);
+let checkoutPullReview = $state.raw<GitHubProject | null>(null);
+let pullReview = $state<ReturnType<typeof GitHubReview>>();
+const pullRefreshStatus = $derived(pullReview?.refreshStatus());
+const mountedGitHubProject = $derived(githubProject ?? checkoutPullReview);
+const selectedProjectId = $derived(githubProject?.projectId ?? activeProjectId);
+const viewingCheckoutPulls = $derived(githubProject !== null && githubProject.projectId === activeProjectId);
+let includePrivateRepositories = $state(false);
+const pullCatalogs = new Map<string, GitHubPullCatalog>();
+const githubConnection = new GitHubConnection(() => {
+  pullCatalogs.clear();
+  removeOtherAccountSnapshots(githubConnection.account?.id ?? null);
+  const account = githubConnection.account;
+  const canKeep = (project: GitHubProject | null): boolean => {
+    if (project?.repository.public) return true;
+    return Boolean(project?.account && !project.account.privateRepositories && account?.privateRepositories
+      && account.id === project.account.id);
+  };
+  if (!canKeep(githubProject)) githubProject = null;
+  if (!canKeep(checkoutPullReview)) checkoutPullReview = null;
+  const undoProject = projectUndo?.project;
+  if (undoProject && isGitHubOnlyProject(undoProject) && undoProject.githubRepository.accountId) {
+    projectUndo = null;
+    projectAnnouncement = "";
+  }
+});
+
+const checkoutProjects = $derived(projects.filter(project => !isGitHubOnlyProject(project)));
+/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+interface GitHubRemote {
+  name: string;
+  fullName: string;
+}
+/* eslint-enable @stylistic/key-spacing */
+
+function githubRemotes(project: Project): GitHubRemote[] {
+  if (project.githubRemotes?.length) return project.githubRemotes;
+  if (!project.githubRepository) return [];
+  return [
+    {
+      name    : "origin",
+      fullName: project.githubRepository.fullName,
+    },
+  ];
+}
+
+function pullRepositories(project: Project): GitHubRemote[] {
+  const seen = new Set<string>();
+  return githubRemotes(project).filter((remote) => {
+    const name = remote.fullName.toLowerCase();
+    if (seen.has(name)) return false;
+
+    seen.add(name);
+    return true;
+  });
+}
+
+function checkoutForRepository(fullName: string): Project | undefined {
+  const name = fullName.toLowerCase();
+  const checkouts = checkoutProjects.filter(project => project.worktrees.length > 0
+    && githubRemotes(project).some(remote => remote.fullName.toLowerCase() === name));
+  return checkouts.find(project => project.id === activeProjectId) ?? checkouts[0];
+}
+
+function projectIsVisible(project: Project): boolean {
+  if (!isGitHubOnlyProject(project)) return true;
+  const { accountId, id, fullName } = project.githubRepository;
+  if (checkoutForRepository(fullName)) return false;
+  if (!accountId) return true;
+  return accountId === githubConnection.account?.id
+    && !projects.some(candidate => isGitHubOnlyProject(candidate) && !candidate.githubRepository.accountId
+      && candidate.githubRepository.id === id);
+}
+
+function projectForRepository(repository: GitHubRepository): Project | undefined {
+  return checkoutForRepository(repository.fullName)
+    ?? projects.find(project => isGitHubOnlyProject(project) && project.githubRepository.id === repository.id
+      && projectIsVisible(project));
+}
+
+const visibleProjects = $derived(projects.filter(projectIsVisible));
 const reviewSessions = new ReviewSessions();
 let reviewRestoreIncomplete = $state(false);
 let restoredRangeAfterFetch = $state.raw<ReviewSelection | null>(null);
@@ -202,6 +319,8 @@ let fileSidebarLayout = $state<FileSidebarLayout>("hierarchy");
 let defaultLayout = $state<DiffLayout>("unified");
 let layoutOverride = $state<DiffLayout | null>(null);
 let layout = $derived(layoutOverride ?? defaultLayout);
+let pullLayoutOverride = $state<DiffLayout | null>(null);
+const pullLayout = $derived(pullLayoutOverride ?? defaultLayout);
 let activeFileIndex = $state<number | null>(null);
 let reviewSession = $state(0);
 let files = $derived(worktreeReview ?? comparison?.files ?? []);
@@ -212,12 +331,7 @@ const categories = $derived(categorizedFiles?.checkout === mainCheckout && sameP
   ? categorizedFiles.categories
   : null);
 const groups = $derived(groupFiles(paths, categories ?? []));
-const orderedIndices = $derived.by(() => {
-  const subgroups = [...groups.values()].flatMap(group => [...group.values()]);
-  if (fileSidebarLayout === "flat") return subgroups.flat();
-
-  return subgroups.flatMap(indices => hierarchyOrder(directoryTree(paths, indices)));
-});
+const orderedIndices = $derived(reviewFileOrder(paths, groups, fileSidebarLayout));
 const selectedIndex = $derived(activeFileIndex ?? orderedIndices[0] ?? 0);
 const selectedWorktreePatch = $derived(worktreeReview?.[selectedIndex]);
 let error = $state("");
@@ -276,6 +390,9 @@ let preferredFilesWidth = $state(filesDefaultWidth);
 const projectsWidth = $derived(Math.min(preferredProjectsWidth, projectsMaxWidth));
 const filesWidth = $derived(Math.min(preferredFilesWidth, filesMaxWidth));
 let settingsOpen = $state(false);
+let settingsSection = $state<"general" | "github">("general");
+let addProjectDialog = $state<"github" | "clone" | null>(null);
+let addProjectButton = $state<HTMLButtonElement>();
 let theme = $state<Theme>("system");
 let settingsFileIndex: number | null = null;
 const drafts: Record<string, CategoryRuleDraft | null> = {};
@@ -294,7 +411,9 @@ function reviewFileKey(file: ChangedFile, index: number): string {
 }
 
 function saveActiveReview(): void {
-  if (busy || activeProjectId === null || !activeCheckout || positionToRestore || reviewRestoreIncomplete) return;
+  const remoteOnly = githubProject && !viewingCheckoutPulls;
+  if (remoteOnly || busy || activeProjectId === null || !activeCheckout
+    || positionToRestore || reviewRestoreIncomplete) return;
 
   const index = selectedIndex;
   const file = files[index];
@@ -436,7 +555,9 @@ async function loadReviewSettings(checkout: string | null, filePaths: string[]):
   }
 }
 
+let pullCategoryVersion = $state(0);
 function refreshReviewSettings(): Promise<void> {
+  pullCategoryVersion++;
   return loadReviewSettings(mainCheckout, paths);
 }
 
@@ -459,9 +580,10 @@ async function loadGitFetchSettings(): Promise<void> {
   }
 }
 
-function openSettings(): void {
+function openSettings(section: "general" | "github" = "general"): void {
   if (!gitFetchSettings && gitFetchSettingsError) void loadGitFetchSettings();
   settingsFileIndex = files.length > 0 ? selectedIndex : null;
+  settingsSection = section;
   settingsOpen = true;
 }
 
@@ -855,10 +977,10 @@ async function loadCommitReview(refreshRevisions = true): Promise<void> {
   localReviewUpdate = false;
 }
 
-function selectReviewTab(tab: ReviewTab): void {
+async function selectReviewTab(tab: ReviewTab): Promise<void> {
   if (tab === reviewTab) return;
 
-  void run(async () => {
+  await run(async () => {
     await leaveReview();
     reviewTab = tab;
     commitHistory = null;
@@ -1019,7 +1141,11 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
   const { next: nextRevisions, fetching } = opening;
   const saved = activeProjectId === projectId ? null : reviewSessions.get(projectId);
   await leaveReview();
-  filesCollapsed = false;
+  if (githubProject?.projectId !== projectId) {
+    githubProject = null;
+    filesCollapsed = false;
+  }
+  if (checkoutPullReview?.projectId !== projectId) checkoutPullReview = null;
   activeCheckout = checkout;
   gitActionStatus = "";
   if (activeProjectId !== projectId) {
@@ -1085,36 +1211,192 @@ async function openWorktree(checkout: string, projectId: number): Promise<void> 
   await showCheckout(checkout, projectId, await readOpeningCheckout(checkout, projectId));
 }
 
-async function selectProject(...choices: Project[]): Promise<void> {
-  const candidates = choices.flatMap((project) => {
-    const saved = reviewSessions.get(project.id);
-    const remembered = project.worktrees.find(item => item.path === saved?.checkout);
-    const checkouts = new Set([remembered?.path, project.mainCheckout, ...project.worktrees.map(item => item.path)]);
-    return [...checkouts].map(checkout => ({
-      checkout,
-      projectId: project.id,
-    }));
-  });
+async function selectLocalProject(project: Project): Promise<void> {
+  const saved = reviewSessions.get(project.id);
+  const remembered = project.worktrees.find(item => item.path === saved?.checkout);
+  const checkouts = new Set([remembered?.path, project.mainCheckout, ...project.worktrees.map(item => item.path)]);
   let openError: unknown;
-  let failedProjectId: number | null = null;
-  for (const { checkout, projectId } of candidates) {
+  for (const checkout of checkouts) {
     if (!checkout) continue;
 
     let opening: OpeningCheckout;
     try {
       // eslint-disable-next-line no-await-in-loop -- Stop after the first checkout that opens.
-      opening = await readOpeningCheckout(checkout, projectId, failedProjectId === projectId);
-    } catch (checkoutError) {
-      openError = checkoutError;
-      failedProjectId = projectId;
+      opening = await readOpeningCheckout(checkout, project.id, Boolean(openError));
+    } catch (error_) {
+      openError = error_;
       continue;
     }
-    return showCheckout(checkout, projectId, opening);
+    return showCheckout(checkout, project.id, opening);
   }
   throw openError;
 }
 
+function showGitHubProject(project: GitHubProject): void {
+  if (project !== checkoutPullReview && githubConnection.account !== project.account) return;
+
+  if (!githubProject) {
+    saveActiveReview();
+    const position = reviewStream?.filePosition(selectedIndex);
+    if (position) {
+      const index = selectedIndex;
+      positionToRestore = {
+        index,
+        ...position,
+      };
+    }
+  }
+  pullLayoutOverride = savedPullLayout(project);
+  githubProject = project;
+  checkoutPullReview = project.projectId === activeProjectId ? githubProject : null;
+  if (checkoutPullReview) {
+    saveCheckoutPulls(project.projectId, {
+      fullName: project.repository.fullName,
+      active  : true,
+    });
+  }
+  error = "";
+  filesCollapsed = false;
+  reviewSessions.opened(project.projectId);
+}
+
+async function reopenGitHubProject(project: Project): Promise<void> {
+  if (!isGitHubOnlyProject(project)) return;
+  const { id, fullName, accountId } = project.githubRepository;
+  const account = githubConnection.account;
+
+  try {
+    let repository: GitHubRepository;
+    if (accountId && account?.id === accountId && !account.privateRepositories) {
+      try {
+        repository = await invoke<GitHubRepository>("github_repository", { fullName });
+      } catch (error_) {
+        if (!githubPublicRepositoryMissing(error_)) throw error_;
+        repository = {
+          id,
+          fullName,
+          public: false,
+        };
+      }
+    } else if (accountId && account) {
+      try {
+        repository = await invoke<GitHubRepository>("github_project_repository", {
+          accountId,
+          repositoryId: id,
+        });
+      } catch (error_) {
+        if (!githubRepositoryAccessDenied(error_)) throw error_;
+        repository = await invoke<GitHubRepository>("github_repository", { fullName }).catch(() => {
+          throw new Error(githubError(error_), { cause: error_ });
+        });
+      }
+    } else {
+      try {
+        repository = await invoke<GitHubRepository>("github_repository", { fullName });
+      } catch (error_) {
+        if (!account || !githubPublicRepositoryMissing(error_)) throw error_;
+        repository = await invoke<GitHubRepository>("github_project_repository", {
+          accountId   : account.id,
+          repositoryId: id,
+        });
+      }
+    }
+    if (repository.id !== id) throw new Error("The saved GitHub repository has moved or changed.");
+    if (githubConnection.account !== account) return;
+    showGitHubProject({
+      projectId: project.id,
+      account,
+      repository,
+      number   : null,
+    });
+  } catch (error_) {
+    if (githubConnection.account !== account) return;
+    if (githubSessionExpired(error_)) githubConnection.expire();
+    throw new Error(githubError(error_), { cause: error_ });
+  }
+}
+
+function closeGitHubProject(): void {
+  githubProject = null;
+  if (activeProjectId !== null) reviewSessions.opened(activeProjectId);
+}
+
+async function showCheckoutPulls(project: Project, requestedName?: string): Promise<void> {
+  const remotes = githubRemotes(project);
+  const primary = remotes[0];
+  if (!primary) return;
+
+  const preferred = requestedName ?? savedCheckoutPulls(project.id)?.fullName;
+  const remembered = remotes.find(remote => remote.fullName.toLowerCase() === preferred?.toLowerCase());
+  if (checkoutPullReview?.projectId === project.id
+    && checkoutPullReview.repository.fullName.toLowerCase() === remembered?.fullName.toLowerCase()) {
+    showGitHubProject(checkoutPullReview);
+    return;
+  }
+
+  const account = githubConnection.account;
+  let fullName = (remembered ?? primary).fullName.toLowerCase();
+  const upstream = remotes.find(remote => remote.name === "upstream");
+  if (!remembered && upstream && upstream.fullName.toLowerCase() !== fullName) {
+    const parent = await invoke<string | null>("github_repository_parent", {
+      fullName,
+      accountId: account?.id ?? null,
+    }).catch(() => null);
+    if (parent?.toLowerCase() === upstream.fullName.toLowerCase()) fullName = upstream.fullName.toLowerCase();
+  }
+
+  try {
+    const repository = await invoke<GitHubRepository>("github_repository", {
+      fullName,
+      accountId: account?.id ?? null,
+    });
+    if (githubConnection.account !== account || activeProjectId !== project.id) return;
+
+    showGitHubProject({
+      projectId: project.id,
+      account,
+      repository,
+      number   : null,
+    });
+  } catch (error_) {
+    if (githubConnection.account !== account || activeProjectId !== project.id) return;
+    if (!account && githubPublicRepositoryMissing(error_)) {
+      openSettings("github");
+      return;
+    }
+    if (githubSessionExpired(error_)) githubConnection.expire();
+    throw new Error(githubError(error_), { cause: error_ });
+  }
+}
+
+async function selectProject(...choices: Project[]): Promise<void> {
+  let openError: unknown;
+  for (const project of choices) {
+    if (!projectIsVisible(project)) continue;
+
+    try {
+      if (isGitHubOnlyProject(project)) {
+        // eslint-disable-next-line no-await-in-loop -- Prefer the first available project in sidebar order.
+        await reopenGitHubProject(project);
+        if (githubProject?.projectId === project.id) return;
+      } else {
+        // eslint-disable-next-line no-await-in-loop -- Only try the next project if this one fails to open.
+        await selectLocalProject(project);
+        if (savedCheckoutPulls(project.id)?.active) {
+          // eslint-disable-next-line no-await-in-loop -- Restore the selected checkout's review before returning.
+          await showCheckoutPulls(project);
+        }
+        return;
+      }
+    } catch (error_) {
+      openError = error_;
+    }
+  }
+  if (openError) throw openError;
+}
+
 onMount(() => {
+  const restoringGitHub = githubConnection.restore();
   void invoke<boolean>("desktop_updates_enabled").then((enabled) => {
     updatesEnabled = enabled;
     void checkForAppUpdate(false);
@@ -1141,8 +1423,25 @@ onMount(() => {
       .toSorted((first, second) => first.pinPosition - second.pinPosition)
       .map(({ id }) => id);
     const lastProject = projects.find(project => project.id === lastProjectId);
-    if (lastProject?.worktrees.length) await selectProject(lastProject);
-    else if (lastProject) error = lastProject.worktreeError ?? `Cannot reopen ${ lastProject.name }. Its worktree is unavailable.`;
+    if (!lastProject) return;
+
+    if (isGitHubOnlyProject(lastProject)) {
+      await restoringGitHub;
+      if (!lastProject.githubRepository.accountId
+        || lastProject.githubRepository.accountId === githubConnection.account?.id) {
+        const checkout = checkoutForRepository(lastProject.githubRepository.fullName);
+        if (checkout) {
+          await selectProject(checkout);
+          return;
+        }
+      }
+    }
+    if (canOpenProject(lastProject)) {
+      if (savedCheckoutPulls(lastProject.id)?.active) await restoringGitHub;
+      await selectProject(lastProject);
+    } else {
+      error = lastProject.worktreeError ?? `Cannot reopen ${ lastProject.name }. Its worktree is unavailable.`;
+    }
   });
   const timer = globalThis.setInterval(() => void checkComparisonUpdate(), comparisonUpdateInterval);
   const localTimer = globalThis.setInterval(() => {
@@ -1156,6 +1455,7 @@ onMount(() => {
   })
     .catch(() => null);
   return () => {
+    githubConnection.dispose();
     globalThis.clearInterval(timer);
     globalThis.clearInterval(localTimer);
     if (positionSaveTimer !== null) globalThis.clearTimeout(positionSaveTimer);
@@ -1164,14 +1464,48 @@ onMount(() => {
   };
 });
 
+async function selectReviewMode(mode: ReviewMode): Promise<void> {
+  const document = globalThis.document;
+  const initialFocus = document.activeElement;
+  if (mode === "pulls") {
+    if (githubProject || !activeProject) return;
+
+    const project = activeProject;
+    await run(() => showCheckoutPulls(project));
+  } else {
+    if (viewingCheckoutPulls && githubProject) {
+      saveCheckoutPulls(githubProject.projectId, {
+        fullName: githubProject.repository.fullName,
+        active  : false,
+      });
+      closeGitHubProject();
+    }
+    await selectReviewTab(mode);
+  }
+  await tick();
+  const focus = document.activeElement;
+  const lostFocus = focus === document.body && !initialFocus?.isConnected;
+  if (!settingsOpen && initialFocus?.matches("[role=tab]") && (focus === initialFocus || lostFocus)) {
+    const current = githubProject ? "pulls" : reviewTab;
+    globalThis.document.querySelector<HTMLButtonElement>(`#review-tab-${ current }`)?.focus({ preventScroll: true });
+  }
+}
+
 async function openProject(project: Project): Promise<void> {
-  if (project.id !== activeProjectId && project.worktrees.length > 0) await run(() => selectProject(project));
+  if (project.id === selectedProjectId) return;
+
+  if (project.id === activeProjectId) {
+    closeGitHubProject();
+    if (savedCheckoutPulls(project.id)?.active) await run(() => showCheckoutPulls(project));
+  } else if (canOpenProject(project)) {
+    await run(() => selectProject(project));
+  }
 }
 
 async function openSearchResult(project: Project): Promise<boolean> {
   await openProject(project);
   await tick();
-  return activeProjectId === project.id && (projectList?.focusProject(project.id) ?? false);
+  return selectedProjectId === project.id && (projectList?.focusProject(project.id) ?? false);
 }
 
 async function renameProject(project: Project, name: string): Promise<void> {
@@ -1182,7 +1516,7 @@ async function renameProject(project: Project, name: string): Promise<void> {
       name,
     });
     project.name = savedName;
-    projectAnnouncement = `Project renamed to ${ savedName }.`;
+    if (projectIsVisible(project)) projectAnnouncement = `Project renamed to ${ savedName }.`;
   } finally {
     busy = false;
   }
@@ -1209,6 +1543,7 @@ async function clearActiveProject(): Promise<void> {
     await leaveReview();
   } finally {
     activeProjectId = null;
+    checkoutPullReview = null;
     activeCheckout = "";
     revisions = null;
     openReviewState = null;
@@ -1218,9 +1553,10 @@ async function clearActiveProject(): Promise<void> {
 }
 
 async function closeProject(project: Project): Promise<void> {
-  if (project.id !== activeProjectId) return;
+  if (project.id !== selectedProjectId) return;
 
-  await run(clearActiveProject);
+  if (githubProject) closeGitHubProject();
+  if (activeProjectId === project.id) await run(clearActiveProject);
   await tick();
   projectList?.focusProject(project.id);
 }
@@ -1228,27 +1564,31 @@ async function closeProject(project: Project): Promise<void> {
 async function removeProject(project: Project): Promise<void> {
   await run(async () => {
     const pinnedIndex = pinnedProjectIds.indexOf(project.id);
-    const wasActive = activeProjectId === project.id;
+    const wasActive = selectedProjectId === project.id;
     await saveProjectSidebar(pinnedProjectIds.filter(id => id !== project.id), {
       projectId: project.id,
       removed  : true,
     });
     projects = projects.filter(item => item.id !== project.id);
-    projectUndo = {
-      project,
-      pinnedIndex,
-      wasActive,
-    };
-    projectAnnouncement = `${ project.name } removed from Diffest.`;
-    if (!wasActive) return;
+    removeProjectSnapshots(project.id);
+    if (projectIsVisible(project)) {
+      projectUndo = {
+        project,
+        pinnedIndex,
+        wasActive,
+      };
+      projectAnnouncement = `${ project.name } removed from Diffest.`;
+    }
+    if (githubProject?.projectId === project.id) closeGitHubProject();
+    if (activeProjectId === project.id) await clearActiveProject();
+    if (!wasActive || activeProjectId !== null) return;
 
-    await clearActiveProject();
-    const ordered = new Set([...pinnedProjectIds, ...projects.map(item => item.id)]);
+    const ordered = new Set([...pinnedProjectIds, ...visibleProjects.map(item => item.id)]);
     const remaining = [...ordered].flatMap((id) => {
-      const item = projects.find(candidate => candidate.id === id);
-      return item?.worktrees.length ? [item] : [];
+      const item = visibleProjects.find(candidate => candidate.id === id);
+      return item && canOpenProject(item) ? [item] : [];
     });
-    if (remaining.length > 0) await selectProject(...remaining);
+    await selectProject(...remaining);
   });
   await tick();
   if (projectUndo?.project.id === project.id) undoProjectButton?.focus();
@@ -1274,25 +1614,67 @@ async function undoProjectRemoval(): Promise<void> {
     });
     upsertProject(project);
     projectUndo = null;
-    projectAnnouncement = `${ project.name } restored.`;
+    if (projectIsVisible(project)) projectAnnouncement = `${ project.name } restored.`;
     await loadGitFetchSettings();
-    if ((wasActive || activeProjectId === null) && project.worktrees.length > 0) await selectProject(project);
+    if ((wasActive || selectedProjectId === null) && canOpenProject(project)) await selectProject(project);
   });
   await tick();
   if (projectUndo === removal) undoProjectButton?.focus();
   else projectList?.focusActions(project.id);
 }
 
-function addProject(): void {
+function addToProjects(project: Project): void {
+  upsertProject(project);
+  if (projectUndo?.project.id === project.id) projectUndo = null;
+}
+
+async function openRegistration({ project, checkout }: Registration): Promise<void> {
+  addToProjects(project);
+  await loadGitFetchSettings();
+  await openWorktree(checkout, project.id);
+}
+
+function chooseAddProject(value: string): void {
+  if (value === "github" || value === "clone") {
+    addProjectDialog = value;
+    return;
+  }
   void run(async () => {
     const registration = await invoke<Registration | null>("register_project");
-    if (registration === null) return;
-    const { project } = registration;
-    upsertProject(project);
-    if (projectUndo?.project.id === project.id) projectUndo = null;
-    await loadGitFetchSettings();
-    await openWorktree(registration.checkout, project.id);
+    if (registration) await openRegistration(registration);
   });
+}
+
+async function addGitHubProject(
+  account: GitHubAccount | null,
+  repository: GitHubRepository,
+  number: number | null,
+): Promise<void> {
+  const existing = projectForRepository(repository);
+  const project = existing ?? await invoke<Project>("github_add_project", {
+    accountId: account?.id ?? null,
+    repository,
+  });
+  if (!existing) addToProjects(project);
+  if (githubConnection.account !== account) return;
+  if (!isGitHubOnlyProject(project) && activeProjectId !== project.id) {
+    saveActiveReview();
+    await selectLocalProject(project);
+  }
+  if (githubProject?.projectId === project.id && number === null) return;
+
+  showGitHubProject({
+    projectId: project.id,
+    account,
+    repository,
+    number,
+  });
+}
+
+async function closeAddProject(): Promise<void> {
+  addProjectDialog = null;
+  await tick();
+  if (!settingsOpen) addProjectButton?.focus();
 }
 
 function reviewStatus(fileCount: number, reviewedCount: number): string {
@@ -1417,6 +1799,16 @@ async function refreshComparison(button: HTMLButtonElement): Promise<void> {
   if (lostFocus) filesToggleButton?.focus({ preventScroll: true });
 }
 
+async function refreshPullReview(button: HTMLButtonElement): Promise<void> {
+  const { document } = globalThis;
+  const hadFocus = document.activeElement === button;
+  const current = pullReview;
+  await current?.refresh();
+  await tick();
+  const lostFocus = hadFocus && !button.isConnected && document.activeElement === document.body;
+  if (lostFocus && current === pullReview) filesToggleButton?.focus({ preventScroll: true });
+}
+
 function switchLayout(next: DiffLayout): void {
   if (next === layout) return;
 
@@ -1471,6 +1863,21 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 }
 </script>
 
+{#snippet resizeFiles()}
+  {#if !filesCollapsed}
+    <SidebarResizer side="right" controls="changed-files" label="Files sidebar width" width={filesWidth}
+      minWidth={filesMinWidth} maxWidth={filesMaxWidth} defaultWidth={filesDefaultWidth}
+      onresize={width => { preferredFilesWidth = width; }} />
+  {/if}
+{/snippet}
+
+{#snippet checkoutPullTabs()}
+  <ReviewTabs mode="pulls" supportsPulls {busy} onselect={mode => void selectReviewMode(mode)} />
+  {#each ["worktree", "commit", "range"] as mode (mode)}
+    <div id={`review-panel-${ mode }`} role="tabpanel" aria-labelledby={`review-tab-${ mode }`} hidden></div>
+  {/each}
+{/snippet}
+
 <svelte:window bind:innerWidth={windowWidth} onfocus={() => {
   if (activeCheckout) headRefreshRequests++;
   void refreshReviewSettings();
@@ -1495,7 +1902,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       </Button>
     {/snippet}
     {#snippet files()}
-      {#if revisions}
+      {#if revisions || githubProject}
         <Button variant="quiet" class="sidebar-toggle" bind:element={filesToggleButton} aria-controls="changed-files"
           aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
           disabled={settingsOpen} onclick={(event) => {
@@ -1512,7 +1919,11 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   <header class="app-bar relative z-4 col-start-2 row-start-2 box-border grid min-h-(--ui-toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
     content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
     <div class="flex min-w-0 flex-wrap items-center gap-[0.45rem]">
-      {#if activeProject}
+      {#if githubProject && !viewingCheckoutPulls}
+        <span class="truncate font-[650] text-foreground" title={githubProject.repository.fullName}>
+          {githubProject.repository.fullName}
+        </span>
+      {:else if activeProject}
         {@const project = activeProject}
         <span class="max-w-[min(14rem,17vw)] truncate font-[650] text-foreground" title={project.name}>{project.name}</span>
         <div class="flex min-w-0 max-w-full items-center gap-1 [&>.ui-picker]:min-w-[4.25rem]">
@@ -1534,6 +1945,23 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {:else}
         <span class="truncate text-muted">Local Git review</span>
       {/if}
+      {#if githubProject}
+        <div class="ms-auto flex items-center gap-[0.45rem]">
+          {#if pullRefreshStatus}
+            <span class="sr-only" role="status">New changes available</span>
+            <Button id="github-refresh-review" class="review-refresh inline-flex shrink-0 items-center gap-1.5"
+              title="Refresh review" disabled={busy || pullRefreshStatus === "refreshing"} aria-busy={pullRefreshStatus === "refreshing"}
+              onclick={event => void refreshPullReview(event.currentTarget)}>
+              <Icon icon={rotateCw} class="ui-icon" aria-hidden="true" />
+              {pullRefreshStatus === "refreshing" ? "Refreshing…" : "Refresh"}
+            </Button>
+          {/if}
+          <DiffLayoutControl value={pullLayout} label="Diff layout" disabled={busy} onselect={next => {
+            pullLayoutOverride = next;
+            if (githubProject) savePullLayout(githubProject, next);
+          }} />
+        </div>
+      {:else}
       <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-[0.45rem]">
         <span class="sr-only" role="status">{canRefreshReview && comparisonUpdate !== "branch_deleted"
           ? "Review update available" : ""}</span>
@@ -1551,8 +1979,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           <DiffLayoutControl value={layout} label="Diff layout" disabled={busy} onselect={switchLayout} />
         {/if}
       </div>
+      {/if}
     </div>
-    {#if revisions}
+    {#if revisions && (!githubProject || viewingCheckoutPulls)}
       <div class="flex items-center gap-[0.45rem]">
         <GitActions {busy} {syncing} {backgroundFetchError}
           canPull={!!revisions.currentBranch && revisions.hasHead} upstreamBehind={revisions.upstreamBehind ?? 0} onaction={synchronize} />
@@ -1581,16 +2010,24 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] bg-surface"
       aria-label="Projects" inert={projectsCollapsed}>
       <header class="workspace-sidebar-header font-bold">
-        <ProjectSearch {projects} {activeProjectId} {checkoutLabel} disabled={busy || projectsCollapsed || settingsOpen}
+        <ProjectSearch projects={visibleProjects} activeProjectId={selectedProjectId} {checkoutLabel}
+          disabled={busy || projectsCollapsed || settingsOpen}
           onopen={openSearchResult} />
-        <Button variant="quiet" aria-label="Add Project" title="Add Project"
-          onclick={addProject} disabled={busy}>
-          <Icon icon={plus} class="ui-icon" aria-hidden="true" />
-        </Button>
+        <Picker id="add-project" label="Add Project" title="Add Project" iconOnly="quiet" actionMenu value=""
+          class="[&_.ui-picker-detail]:whitespace-normal" minMenuWidth={264} disabled={busy} bind:trigger={addProjectButton}
+          groups={[{ choices: addProjectOptions }]} onselect={chooseAddProject}>
+          {#snippet icon()}<Icon icon={plus} class="ui-icon" aria-hidden="true" />{/snippet}
+          {#snippet optionIcon(option)}
+            {@const icon = addProjectOptions.find(choice => choice.value === option.value)?.icon}
+            {#if icon}<Icon {icon} class="ui-icon text-muted" aria-hidden="true" />{/if}
+          {/snippet}
+        </Picker>
       </header>
-      <ProjectList bind:this={projectList} {projects} {pinnedProjectIds} {activeProjectId} {busy} {checkoutLabel}
-        onopen={project => void openProject(project)} onclose={project => void closeProject(project)} onpins={saveProjectPins} onrename={renameProject}
-        onremove={project => void removeProject(project)} />
+      <div class="min-h-0 overflow-auto overscroll-none">
+        <ProjectList bind:this={projectList} projects={visibleProjects} {pinnedProjectIds} activeProjectId={selectedProjectId} {busy} {checkoutLabel}
+          onopen={project => void openProject(project)} onclose={project => void closeProject(project)} onpins={saveProjectPins} onrename={renameProject}
+          onremove={project => void removeProject(project)} />
+      </div>
       <div>
         <span class="sr-only" role="status">{projectAnnouncement}</span>
         {#if projectUndo}
@@ -1628,7 +2065,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         ]}
           bind:element={settingsButton} title="Settings"
           aria-label={settingsAnnouncement ? "Settings, error" : "Settings"}
-          disabled={updatePhase === "installing" || updatePhase === "restart"} onclick={openSettings}>
+          disabled={updatePhase === "installing" || updatePhase === "restart"} onclick={() => openSettings()}>
           <Icon icon={settingsIcon} class="ui-icon" aria-hidden="true" />
         </Button>
       </footer>
@@ -1642,13 +2079,30 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 
   <section class={[
     "relative col-start-2 row-start-3 flex min-h-0 min-w-0 flex-col",
-    !files.length && "overflow-auto overscroll-none",
+    !githubProject && !files.length && "overflow-auto overscroll-none",
   ]} aria-label="Review workspace" aria-busy={busy}>
     <span class="sr-only" aria-live="polite">{settingsAnnouncement}</span>
     {#if error}
       <p class="m-0 bg-removed px-[0.85rem] py-[0.55rem] wrap-anywhere text-removed-ink" role="alert">{error}</p>
     {/if}
-    {#if revisions}
+    {#if mountedGitHubProject}
+      {@const opened = mountedGitHubProject}
+      {@const active = githubProject === opened}
+      {#key opened}
+        <GitHubReview bind:this={pullReview} project={opened} account={githubConnection.account} {active}
+          collapsed={filesCollapsed} visible={active && !settingsOpen} {filesWidth}
+          {pullCatalogs} {fileSidebarLayout} layout={pullLayout} {theme} categoryVersion={pullCategoryVersion}
+          mainCheckout={opened === checkoutPullReview ? mainCheckout : null}
+          repositories={opened === checkoutPullReview && activeProject ? pullRepositories(activeProject) : []}
+          connectionExpired={githubConnection.expired} onsettings={() => openSettings("github")}
+          onrepository={name => {
+            const project = activeProject;
+            if (project) void run(() => showCheckoutPulls(project, name));
+          }} resize={resizeFiles} reviewTabs={viewingCheckoutPulls ? checkoutPullTabs : undefined}
+          onexpired={() => githubConnection.expire()} />
+      {/key}
+    {/if}
+    {#if !githubProject && revisions}
       <div class={[
         "grid min-h-0 min-w-0 flex-1 transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
         "has-[[data-resizing]]:transition-none",
@@ -1680,6 +2134,11 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <div class="col-start-2 row-start-1 flex min-h-0 min-w-0 justify-end overflow-clip">
           <aside id="changed-files" class="box-border flex w-[max(100%,var(--files-width))] flex-none flex-col overflow-auto overscroll-none
             border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
+            <ReviewTabs mode={reviewTab} supportsPulls={Boolean(activeProject?.githubRepository)} {busy}
+              onselect={mode => void selectReviewMode(mode)} />
+            {#if activeProject?.githubRepository}
+              <div id="review-panel-pulls" role="tabpanel" aria-labelledby="review-tab-pulls" hidden></div>
+            {/if}
             <ReviewSelector tab={reviewTab} {revisions} {range} checkout={activeCheckout}
               commit={selectedCommit} {commitHistory} {historyVersion} patches={worktreeReview}
               onhistorypages={pages => {
@@ -1688,27 +2147,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                   pages,
                 };
               }}
-              {busy} onselect={selectReviewTab} oncompare={compare} oncommit={chooseCommit} />
-            <header class="sticky top-0 z-1 border-be border-divider bg-surface px-3 pt-3 pb-2">
-              <div class="flex items-center gap-[0.4rem]">
-                <strong>Files <span class="font-normal text-muted">{files.length}</span></strong>
-                {#if lineTotals.added || lineTotals.removed}
-                  <span class="ms-auto flex min-w-8 shrink-0 justify-end gap-[0.3rem] font-mono text-[0.75rem]/[normal] tabular-nums compact:gap-[0.16rem]" role="group"
-                    aria-label={`Total lines added ${ lineTotals.added }, lines removed ${ lineTotals.removed }`}>
-                    {#if lineTotals.added}<span class="text-added-ink" aria-hidden="true">+{lineTotals.added.toLocaleString("en")}</span>{/if}
-                    {#if lineTotals.removed}<span class="text-removed-ink" aria-hidden="true">-{lineTotals.removed.toLocaleString("en")}</span>{/if}
-                  </span>
-                {/if}
-              </div>
-              {#if files.length || review}
-                <p id="review-progress" class="m-0 mt-0.5 text-[0.85rem] text-muted" role="status">{reviewStatus(files.length, reviewedFileCount)}</p>
-              {/if}
-              {#if files.length}
-                <progress class="mbs-[0.4rem] mbe-[0.2rem] block h-[0.2rem] w-full appearance-none overflow-hidden rounded-xs border-0 bg-divider
-                  [&::-webkit-progress-bar]:bg-divider [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent"
-                  aria-label="Review progress" value={reviewedFileCount} max={files.length}></progress>
-              {/if}
-            </header>
+              {busy} oncompare={compare} oncommit={chooseCommit} />
+            <ReviewFilesHeader count={files.length} viewed={reviewedFileCount} {lineTotals}
+              status={files.length || review ? reviewStatus(files.length, reviewedFileCount) : ""} />
             {#if files.length}
               {#key reviewSession}
                 <ReviewFileTree layout={fileSidebarLayout} {groups} {paths} {files} worktree={worktreeReview} {patchSummaries}
@@ -1718,13 +2159,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             {/if}
           </aside>
         </div>
-        {#if !filesCollapsed}
-          <SidebarResizer side="right" controls="changed-files" label="Files sidebar width" width={filesWidth}
-            minWidth={filesMinWidth} maxWidth={filesMaxWidth} defaultWidth={filesDefaultWidth}
-            onresize={width => { preferredFilesWidth = width; }} />
-        {/if}
+        {@render resizeFiles()}
       </div>
-    {:else}
+    {:else if !githubProject}
       <div class="p-5">
         <h2 class="m-0 mbe-[0.35rem] text-[1.1rem]">Open a local checkout</h2>
         <p class="m-0 text-muted">Add a checkout or select a project.</p>
@@ -1733,9 +2170,54 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   </section>
   </main>
 </div>
+{#if addProjectDialog}
+  <ProjectAddDialog mode={addProjectDialog} account={githubConnection.account} {checkoutLabel}
+    {projectForRepository} {checkoutForRepository} onadd={addGitHubProject} onclone={registration => void run(() => openRegistration(registration))}
+    onclose={() => void closeAddProject()} onsettings={() => { void closeAddProject(); openSettings("github"); }}
+    onexpired={() => githubConnection.expire()} />
+{/if}
 {#if settingsOpen}
-  <CategorySettings {projects} {drafts} sidebarWidth={projectsWidth} onback={closeSettings} onsaved={refreshReviewSettings}
+  <CategorySettings projects={checkoutProjects} {drafts} sidebarWidth={projectsWidth} initialSection={settingsSection} onback={closeSettings} onsaved={refreshReviewSettings}
     onsavefetchinterval={saveGitFetchInterval}>
+    {#snippet github()}
+      {#if githubConnection.device}
+        <p class="m-0 text-muted">Enter this code in your browser and authorize Diffest as the account you want to use.</p>
+        <p class="my-2 font-mono font-semibold" aria-label="GitHub device code">{githubConnection.device.userCode}</p>
+        <div class="flex flex-wrap gap-2">
+          <Button onclick={() => void githubConnection.openBrowser()}>Open browser</Button>
+          <Button variant="text" onclick={() => void githubConnection.cancel()}>Cancel</Button>
+        </div>
+      {:else if githubConnection.action}
+        <p class="m-0 text-muted" role="status">
+          {githubConnection.action === "signingOut" ? "Signing out…" : "Connecting to GitHub…"}
+        </p>
+      {:else if githubConnection.account}
+        <p class="m-0 wrap-anywhere" role="status">Connected as <strong>@{githubConnection.account.login}</strong></p>
+        <p class="mt-1 mb-3 text-muted">
+          {githubConnection.account.privateRepositories ? "Public and private repositories" : "Public repositories"} · Viewed marks sync with GitHub when permitted.
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <Button onclick={() => void githubConnection.connect(githubConnection.account?.privateRepositories)}>Switch account</Button>
+          <Button variant="text" onclick={() => void githubConnection.disconnect()}>Sign out</Button>
+          {#if !githubConnection.account.privateRepositories}
+            <Button variant="text" onclick={() => void githubConnection.connect(true)}>Enable private repository access</Button>
+          {/if}
+        </div>
+      {:else}
+        <p class="mt-0 mb-3 text-muted">You can browse and review public pull requests without signing in. Connect GitHub to sync viewed marks.</p>
+        <label class="mb-3 flex items-start gap-2">
+          <span class="ui-checkbox-control">
+            <input class="ui-checkbox" type="checkbox" bind:checked={includePrivateRepositories} />
+            <Icon icon={check} class="ui-checkbox-check" aria-hidden="true" />
+          </span>
+          <span>Include private repositories
+            <small class="block text-muted">GitHub requests read and write access to repositories your account can access.</small>
+          </span>
+        </label>
+        <Button variant="primary" onclick={() => void githubConnection.connect(includePrivateRepositories)}>Connect GitHub</Button>
+      {/if}
+      {#if githubConnection.error}<p class="mb-0 mt-2 wrap-anywhere text-removed-ink" role="alert">{githubConnection.error}</p>{/if}
+    {/snippet}
     {#snippet updates()}
       {#if updatesEnabled}
         <div class="mt-5 flex flex-wrap items-center gap-3 border-t border-divider pt-4">

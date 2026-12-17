@@ -3,6 +3,8 @@
 interface ChoiceSearch {
   label: string;
   emptyMessage: string;
+  matches?(choice: Choice, query: string): boolean;
+  onquery?(query: string): void;
 }
 
 export interface Choice {
@@ -36,6 +38,7 @@ interface Properties {
   label: string;
   value: string;
   groups: ChoiceGroup[];
+  search?: ChoiceSearch;
   placeholder?: string;
   disabled?: boolean;
   title?: string;
@@ -47,26 +50,37 @@ interface Properties {
   displayValue?: string;
   icon?: Snippet;
   optionIcon?: Snippet<[Choice]>;
+  reload?: {
+    label: string;
+    loading: boolean;
+    run(): void;
+  };
+  loadMore?(): void;
+  keepOpenOn?: string;
+  onopen?(): void;
   trigger?: HTMLButtonElement;
   onselect(value: string): void;
 }
 /* eslint-enable @stylistic/key-spacing */
 
 let {
-  id, label, value, groups, placeholder = "", disabled = false, title, class: classes,
+  id, label, value, groups, search, placeholder = "", disabled = false, title, class: classes,
   minMenuWidth = 0, iconOnly = false, actionMenu = false, portalMenu = false, displayValue,
-  icon, optionIcon, trigger = $bindable(), onselect,
+  icon, optionIcon, reload, loadMore, keepOpenOn, onopen, trigger = $bindable(), onselect,
 }: Properties = $props();
 const selected = $derived(groups.flatMap(group => group.choices).find(choice => choice.value === value));
 const searchGroup = $derived(groups.find(group => group.search));
+const searchConfig = $derived(search ?? searchGroup?.search);
 const popupRole = $derived.by(() => {
   if (actionMenu) return "menu";
-  return searchGroup ? "dialog" : "listbox";
+  return searchConfig ? "dialog" : "listbox";
 });
-const descriptionIds = $derived(searchGroup && selected?.detail ? `${ id }-value ${ id }-detail` : `${ id }-value`);
+const descriptionIds = $derived(searchConfig && selected?.detail ? `${ id }-value ${ id }-detail` : `${ id }-value`);
 let root: HTMLDivElement;
 let menu: HTMLDivElement;
 let searchInput: HTMLInputElement | undefined = $state();
+let reloadButton: HTMLButtonElement | undefined = $state();
+let moreButton: HTMLButtonElement | undefined = $state();
 let open = $state(false);
 let left = $state(0);
 let top = $state(0);
@@ -74,8 +88,18 @@ let width = $state(0);
 let maxHeight = $state(0);
 let query = $state("");
 const normalizedQuery = $derived(query.trim().toLocaleLowerCase());
-const matches = $derived(searchGroup?.choices.filter(choice => [choice.label, choice.searchText]
-  .some(text => text?.toLocaleLowerCase().includes(normalizedQuery))) ?? []);
+function matchesQuery(choice: Choice): boolean {
+  if (search?.matches) return search.matches(choice, normalizedQuery);
+  return [choice.label, choice.searchText].some(text => text?.toLocaleLowerCase().includes(normalizedQuery));
+}
+const matches = $derived(searchGroup?.choices.filter(matchesQuery) ?? []);
+const matchingGroups = $derived.by(() => {
+  const filtered = groups.map(group => ({
+    ...group,
+    choices: group.choices.filter(matchesQuery),
+  }));
+  return filtered.filter(group => group.choices.length > 0);
+});
 let typeaheadBuffer = "";
 let lastKey = 0;
 
@@ -90,7 +114,7 @@ function position(): void {
   const above = rect.top - gap - margin;
   const availableWidth = globalThis.innerWidth - margin - margin;
   width = Math.min(Math.max(rect.width, minMenuWidth), availableWidth);
-  const anchor = searchGroup ? rect.right - width : rect.left;
+  const anchor = searchConfig ? rect.right - width : rect.left;
   left = Math.max(margin, Math.min(anchor, globalThis.innerWidth - width - margin));
   const available = Math.max(below, above);
   const limit = Math.min(maxMenuHeight, Math.max(0, available));
@@ -100,15 +124,23 @@ function position(): void {
     : rect.bottom + gap;
 }
 
+function setQuery(next: string): void {
+  if (query === next) return;
+  query = next;
+  search?.onquery?.(next.trim());
+}
+
 function close(returnFocus = false): void {
   open = false;
-  query = "";
+  setQuery("");
   typeaheadBuffer = "";
   if (returnFocus) trigger?.focus({ preventScroll: true });
 }
 
 function dismissOutside(target: EventTarget | null): void {
-  if (open && target instanceof globalThis.Node && !root.contains(target) && !menu.contains(target)) close();
+  if (!open || !(target instanceof globalThis.Node) || root.contains(target) || menu.contains(target)) return;
+  if (keepOpenOn && target instanceof globalThis.Element && target.closest(keepOpenOn)) return;
+  close();
 }
 
 function mountMenu(node: HTMLDivElement): { destroy(): void; } | undefined {
@@ -127,6 +159,7 @@ async function show(): Promise<void> {
   if (disabled) return;
 
   open = true;
+  onopen?.();
   await tick();
   if (!open) return;
 
@@ -162,7 +195,7 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     await show();
     if (!open || arrow) return;
     if (searchInput && typeahead) {
-      query = key;
+      setQuery(key);
       return;
     }
   }
@@ -172,11 +205,24 @@ async function navigate(event: KeyboardEvent): Promise<void> {
     return;
   }
   if (event.key === "Tab") {
-    close(true);
+    const controls = [searchInput, reloadButton, moreButton].filter(Boolean);
+    const current = controls.indexOf(event.target as HTMLButtonElement | HTMLInputElement);
+    const next = controls[event.shiftKey ? current - 1 : Math.max(1, current + 1)];
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    } else {
+      close(true);
+    }
     return;
   }
   const firstMatch = menu.querySelector<HTMLButtonElement>("[data-search-results] [role=option]");
   if (event.target === searchInput) {
+    if (search && key === "Enter") {
+      event.preventDefault();
+      firstMatch?.click();
+      return;
+    }
     if (key !== "ArrowDown" && key !== "ArrowUp") return;
 
     event.preventDefault();
@@ -186,7 +232,7 @@ async function navigate(event: KeyboardEvent): Promise<void> {
 
   const items = options();
   const current = items.findIndex(item => item.matches(":focus"));
-  const intoSearch = key === "ArrowDown" ? current === 0 : key === "ArrowUp" && event.target === firstMatch;
+  const intoSearch = key === "ArrowDown" ? !search && current === 0 : key === "ArrowUp" && event.target === firstMatch;
   if (searchInput && intoSearch) {
     event.preventDefault();
     searchInput.focus();
@@ -232,11 +278,11 @@ $effect(() => {
       {@render optionIcon?.(choice)}
       <span class="ui-picker-option-text">
         <span class="ui-picker-option-label">
-          <span class={searchGroup ? "wrap-anywhere" : "truncate"}>{choice.label}</span>
+          <span class={searchConfig ? "wrap-anywhere" : "truncate"}>{choice.label}</span>
           {#if choice.hint}<span class="ui-picker-hint">{choice.hint}</span>{/if}
         </span>
         {#if choice.detail}
-          <small class={searchGroup ? "block font-mono text-[0.82rem] wrap-anywhere text-muted" : "ui-picker-detail"}>{choice.detail}</small>
+          <small class={searchConfig ? "block font-mono text-[0.82rem] wrap-anywhere text-muted" : "ui-picker-detail"}>{choice.detail}</small>
         {/if}
       </span>
       {#if !actionMenu && choice.value === value}
@@ -244,6 +290,11 @@ $effect(() => {
       {/if}
     </button>
   {/each}
+{/snippet}
+
+{#snippet searchField(config: ChoiceSearch)}
+  <input class="ui-input m-0.5 mb-1 shrink-0" type="search" tabindex="-1" placeholder={`${ config.label }…`}
+    aria-label={config.label} bind:this={searchInput} bind:value={() => query, setQuery} onkeydown={navigate} />
 {/snippet}
 
 <svelte:window onpointerdown={event => dismissOutside(event.target)} onresize={position} />
@@ -259,23 +310,51 @@ $effect(() => {
   <Button {id} variant={iconOnly === "quiet" ? "quiet" : iconOnly ? "icon" : "default"} class={iconOnly ? "" : "ui-picker-trigger"} aria-label={label}
     aria-haspopup={popupRole} aria-expanded={open} aria-controls={`${ id }-options`}
     tabindex={disabled ? -1 : 0} aria-describedby={iconOnly ? undefined : descriptionIds} aria-disabled={disabled}
-    title={title ?? (searchGroup ? selected?.title : undefined)} bind:element={trigger}
+    title={title ?? (searchConfig ? selected?.title : undefined)} bind:element={trigger}
     onkeydown={navigate} onclick={() => { if (open) close(true); else void show(); }}>
     {@render icon?.()}
     {#if !iconOnly}<span id={`${ id }-value`} class="ui-picker-value">{displayValue ?? selected?.label ?? placeholder}</span>{/if}
     {#if !iconOnly || !icon}<Icon icon={chevronDown} class={["ui-icon ui-picker-chevron", open && "rotate-180"]} aria-hidden="true" />{/if}
   </Button>
-  {#if searchGroup && selected?.detail}<span id={`${ id }-detail`} hidden>{selected.detail}</span>{/if}
-  <div id={`${ id }-options`} class={["ui-picker-menu", open && searchGroup && "flex flex-col"]}
+  {#if searchConfig && selected?.detail}<span id={`${ id }-detail`} hidden>{selected.detail}</span>{/if}
+  <div id={`${ id }-options`} class={["ui-picker-menu", open && searchConfig && "flex flex-col"]}
     role={popupRole} aria-label={label} hidden={!open} bind:this={menu}
     use:mountMenu onfocusout={portalMenu ? event => dismissOutside(event.relatedTarget) : undefined}
     style:left={`${ left }px`} style:top={`${ top }px`} style:width={`${ width }px`} style:max-height={`${ maxHeight }px`}>
+    {#if search}
+      {@render searchField(search)}
+      {#if matchingGroups.length}
+        <div class="min-h-7 overflow-auto overscroll-contain" role="listbox" aria-label={label} data-search-results>
+          {#each matchingGroups as group (group.label)}
+            <div role="group" aria-label={group.label ?? label} class="not-first:mt-1 not-first:border-bs not-first:border-divider">
+              {#if group.label}<div class="ui-picker-group" aria-hidden="true">{group.label}</div>{/if}
+              {@render choiceButtons(group.choices)}
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class="m-0 px-1.5 py-1 text-muted" role="status">{search.emptyMessage}</p>
+      {/if}
+      {#if reload || loadMore}
+        <div class="mt-1 flex shrink-0 border-bs border-divider">
+          {#if reload}
+            <Button variant="text" class="grow" bind:element={reloadButton}
+              aria-busy={reload.loading} aria-disabled={reload.loading} onclick={reload.run} onkeydown={navigate}>
+              {reload.loading ? "Reloading…" : reload.label}
+            </Button>
+          {/if}
+          {#if loadMore}
+            <Button variant="text" bind:element={moreButton}
+              aria-disabled={reload?.loading} onclick={loadMore} onkeydown={navigate}>Load more</Button>
+          {/if}
+        </div>
+      {/if}
+    {:else}
     {#each groups as group (group.label)}
       {#if group === searchGroup && group.search}
         <div class="mt-1 flex min-h-0 flex-col border-bs border-divider">
           <div class="ui-picker-group shrink-0" aria-hidden="true">{group.label}</div>
-          <input class="ui-input m-0.5 mb-1 shrink-0" type="search" tabindex="-1" placeholder={`${ group.search.label }…`}
-            aria-label={group.search.label} bind:this={searchInput} bind:value={query} onkeydown={navigate} />
+          {@render searchField(group.search)}
           {#if matches.length > 0}
             <div class="min-h-7 overflow-auto overscroll-contain" role="listbox" aria-label={group.label} data-search-results>
               {@render choiceButtons(matches)}
@@ -291,5 +370,6 @@ $effect(() => {
         </div>
       {/if}
     {/each}
+    {/if}
   </div>
 </div>

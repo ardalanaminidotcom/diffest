@@ -344,8 +344,9 @@ $effect(() => {
     {#each controls as { key, row, top, end } (key)}
       {@const count = row.indices.filter(index => viewed.has(index)).length}
       {@const staging = row.index === undefined ? undefined : stagingLabel(row.index)}
+      {@const label = staging ? `${ row.viewedLabel } (${ staging })` : row.viewedLabel}
       <span class="pointer-events-auto absolute flex -translate-y-1/2" style:top={`${ top }px`} style:inset-inline-end={`${ end }px`}>
-        <ViewedCheckbox label={staging ? `${ row.viewedLabel } (${ staging })` : row.viewedLabel}
+        <ViewedCheckbox label={`Viewed: ${ label }`}
           checked={count === row.indices.length} mixed={count > 0 && count < row.indices.length}
           {disabled} onchange={checked => onreview(row.indices, checked)} />
       </span>

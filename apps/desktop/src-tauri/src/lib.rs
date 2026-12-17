@@ -1,5 +1,7 @@
 mod category_settings;
+mod github;
 mod image_viewer;
+mod markdown_image;
 
 use diffest_core::category_settings::CategorySettings;
 use diffest_core::{
@@ -18,6 +20,22 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 
 type WorktreeWatcher = Mutex<Option<RecommendedWatcher>>;
+
+fn open_browser(url: &str) -> Result<(), &'static str> {
+    open::that_detached(url).map_err(|_| "Diffest could not open your default browser.")
+}
+
+#[tauri::command]
+fn open_external_url(url: &str) -> Result<(), &'static str> {
+    let url = reqwest::Url::parse(url).map_err(|_| "The link is invalid.")?;
+    if !matches!(url.scheme(), "https" | "http" | "mailto")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("This link cannot be opened.");
+    }
+    open_browser(url.as_str())
+}
 
 #[tauri::command]
 async fn list_projects(app: State<'_, Application>) -> Result<Vec<Project>, String> {
@@ -78,20 +96,46 @@ async fn register_project(
     handle: AppHandle,
     app: State<'_, Application>,
 ) -> Result<Option<Registration>, String> {
-    let Some(folder) = handle
+    pick_project_folder(&handle, "Select a Git checkout")?
+        .map(|checkout| app.register_project(&checkout))
+        .transpose()
+}
+
+fn pick_project_folder(handle: &AppHandle, title: &str) -> Result<Option<PathBuf>, String> {
+    handle
         .dialog()
         .file()
-        .set_title("Select a Git checkout")
+        .set_title(title)
         .blocking_pick_folder()
-    else {
-        return Ok(None);
-    };
-    let checkout = folder
-        .into_path()
-        .map_err(|error| format!("Cannot open checkout: {error}"))?
-        .canonicalize()
-        .map_err(|error| format!("Cannot open checkout: {error}"))?;
-    app.register_project(&checkout).map(Some)
+        .map(|folder| {
+            folder
+                .into_path()
+                .map_err(|error| format!("Cannot open folder: {error}"))?
+                .canonicalize()
+                .map_err(|error| format!("Cannot open folder: {error}"))
+        })
+        .transpose()
+}
+
+#[tauri::command]
+async fn pick_clone_destination(handle: AppHandle) -> Result<Option<PathBuf>, String> {
+    pick_project_folder(&handle, "Select a destination folder")
+}
+
+#[tauri::command]
+async fn clone_project(
+    handle: AppHandle,
+    source: String,
+    parent: PathBuf,
+    name: String,
+) -> Result<Registration, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .state::<Application>()
+            .clone_project(&source, &parent, &name)
+    })
+    .await
+    .map_err(|error| format!("Cannot clone repository: {error}"))?
 }
 
 #[tauri::command]
@@ -460,6 +504,11 @@ async fn read_diff_context(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The GitHub client and updater share the process-wide TLS provider.
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .expect("failed to install the Rustls crypto provider");
+
     let updater = tauri_plugin_updater::Builder::new();
     #[cfg(target_os = "macos")]
     let updater = match option_env!("DIFFEST_MACOS_UPDATER_TARGET") {
@@ -476,6 +525,7 @@ pub fn run() {
             app.manage(Application::with_settings(database, settings));
             app.manage(WorktreeWatcher::default());
             app.manage(image_viewer::ImageViewers::default());
+            app.manage(github::GitHub::new()?);
             let config = app
                 .config()
                 .app
@@ -509,6 +559,25 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            open_external_url,
+            markdown_image::load_markdown_image,
+            github::github_session,
+            github::github_begin_sign_in,
+            github::github_poll_sign_in,
+            github::github_cancel_sign_in,
+            github::github_sign_out,
+            github::github_open_device_page,
+            github::github_open_organization_approval_help,
+            github::github_open_on_web,
+            github::github_repository_parent,
+            github::github_repositories,
+            github::github_repository,
+            github::github_add_project,
+            github::github_project_repository,
+            github::pulls::github_pulls,
+            github::pulls::github_open_pull,
+            github::pulls::github_viewed,
+            github::pulls::github_set_viewed,
             desktop_updates_enabled,
             restart_after_update,
             show_after_failed_update,
@@ -520,6 +589,8 @@ pub fn run() {
             rename_project,
             checkout_home_prefix,
             register_project,
+            pick_clone_destination,
+            clone_project,
             open_worktree,
             watch_worktree,
             refresh_worktree_head,

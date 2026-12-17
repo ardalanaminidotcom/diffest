@@ -25,8 +25,8 @@ export type { ReviewEntry, ReviewSlots };
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { DiffLayout } from "./revisions.js";
 import type { Theme } from "./theme.js";
+import type { Snippet } from "svelte";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
-import check from "@iconify-icons/lucide/check";
 import chevronRight from "@iconify-icons/lucide/chevron-right";
 import externalLink from "@iconify-icons/lucide/external-link";
 import { invoke } from "@tauri-apps/api/core";
@@ -46,6 +46,7 @@ import {
 } from "./image-viewer.js";
 import Button from "./ui/button.svelte";
 import Picker from "./ui/picker.svelte";
+import ViewedCheckbox from "./ui/viewed-checkbox.svelte";
 
 interface Properties {
   entry: ReviewEntry;
@@ -62,14 +63,15 @@ interface Properties {
   sizeChange: number | null;
   modes: string;
   busy: boolean;
+  unavailable?: Snippet | undefined;
   ontoggle(): void;
   onreview(index: number): void;
   onstage(patch: WorktreePatch): void;
 }
 
 const {
-  entry, position, host, slots, checkout, comparison, binary, sizeChange, modes, busy, ontoggle, onreview, onstage,
-  diffLayout, imageLayoutOverride, theme, onimagelayout,
+  entry, position, host, slots, checkout, comparison, binary, sizeChange, modes, busy, unavailable,
+  ontoggle, onreview, onstage, diffLayout, imageLayoutOverride, theme, onimagelayout,
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
 const name = $derived(fileName(file.path));
@@ -159,15 +161,8 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
         <span class="sr-only">Toggle diff for {name}</span>
       </Button>
     </h2>
-    <span class="ui-checkbox-control">
-      <input class="ui-checkbox"
-        type="checkbox" checked={reviewed} aria-disabled={busy} aria-label={"Reviewed: " + name}
-        title={reviewed ? "Clear review mark" : "Mark as reviewed"} onclick={(event) => {
-          event.preventDefault();
-          if (!busy) onreview(index);
-        }} />
-      <Icon icon={check} class="ui-checkbox-check" aria-hidden="true" />
-    </span>
+    <ViewedCheckbox label={`Reviewed: ${ name }`} checked={reviewed} disabled={busy}
+      title={reviewed ? "Clear review mark" : "Mark as reviewed"} onchange={() => onreview(index)} />
   </div>
 
   <div class="flex flex-wrap items-center gap-1 text-foreground" use:portal={slots.metadata}>
@@ -205,7 +200,11 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
           onopen={(next, side) => { void openImage(next, side); }} />
         {#if viewerError}<p class="m-0 px-3 pb-3 text-removed-ink" role="alert">{viewerError}</p>{/if}
       {:else if (binary || !file.patch) && !detailsError}
-        <p class="m-0 px-[0.8rem] py-[0.55rem] text-muted" role="status">{details ? "No text diff available." : "Loading file…"}</p>
+        {#if unavailable && !source}
+          {@render unavailable()}
+        {:else}
+          <p class="m-0 px-[0.8rem] py-[0.55rem] text-muted" role="status">{details ? "No text diff available." : "Loading file…"}</p>
+        {/if}
       {/if}
     {/if}
   </div>

@@ -454,6 +454,251 @@ fn adding_a_linked_checkout_selects_it_and_registers_one_project_across_restarts
 }
 
 #[test]
+fn github_repositories_share_the_sidebar_with_local_checkouts() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    git(
+        &checkout,
+        &["remote", "add", "origin", "git@github.com:acme/local.git"],
+    );
+    git(
+        &checkout,
+        &["remote", "add", "upstream", "https://github.com/acme/parent.git"],
+    );
+    let database = temp.path().join("diffest.sqlite3");
+    let app = Application::new(database.clone());
+    let local = app.register_project(&checkout).unwrap().project;
+    let reused = app.register_github_project(Some(7), 41, "ACME/Local").unwrap();
+    assert_eq!(reused.id, local.id);
+    assert_eq!(reused.main_checkout.as_deref(), Some(checkout.as_path()));
+    assert_eq!(app.list_projects().unwrap().len(), 1);
+    assert_eq!(local.github_remotes[0].name, "origin");
+    assert_eq!(local.github_remotes[1].full_name, "acme/parent");
+    let reused_parent = app.register_github_project(None, 44, "ACME/Parent").unwrap();
+    assert_eq!(reused_parent.id, local.id);
+    let remote = app.register_github_project(Some(7), 42, "acme/remote").unwrap();
+    assert_ne!(local.id, remote.id);
+    assert!(remote.main_checkout.is_none());
+    assert!(remote.last_known_checkout.is_none());
+    assert!(remote.worktrees.is_empty());
+    assert!(remote.worktree_error.is_none());
+    app.rename_project(remote.id, "Review queue").unwrap();
+    app.save_project_sidebar(&[], &[remote.id, local.id], None)
+        .unwrap();
+
+    let app = Application::new(database);
+    let projects = app.list_projects().unwrap();
+    assert_eq!(projects.len(), 2);
+    let serialized = serde_json::to_value(&projects).unwrap();
+    assert_eq!(
+        serialized[0]["githubRepository"],
+        serde_json::json!({ "fullName": "acme/local" })
+    );
+    assert_eq!(
+        serialized[1]["githubRepository"],
+        serde_json::json!({ "accountId": 7, "id": 42, "fullName": "acme/remote" })
+    );
+    assert_eq!(projects[1].name, "Review queue");
+    assert_eq!(projects[1].pin_position, Some(0));
+    app.save_project_sidebar(
+        &[remote.id, local.id],
+        &[local.id],
+        Some(ProjectVisibility {
+            project_id: remote.id,
+            removed: true,
+        }),
+    )
+    .unwrap();
+    assert_eq!(app.list_projects().unwrap().len(), 1);
+    let restored = app.register_github_project(Some(7), 42, "acme/new-name").unwrap();
+    assert_eq!(restored.id, remote.id);
+    assert_eq!(restored.name, "Review queue");
+    assert_eq!(
+        restored.github_repository.unwrap().full_name,
+        "acme/new-name"
+    );
+    let other_account = app.register_github_project(Some(8), 42, "acme/new-name").unwrap();
+    assert_ne!(other_account.id, restored.id);
+    assert_eq!(other_account.name, "new-name");
+
+    let public = app.register_github_project(None, 43, "acme/public").unwrap();
+    let reopened = app
+        .list_projects()
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == public.id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(reopened).unwrap()["githubRepository"],
+        serde_json::json!({ "id": 43, "fullName": "acme/public" })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn discovers_github_repositories_through_ssh_aliases() {
+    use std::{env, os::unix::fs::PermissionsExt};
+
+    const FIXTURE: &str = "DIFFEST_TEST_GITHUB_SSH_ALIASES";
+    if let Some(root) = env::var_os(FIXTURE) {
+        let root = PathBuf::from(root);
+        let checkout = init_project(&root);
+        let origin = "git@github-work:acme/widget.git";
+        git(&checkout, &["remote", "add", "origin", origin]);
+        git(
+            &checkout,
+            &[
+                "remote",
+                "add",
+                "upstream",
+                "ssh://team@github%2D443:443/acme/upstream.git",
+            ],
+        );
+        git(
+            &checkout,
+            &[
+                "remote",
+                "add",
+                "brackets",
+                "git@[github+work]:acme/another.git",
+            ],
+        );
+        git(
+            &checkout,
+            &["remote", "add", "other", "git@other-host:acme/other.git"],
+        );
+        git(
+            &checkout,
+            &[
+                "remote",
+                "add",
+                "redirected",
+                "git@github.com:acme/other.git",
+            ],
+        );
+
+        let app = Application::new(root.join("diffest.sqlite3"));
+        let project = app.register_project(&checkout).unwrap().project;
+        let reopened = app.list_projects().unwrap().pop().unwrap();
+        for project in [&project, &reopened] {
+            assert_eq!(
+                project.github_repository.as_ref().unwrap().full_name,
+                "acme/widget"
+            );
+            let remotes: Vec<_> = project
+                .github_remotes
+                .iter()
+                .map(|remote| (remote.name.as_str(), remote.full_name.as_str()))
+                .collect();
+            assert_eq!(
+                remotes,
+                [
+                    ("origin", "acme/widget"),
+                    ("brackets", "acme/another"),
+                    ("upstream", "acme/upstream"),
+                ]
+            );
+        }
+        assert_eq!(
+            app.register_github_project(None, 42, "acme/widget")
+                .unwrap()
+                .id,
+            project.id
+        );
+        assert_eq!(git(&checkout, &["remote", "get-url", "origin"]), origin);
+
+        git(
+            &checkout,
+            &["remote", "add", "slow", "git@slow-host:acme/slow.git"],
+        );
+        let started = std::time::Instant::now();
+        let refreshed = app.list_projects().unwrap().pop().unwrap();
+        assert!(
+            !refreshed
+                .github_remotes
+                .iter()
+                .any(|remote| remote.name == "slow")
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let ssh = temp.path().join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+[ "$1" = -G ] || exit 1
+[ -d .git ] || exit 1
+for destination do :; done
+case "$destination" in
+    git@github-work|git@github+work) printf '%s\n' 'hostname github.com' ;;
+    team@github-443)
+        case " $* " in *' -p 443 '*) printf '%s\n' 'hostname ssh.github.com' ;; esac ;;
+    git@other-host|git@github.com) printf '%s\n' 'hostname gitlab.com' ;;
+    git@slow-host) exec sleep 15 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = env::var_os("PATH").unwrap();
+    let path = env::join_paths(std::iter::once(temp.path().into()).chain(env::split_paths(&path)))
+        .unwrap();
+    // Run with a private PATH so the SSH fixture does not affect other tests.
+    let output = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "discovers_github_repositories_through_ssh_aliases",
+        ])
+        .env("PATH", path)
+        .env(FIXTURE, temp.path())
+        .output()
+        .unwrap();
+    let result = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && result.contains("1 passed"),
+        "{result}"
+    );
+}
+
+#[test]
+fn cloning_registers_a_checkout_and_preserves_existing_destinations() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = init_project(temp.path());
+    fs::write(source.join("README.md"), "cloned content").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-m", "initial"]);
+    let parent = tempfile::tempdir_in(temp.path()).unwrap();
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let source = source.to_str().unwrap();
+
+    let registered = app
+        .clone_project(source, parent.path(), "checkout")
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(registered.checkout.join("README.md")).unwrap(),
+        "cloned content"
+    );
+    assert_eq!(app.list_projects().unwrap()[0].id, registered.project.id);
+    assert!(
+        app.clone_project(source, parent.path(), "checkout")
+            .is_err()
+    );
+    assert!(
+        app.clone_project(source, parent.path(), "../elsewhere")
+            .is_err()
+    );
+    assert!(
+        app.clone_project("missing-source", parent.path(), "failed")
+            .is_err()
+    );
+    assert!(!parent.path().join("failed").exists());
+    assert!(registered.checkout.join(".git").is_dir());
+    assert_eq!(app.list_projects().unwrap().len(), 1);
+}
+
+#[test]
 fn project_sidebar_persists_pin_order_removal_and_restoration() {
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());

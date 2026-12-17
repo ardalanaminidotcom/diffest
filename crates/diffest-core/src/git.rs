@@ -137,6 +137,11 @@ fn run_git<T>(
         .args(["-c", "core.fsmonitor=false"]);
     let mut fetch_options = args.chunks_exact(2).take_while(|pair| pair[0] == "-c");
     let option_count = fetch_options.clone().count() * 2;
+    if args.first() == Some(&"clone") {
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh");
+    }
     if args.get(option_count) == Some(&"fetch") {
         command
             .env("GIT_TERMINAL_PROMPT", "0")

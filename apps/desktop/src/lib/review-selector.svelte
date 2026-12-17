@@ -13,8 +13,6 @@ import {
   type WorktreePatch,
   rangeBranchChoices,
 } from "./revisions.js";
-import { selectionIndex } from "./selection-index.js";
-import Button from "./ui/button.svelte";
 import Picker from "./ui/picker.svelte";
 
 interface Properties {
@@ -28,48 +26,20 @@ interface Properties {
   onhistorypages(pages: CommitHistoryPage[]): void;
   patches: WorktreePatch[] | null;
   busy: boolean;
-  onselect(tab: ReviewTab): void;
   oncompare(next: ReviewSelection): void;
   oncommit(commit: string): void;
 }
 
 const {
   tab, revisions, range, checkout, commit, commitHistory, historyVersion, onhistorypages, patches,
-  busy, onselect, oncompare, oncommit,
+  busy, oncompare, oncommit,
 }: Properties = $props();
 
 const { base, target, mode } = $derived(range);
 
-const tabs = [
-  {
-    id   : "worktree",
-    label: "Worktree",
-  },
-  {
-    id   : "commit",
-    label: "Commit",
-  },
-  {
-    id   : "range",
-    label: "Range",
-  },
-] as const;
 const staged = $derived(patches?.filter(patch => patch.side === "staged").length ?? 0);
 const unstaged = $derived((patches?.length ?? 0) - staged);
 const branches = $derived(rangeBranchChoices(revisions));
-let tabList: HTMLDivElement | null = $state(null);
-
-function moveTab(event: KeyboardEvent, index: number): void {
-  if (busy || event.key === "ArrowUp" || event.key === "ArrowDown") return;
-  const next = selectionIndex(event, index, tabs.length);
-  if (next === null) return;
-
-  const item = tabs[next];
-  if (!item) return;
-
-  tabList?.querySelector<HTMLButtonElement>(`#review-tab-${ item.id }`)?.focus();
-  onselect(item.id);
-}
 
 function changeBranch(value: string, endpoint: "base" | "target"): void {
   if (value === range[endpoint]) return;
@@ -84,17 +54,6 @@ function branchLabel(value: string): string {
   return value.replace(/^refs\/(heads|remotes)\//u, "") || "Choose a branch";
 }
 </script>
-
-<div class="mx-3 grid grid-cols-3 border-be border-divider" role="tablist" aria-label="Review mode" bind:this={tabList}>
-  {#each tabs as item, index (item.id)}
-    <Button variant="tab" class="text-[0.9rem] compact:text-[0.76rem]"
-      id={`review-tab-${ item.id }`} role="tab" aria-controls={`review-panel-${ item.id }`}
-      aria-selected={tab === item.id} tabindex={tab === item.id ? 0 : -1} aria-disabled={busy}
-      onclick={() => { if (!busy) onselect(item.id); }} onkeydown={event => moveTab(event, index)}>
-      {item.label}
-    </Button>
-  {/each}
-</div>
 
 <div class="border-be border-divider px-[0.8rem] py-[0.6rem]">
   <div id="review-panel-worktree" role="tabpanel" aria-labelledby="review-tab-worktree" hidden={tab !== "worktree"} tabindex="0">

@@ -112,6 +112,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           DIFFEST_UPDATE_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
+          DIFFEST_GITHUB_CLIENT_ID: ${{ vars.DIFFEST_GITHUB_CLIENT_ID }}
         run: |
           set -euo pipefail
           : "${TAURI_SIGNING_PRIVATE_KEY:?Set the updater signing key in release-signing}"
