@@ -1065,12 +1065,15 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   const listRequests = githubCommands.mock.calls.filter(([command]) => command === "github_pulls").length;
   const refresh = element(target, "#github-refresh-review");
   expect(refresh.nextElementSibling?.getAttribute("aria-label")).toBe("Diff layout");
+  remoteDescription = "Testing instructions for the latest revision.";
   refresh.click();
   await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("newer widget"));
   expect(githubCommands.mock.calls.filter(([command]) => command === "github_pulls")).toHaveLength(listRequests);
   expect(target.textContent).not.toContain("New changes available");
   expect(progress.getAttribute("value")).toBe("0");
   await vi.waitFor(() => expect(sidebarRow(target, "[title='worktree.test.ts']")).toBeTruthy());
+  overview.click();
+  await vi.waitFor(() => expect(element(target, "#pr-overview-panel").textContent).toContain(remoteDescription));
 });
 
 it("syncs the newest viewed mark after reopening a PR with a write in flight", async () => {

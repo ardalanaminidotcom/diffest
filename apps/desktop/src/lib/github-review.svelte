@@ -542,7 +542,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
       activeDiffFile = 0;
     }
     review = opened;
-    overview ??= opened;
+    overview = opened;
     const sameAccount = account === openingAccount;
     writeDenied = null;
     readApprovalRequired = sameAccount && githubOrganizationApprovalRequired(viewedError);
