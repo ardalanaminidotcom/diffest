@@ -506,6 +506,7 @@ impl Application {
         number: u32,
         [base, head]: [&str; 2],
         merge_base: Option<&str>,
+        status: char,
     ) -> Result<String, String> {
         let checkout = self.require_registered_checkout(checkout, false)?;
         let remote = project_sources::checkout_github_remotes(
@@ -520,12 +521,19 @@ impl Application {
         }) {
             return Err("The pull request revision is invalid.".into());
         }
-        let missing: Vec<_> = [merge_base.unwrap_or(base), head]
+        let before = (status != 'A').then_some(merge_base.unwrap_or(base));
+        let after = (status != 'D' || merge_base.is_none()).then_some(head);
+        let missing: Vec<_> = [before, after]
             .into_iter()
+            .flatten()
             .filter(|commit| git::resolve_commit(&checkout, commit).is_err())
             .collect();
         if !missing.is_empty() {
             git::fetch_pull_objects(&checkout, &remote.name, number, &missing)?;
+        }
+        if status == 'A' {
+            // Added files only read the pinned head.
+            return Ok(base.to_owned());
         }
         match merge_base {
             Some(start) => git::resolve_commit(&checkout, start),

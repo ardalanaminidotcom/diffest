@@ -487,7 +487,10 @@ $effect(() => {
   const requests = files.flatMap((file, index) => {
     if (!patchSummaries[index].binary) return [];
     const fingerprint = worktreeReview?.[index]?.fingerprint;
-    const source = fileDetailsSource(file, comparison, fingerprint ?? null);
+    const source = fileDetailsSource(file, {
+      comparison,
+      fingerprint,
+    });
     return source
       ? [
           {
@@ -2093,6 +2096,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           collapsed={filesCollapsed} visible={active && !settingsOpen} {filesWidth}
           {pullCatalogs} {fileSidebarLayout} layout={pullLayout} {theme} categoryVersion={pullCategoryVersion}
           mainCheckout={opened === checkoutPullReview ? mainCheckout : null}
+          checkout={opened === checkoutPullReview ? activeCheckout || mainCheckout || "" : ""}
           repositories={opened === checkoutPullReview && activeProject ? pullRepositories(activeProject) : []}
           connectionExpired={githubConnection.expired} onsettings={() => openSettings("github")}
           onrepository={name => {

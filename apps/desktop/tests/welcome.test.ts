@@ -696,6 +696,10 @@ it("compares a PR image and binary document without a checkout", async () => {
   await openGitHubRepository(target);
   await chooseGitHubPull(target, githubPull.number);
   const diffTab = await vi.waitFor(() => element(target, "#pr-diff-tab"));
+  await new Promise((resolve) => {
+    globalThis.requestAnimationFrame(resolve);
+  });
+  expect(githubCommands.mock.calls.map(([command]) => command)).not.toContain("github_read_file");
   diffTab.click();
   await vi.waitFor(() => {
     const image = element(target, "#file-review-0 [aria-label='Image comparison']");
@@ -732,6 +736,12 @@ it("expands omitted PR context when GitHub returns a patch without its final new
     additions: 1,
     deletions: 1,
   };
+  const truncated = {
+    ...file,
+    path     : "workspace-truncated.svelte",
+    additions: 2,
+    deletions: 2,
+  };
   revisionCommands.mockResolvedValue([]);
   const context = Promise.withResolvers<unknown>();
   githubCommands.mockImplementation(async (command, parameters) => {
@@ -741,8 +751,8 @@ it("expands omitted PR context when GitHub returns a patch without its final new
     if (command === "github_open_pull") {
       return {
         ...githubReview,
-        files       : [file],
-        changedFiles: 1,
+        files       : [file, truncated],
+        changedFiles: 2,
       };
     }
     if (command === "github_read_file" && parameters.text) return context.promise;
@@ -774,6 +784,9 @@ it("expands omitted PR context when GitHub returns a patch without its final new
   });
   expand.click();
   await vi.waitFor(() => expect(displayedPatch(target)).toContain("import desktopPackage"));
+  const partial = diffPanes(element(target, "#file-review-1")).at(0);
+  expect(partial?.textContent).toContain("2 unmodified lines");
+  expect(partial?.querySelector("[data-expand-button]")).toBeNull();
 });
 
 it("manages GitHub in Settings and browses repositories from Projects", async () => {
@@ -3791,6 +3804,7 @@ it("opens grouped GitHub pull requests from a checkout and returns to its local 
   expect(row.getAttribute("aria-current")).toBe("true");
   const split = element(toolbar, "[aria-label='Diff layout'] button:last-child");
   split.click();
+  element(target, "#pr-diff-tab").click();
   await vi.waitFor(() => expect(diffPanes(target, "[data-diff-type=split]").length).toBeGreaterThan(0));
 
   element(target, pullsTab).focus();

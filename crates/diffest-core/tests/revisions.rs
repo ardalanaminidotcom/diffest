@@ -53,9 +53,18 @@ fn pull_file_fallback_reads_the_pinned_comparison_without_switching_branches() {
     let app = Application::new(temp.path().join("diffest.sqlite3"));
     app.register_project(&checkout).unwrap();
     let start = app
-        .prepare_pull_comparison(&checkout, "acme/widgets", 42, [&base, &head], None)
+        .prepare_pull_comparison(&checkout, "acme/widgets", 42, [&base, &head], None, 'M')
         .unwrap();
     assert_eq!(start, ancestor);
+    let missing = "0000000000000000000000000000000000000001";
+    assert!(app
+        .prepare_pull_comparison(&checkout, "acme/widgets", 42, [missing, &head], None, 'A')
+        .is_ok());
+    assert_eq!(
+        app.prepare_pull_comparison(&checkout, "acme/widgets", 42, [&base, missing], Some(&ancestor), 'D')
+            .unwrap(),
+        ancestor
+    );
     let details = app
         .file_details_with_text(
             &checkout,

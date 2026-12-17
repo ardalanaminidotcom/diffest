@@ -185,8 +185,13 @@ async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
   if (fileDiff.type !== "change" && fileDiff.type !== "rename-changed") return;
   const entry = entries.get(id);
   const current = itemsById.get(id);
-  if (!entry || entry.file.status === "U" || !current || current.item !== item || current.requestedContext) return;
-  const source = fileDetailsSource(entry.file, comparison, github ?? entry.patch?.fingerprint ?? null);
+  if (!entry || entry.file.status === "U" || !current || current.item !== item || current.requestedContext
+    || current.data.omittedChanges) return;
+  const source = fileDetailsSource(entry.file, {
+    comparison,
+    fingerprint: entry.patch?.fingerprint,
+    github,
+  });
   if (!source) return;
   current.requestedContext = true;
   try {

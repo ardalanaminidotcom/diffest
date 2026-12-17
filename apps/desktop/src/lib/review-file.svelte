@@ -82,7 +82,11 @@ let viewerError = $state("");
 let openingViewer = $state(false);
 let selectedSide = $state<ImageSide>("after");
 let reveal = $state(defaultImageReveal);
-const source = $derived(fileDetailsSource(file, comparison, github ?? patch?.fingerprint ?? null));
+const source = $derived(fileDetailsSource(file, {
+  comparison,
+  fingerprint: patch?.fingerprint,
+  github,
+}));
 const imageLayout = $derived(imageLayoutOverride ?? defaultImageLayout(diffLayout));
 const imageSide = $derived(availableImageSide(details, selectedSide));
 const imagePair = $derived(details !== null && hasImagePair(details));

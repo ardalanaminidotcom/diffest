@@ -47,9 +47,6 @@ pub(crate) fn show_image_viewer(
     details: FileDetails,
     options: Value,
 ) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("Open image viewers from the review window.".to_owned());
-    }
     let file = [&details.after, &details.before]
         .into_iter()
         .filter_map(Option::as_ref)

@@ -18,6 +18,12 @@ interface GitHubFileSource extends GitHubFileReview, Pick<ChangedFile, "path" | 
   kind: "github";
 }
 
+interface FileReview {
+  comparison: Comparison | null;
+  fingerprint?: string | undefined;
+  github?: GitHubFileReview | undefined;
+}
+
 type FileDetailsSource
   = | {
     kind: "comparison";
@@ -78,13 +84,12 @@ function fileSizeChange(details: FileDetails): number | null {
 
 function fileDetailsSource(
   file: ChangedFile,
-  comparison: Comparison | null,
-  review: string | GitHubFileReview | null,
+  { comparison, fingerprint, github }: FileReview,
 ): FileDetailsSource | null {
-  if (review && typeof review === "object") {
+  if (github) {
     return {
       kind        : "github",
-      ...review,
+      ...github,
       path        : file.path,
       previousPath: file.previousPath,
       status      : file.status,
@@ -96,10 +101,10 @@ function fileDetailsSource(
     pathBytes        : file.pathBytes,
     previousPathBytes: file.previousPathBytes,
   };
-  if (review !== null) {
+  if (typeof fingerprint === "string") {
     return {
       kind             : "worktree",
-      fingerprint      : review,
+      fingerprint,
       ...paths,
       pathBytes        : paths.pathBytes ?? null,
       previousPathBytes: paths.previousPathBytes ?? null,

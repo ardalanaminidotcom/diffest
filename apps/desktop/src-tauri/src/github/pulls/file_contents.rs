@@ -164,7 +164,7 @@ impl GitHub {
 
     async fn remote_file_details(
         &self,
-        source: &PullFileSource,
+        source: &mut PullFileSource,
         read: FileRead,
     ) -> Result<FileDetails> {
         let repository = &source.repository;
@@ -186,8 +186,11 @@ impl GitHub {
             let start = match &source.merge_base {
                 Some(start) => start.clone(),
                 None => {
-                    self.comparison_base(repository, &source.revision, token)
-                        .await?
+                    let start = self
+                        .comparison_base(repository, &source.revision, token)
+                        .await?;
+                    source.merge_base = Some(start.clone());
+                    start
                 }
             };
             Some(
@@ -222,11 +225,11 @@ async fn file_details(
     github: &GitHub,
     app: AppHandle,
     checkout: PathBuf,
-    source: PullFileSource,
+    mut source: PullFileSource,
     read: FileRead,
 ) -> Result<FileDetails> {
     source.validate()?;
-    match github.remote_file_details(&source, read).await {
+    match github.remote_file_details(&mut source, read).await {
         Ok(details) => Ok(details),
         Err(error) if checkout.as_os_str().is_empty() => Err(error),
         Err(error) => tauri::async_runtime::spawn_blocking(move || {
@@ -237,6 +240,7 @@ async fn file_details(
                 source.number,
                 [&source.revision.base, &source.revision.head],
                 source.merge_base.as_deref(),
+                source.status,
             )?;
             let details = app.read_file_versions(
                 &checkout,
@@ -254,7 +258,7 @@ async fn file_details(
             if [&details.before, &details.after]
                 .into_iter()
                 .flatten()
-                .any(|version| version.byte_size.is_none())
+                .any(|version| version.byte_size.is_none() && version.format != Some("Submodule"))
             {
                 return Err("The file versions are unavailable in the checkout.".to_owned());
             }
