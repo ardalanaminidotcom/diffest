@@ -38,6 +38,12 @@ Run these commands from the repository root.
 | `pnpm test:coverage --reporter=minimal` | Run the JavaScript and TypeScript tests with coverage. |
 | `cargo test -p diffest-core` | Test the Rust core against temporary Git repositories and SQLite databases. |
 
+### App icon
+
+Edit [app-icon.svg](app-icon.svg) and run `pnpm icons:generate` from the repository root. This refreshes the native desktop icons and the shared 128px PNG used by both sidebars, the website, and both favicons.
+
+The generator orders the macOS icon images from 1024px down to 16px so prompts that display the first image, including 1Password SSH prompts, get the highest resolution. Run `node --test scripts/icons.test.mjs` to check the committed icon and a fresh export.
+
 ## Cargo workspace
 
 The desktop app in `apps/desktop/src-tauri` shares the root `Cargo.lock`, release profile, and `target/` directory with other workspace members. Run `cargo new --lib crates/my-crate` from the repository root to create and register a library crate. A default `pnpm build` writes Tauri bundles to `target/release/bundle/`.
