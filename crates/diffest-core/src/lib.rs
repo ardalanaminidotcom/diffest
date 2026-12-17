@@ -199,7 +199,7 @@ impl Project {
         }
     }
 
-    fn detect_github_repository(&mut self) {
+    fn detect_github_repository(&mut self, aliases: &mut project_sources::SshAliases) {
         self.github_remotes = self
             .main_checkout
             .as_deref()
@@ -208,7 +208,7 @@ impl Project {
                     .first()
                     .map(|worktree| worktree.path.as_path())
             })
-            .map(project_sources::checkout_github_remotes)
+            .map(|checkout| project_sources::checkout_github_remotes(checkout, aliases))
             .unwrap_or_default();
         self.github_repository = self.github_remotes.first().map(|remote| GitHubRepository {
             account_id: None,
@@ -268,7 +268,7 @@ impl Application {
             project.last_known_checkout = Some(PathBuf::from(registered_main));
         }
         project.worktrees = worktrees;
-        project.detect_github_repository();
+        project.detect_github_repository(&mut project_sources::SshAliases::default());
         let restore_project = || {
             restore_project_sidebar(&transaction, &mut project)?;
             transaction.commit()
@@ -383,6 +383,7 @@ impl Application {
                 .collect::<rusqlite::Result<Vec<_>>>()
         };
         let rows = read_projects().map_err(|error| format!("Cannot list projects: {error}"))?;
+        let mut aliases = project_sources::SshAliases::default();
         rows.into_iter()
             .map(
                 |(id, common_directory, main_checkout, pin_position, name, github)| {
@@ -407,7 +408,7 @@ impl Application {
                         if project.main_checkout.is_none() {
                             project.last_known_checkout = Some(PathBuf::from(main_checkout));
                         }
-                        project.detect_github_repository();
+                        project.detect_github_repository(&mut aliases);
                         project
                     };
                     project.pin_position = pin_position;

@@ -2,8 +2,13 @@ use crate::{Application, Project, Registration, git, restore_project_sidebar};
 use rusqlite::{TransactionBehavior, params};
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     fs,
+    io::{Read, Seek, SeekFrom},
     path::{Component, Path},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 pub(crate) const SCHEMA: &str = "
@@ -152,7 +157,90 @@ impl Application {
     }
 }
 
-pub(crate) fn checkout_github_remotes(checkout: &Path) -> Vec<GitHubRemote> {
+// Reuse lookups within a project scan so edits to SSH config take effect on the next scan.
+#[derive(Default)]
+pub(crate) struct SshAliases {
+    github: HashMap<(String, Option<u16>), bool>,
+}
+
+impl SshAliases {
+    fn resolves_to_github(&mut self, destination: &str, port: Option<&str>) -> bool {
+        // SSH config can interpolate the destination into local commands.
+        let valid_part = |part: &str| {
+            !part.is_empty()
+                && !part.starts_with('-')
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        };
+        if !destination.splitn(2, '@').all(valid_part) {
+            return false;
+        }
+        let Ok(port) = port.map(str::parse::<u16>).transpose() else {
+            return false;
+        };
+        *self
+            .github
+            .entry((destination.into(), port))
+            .or_insert_with(|| {
+                ssh_config_hostname(destination, port)
+                    .is_some_and(|hostname| is_github_ssh_host(&hostname))
+            })
+    }
+}
+
+fn ssh_config_hostname(destination: &str, port: Option<u16>) -> Option<String> {
+    let mut output = tempfile::tempfile().ok()?;
+    let mut ssh = Command::new("ssh");
+    ssh.args(["-G", "-T", "-o", "BatchMode=yes"]);
+    if let Some(port) = port {
+        ssh.arg("-p").arg(port.to_string());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        ssh.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = ssh
+        .args(["--", destination])
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().ok()?)
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    output.seek(SeekFrom::Start(0)).ok()?;
+    let mut config = Vec::new();
+    output.take(64 * 1024).read_to_end(&mut config).ok()?;
+    String::from_utf8_lossy(&config)
+        .lines()
+        .find_map(|line| line.strip_prefix("hostname "))
+        .map(str::to_owned)
+}
+
+fn is_github_ssh_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("ssh.github.com")
+}
+
+pub(crate) fn checkout_github_remotes(
+    checkout: &Path,
+    aliases: &mut SshAliases,
+) -> Vec<GitHubRemote> {
     let Ok(output) = git::git(checkout, &["remote", "-v"]) else {
         return Vec::new();
     };
@@ -163,7 +251,7 @@ pub(crate) fn checkout_github_remotes(checkout: &Path) -> Vec<GitHubRemote> {
             let (remote, url) = line.strip_suffix(" (fetch)")?.split_once('\t')?;
             Some(GitHubRemote {
                 name: remote.into(),
-                full_name: github_name_from_remote(url)?.into(),
+                full_name: github_name_from_remote(url, aliases)?.into(),
             })
         })
         .collect();
@@ -171,30 +259,31 @@ pub(crate) fn checkout_github_remotes(checkout: &Path) -> Vec<GitHubRemote> {
     remotes
 }
 
-fn github_name_from_remote(url: &str) -> Option<&str> {
-    let path = if let Some((scheme, address)) = url.split_once("://") {
+fn github_name_from_remote<'a>(url: &'a str, aliases: &mut SshAliases) -> Option<&'a str> {
+    let (scheme, authority, path) = if let Some((scheme, address)) = url.split_once("://") {
         let (authority, path) = address.split_once('/')?;
-        let host = authority.rsplit('@').next()?.split(':').next()?;
-        let github = host.eq_ignore_ascii_case("github.com")
-            || (scheme == "ssh" && host.eq_ignore_ascii_case("ssh.github.com"));
-        if !github || !matches!(scheme, "https" | "http" | "ssh" | "git") {
-            return None;
-        }
-        path
+        (scheme, authority, path)
     } else {
         let (authority, path) = url.split_once(':')?;
-        if !authority
-            .rsplit('@')
-            .next()?
-            .eq_ignore_ascii_case("github.com")
-        {
-            return None;
-        }
-        path
+        ("ssh", authority, path)
     };
     let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    valid_full_name(path).then_some(path)
+    if !valid_full_name(path) {
+        return None;
+    }
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    let github = match scheme {
+        "ssh" => {
+            let (destination, port) = authority
+                .split_once(':')
+                .map_or((authority, None), |(host, port)| (host, Some(port)));
+            is_github_ssh_host(host) || aliases.resolves_to_github(destination, port)
+        }
+        "https" | "http" | "git" => host.eq_ignore_ascii_case("github.com"),
+        _ => false,
+    };
+    github.then_some(path)
 }
 
 fn valid_full_name(name: &str) -> bool {

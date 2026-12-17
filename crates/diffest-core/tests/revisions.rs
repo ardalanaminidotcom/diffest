@@ -534,6 +534,96 @@ fn github_repositories_share_the_sidebar_with_local_checkouts() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn discovers_github_repositories_through_ssh_aliases() {
+    use std::{env, os::unix::fs::PermissionsExt};
+
+    const FIXTURE: &str = "DIFFEST_TEST_GITHUB_SSH_ALIASES";
+    if let Some(root) = env::var_os(FIXTURE) {
+        let root = PathBuf::from(root);
+        let checkout = init_project(&root);
+        let origin = "git@github-work:acme/widget.git";
+        git(&checkout, &["remote", "add", "origin", origin]);
+        git(
+            &checkout,
+            &[
+                "remote",
+                "add",
+                "upstream",
+                "ssh://team@github-443:443/acme/upstream.git",
+            ],
+        );
+        git(
+            &checkout,
+            &["remote", "add", "other", "git@other-host:acme/other.git"],
+        );
+
+        let app = Application::new(root.join("diffest.sqlite3"));
+        let project = app.register_project(&checkout).unwrap().project;
+        let reopened = app.list_projects().unwrap().pop().unwrap();
+        for project in [&project, &reopened] {
+            assert_eq!(
+                project.github_repository.as_ref().unwrap().full_name,
+                "acme/widget"
+            );
+            let remotes: Vec<_> = project
+                .github_remotes
+                .iter()
+                .map(|remote| (remote.name.as_str(), remote.full_name.as_str()))
+                .collect();
+            assert_eq!(
+                remotes,
+                [("origin", "acme/widget"), ("upstream", "acme/upstream")]
+            );
+        }
+        assert_eq!(
+            app.register_github_project(None, 42, "acme/widget")
+                .unwrap()
+                .id,
+            project.id
+        );
+        assert_eq!(git(&checkout, &["remote", "get-url", "origin"]), origin);
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let ssh = temp.path().join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+[ "$1" = -G ] || exit 1
+for destination do :; done
+case "$destination" in
+    git@github-work) printf '%s\n' 'hostname github.com' ;;
+    team@github-443)
+        case " $* " in *' -p 443 '*) printf '%s\n' 'hostname ssh.github.com' ;; esac ;;
+    git@other-host) printf '%s\n' 'hostname gitlab.com' ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = env::var_os("PATH").unwrap();
+    let path = env::join_paths(std::iter::once(temp.path().into()).chain(env::split_paths(&path)))
+        .unwrap();
+    // Run with a private PATH so the SSH fixture does not affect other tests.
+    let output = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "discovers_github_repositories_through_ssh_aliases",
+        ])
+        .env("PATH", path)
+        .env(FIXTURE, temp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 #[test]
 fn cloning_registers_a_checkout_and_preserves_existing_destinations() {
     let temp = tempfile::tempdir().unwrap();
