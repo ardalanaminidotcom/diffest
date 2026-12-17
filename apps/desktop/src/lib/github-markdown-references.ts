@@ -1,6 +1,6 @@
 import type { FindMarkdownReferences } from "./markdown.js";
 
-const reference = /(?<![\p{L}\p{N}_/@#.-])(?:(?<repository>[a-z\d._-]+\/[a-z\d._-]+)#|#|GH-)(?<number>[1-9]\d*)(?![\p{L}\p{N}_/#-])/giu;
+const reference = /(?<![\p{L}\p{N}_/@#.\\-])(?:(?<repository>[a-z\d._-]+\/[a-z\d._-]+)#|#|GH-)(?<number>[1-9]\d*)(?![\p{L}\p{N}_/#-])/giu;
 const destination = /^https:\/\/github\.com\/(?<repository>[a-z\d._-]+\/[a-z\d._-]+)\/(?<kind>issues|pull)\/(?<number>[1-9]\d*)\/?$/iu;
 
 function githubMarkdownReferences(repository: string, html?: string | null): FindMarkdownReferences {

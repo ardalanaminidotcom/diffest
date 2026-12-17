@@ -4,7 +4,9 @@ import { flushSync, mount, unmount } from "svelte";
 import { createSubscriber } from "svelte/reactivity";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { githubMarkdownImages } from "../src/lib/github-markdown-images.js";
+import { githubMarkdownReferences } from "../src/lib/github-markdown-references.js";
 import MarkdownDocument from "../src/lib/markdown-document.svelte";
+import { renderMarkdown } from "../src/lib/markdown.js";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(null) }));
 
@@ -82,6 +84,27 @@ it("renders one continuous Markdown document and preserves safe embedded HTML", 
   flushSync();
   expect(target.querySelector("pre[aria-label='Markdown source']")).toBeNull();
   expect(target.querySelector("table strong")?.textContent).toBe("Ready");
+});
+
+it("links complete references and preserves HTML anchors across Markdown paragraphs", () => {
+  const source = String.raw`#5&#50;, ticket\_#53, and \acme/widgets#54.
+
+<a href="https://example.com">
+
+Existing label with #55.
+
+</a>
+
+See #56.`;
+  const findReferences = githubMarkdownReferences("acme/widgets");
+  const result = renderMarkdown(source, "https://github.com/acme/widgets/pull/42", findReferences);
+  const links = [...result?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? []]
+    .filter(link => link.textContent.trim());
+  expect(links.map(link => [link.textContent.trim(), link.href])).toEqual([
+    ["#52", "https://github.com/acme/widgets/issues/52"],
+    ["Existing label with #55.", "https://example.com/"],
+    ["#56", "https://github.com/acme/widgets/issues/56"],
+  ]);
 });
 
 it("renders proxied images and signed GitHub attachments inline", async () => {

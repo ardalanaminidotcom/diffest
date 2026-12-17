@@ -5,8 +5,8 @@ import MarkdownIt, { type StateCore, type Token } from "markdown-it";
 
 interface MarkdownReference {
   index: number;
-  text : string;
-  href : string;
+  text: string;
+  href: string;
 }
 
 type FindMarkdownReferences = (text: string) => Iterable<MarkdownReference>;
@@ -18,6 +18,7 @@ const parser = new MarkdownIt({
   .use(footnote);
 const idPrefix = "user-content-";
 const imageDimensions = ["width", "height"];
+const referenceAttribute = "data-markdown-reference";
 const markdownClasses = new Set([
   "footnotes",
   "footnotes-sep",
@@ -49,46 +50,72 @@ function isReferenceFinder(value: unknown): value is FindMarkdownReferences {
   return typeof value === "function";
 }
 
+function referenceTokens(
+  state: StateCore,
+  run: Token[],
+  findReferences: FindMarkdownReferences,
+): Token[] {
+  if (run.length === 0) return run;
+
+  let content = "";
+  const escapes: number[] = [];
+  for (const token of run) {
+    if (token.type === "text_special" && token.info === "escape") escapes.push(content.length);
+    content += token.content;
+  }
+
+  const level = run[0]?.level ?? 0;
+  const replacements: Token[] = [];
+  const appendText = (text: string, depth: number): void => {
+    if (!text) return;
+    const token = new state.Token("text", "", 0);
+    token.content = text;
+    token.level = depth;
+    replacements.push(token);
+  };
+
+  const escapedPositions = escapes.values();
+  let escaped = escapedPositions.next();
+  let offset = 0;
+  for (const { index, text, href } of findReferences(content)) {
+    const end = index + text.length;
+    while (!escaped.done && escaped.value < index) escaped = escapedPositions.next();
+    if (!escaped.done && escaped.value < end) continue;
+
+    appendText(content.slice(offset, index), level);
+    const open = new state.Token("reference_open", "span", 1);
+    open.attrSet(referenceAttribute, href);
+    open.level = level;
+    replacements.push(open);
+    appendText(text, level + 1);
+    const close = new state.Token("reference_close", "span", -1);
+    close.level = level;
+    replacements.push(close);
+    offset = end;
+  }
+  if (offset === 0) return run;
+  appendText(content.slice(offset), level);
+  return replacements;
+}
+
 function linkReferences(state: StateCore): void {
   const { findReferences } = state.env;
   if (!isReferenceFinder(findReferences)) return;
 
   for (const block of state.tokens) {
     if (block.type !== "inline" || !block.children) continue;
-    let protectedDepth = 0;
-    block.children = block.children.flatMap((token) => {
-      const htmlTag = token.type === "html_inline" && /^<(\/?)(?:a|code|kbd|pre|samp)(?=[\s>])/iu.exec(token.content);
-      if (htmlTag) protectedDepth = Math.max(0, protectedDepth + (htmlTag[1] ? -1 : 1));
-      if (token.type === "link_open") protectedDepth++;
-      if (token.type === "link_close") protectedDepth--;
-      if (token.type !== "text" || protectedDepth > 0) return [token];
-
-      const replacements: Token[] = [];
-      const appendText = (text: string, level: number): void => {
-        if (text.length === 0) return;
-        const content = new state.Token("text", "", 0);
-        content.content = text;
-        content.level = level;
-        replacements.push(content);
-      };
-
-      let offset = 0;
-      for (const { index, text, href } of findReferences(token.content)) {
-        appendText(token.content.slice(offset, index), token.level);
-        const open = new state.Token("link_open", "a", 1);
-        open.attrSet("href", href);
-        open.level = token.level;
-        replacements.push(open);
-        appendText(text, token.level + 1);
-        const close = new state.Token("link_close", "a", -1);
-        close.level = token.level;
-        replacements.push(close);
-        offset = index + text.length;
+    const replacement: Token[] = [];
+    let run: Token[] = [];
+    for (const token of block.children) {
+      if (token.type === "text" || token.type === "text_special") {
+        run.push(token);
+        continue;
       }
-      if (offset === 0) return [token];
-      appendText(token.content.slice(offset), token.level);
-      return replacements;
-    });
+      replacement.push(...referenceTokens(state, run, findReferences), token);
+      run = [];
+    }
+    replacement.push(...referenceTokens(state, run, findReferences));
+    block.children = replacement;
   }
 }
 
@@ -132,6 +159,20 @@ function localAnchor(href: string, ids: Set<string>): string | null {
     return ids.has(id) ? `#${ id }` : null;
   } catch {
     return null;
+  }
+}
+
+function activateReferences(fragment: DocumentFragment): void {
+  // The HTML parser has recovered the actual nesting, including anchors across blocks.
+  for (const marker of fragment.querySelectorAll(`span[${ referenceAttribute }]`)) {
+    const href = marker.getAttribute(referenceAttribute);
+    marker.removeAttribute(referenceAttribute);
+    if (!href || marker.childElementCount || marker.closest("a, code, kbd, pre, samp")) continue;
+
+    const link = fragment.ownerDocument.createElement("a");
+    link.setAttribute("href", href);
+    link.textContent = marker.textContent;
+    marker.replaceWith(link);
   }
 }
 
@@ -206,7 +247,9 @@ function renderMarkdown(
       "title",
       "type",
     ],
-    ADD_ATTR            : (name, tag) => tag === "img" && imageDimensions.includes(name),
+    ADD_ATTR: (name, tag) => (tag === "img"
+      ? imageDimensions.includes(name)
+      : Boolean(findReferences) && tag === "span" && name === referenceAttribute),
     ALLOW_ARIA_ATTR     : false,
     ALLOW_DATA_ATTR     : false,
     SANITIZE_NAMED_PROPS: true,
@@ -243,6 +286,7 @@ function renderMarkdown(
     image.hidden = true;
   }
 
+  if (findReferences) activateReferences(fragment);
   const ids = addHeadingIds(fragment);
   for (const link of fragment.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     const href = link.getAttribute("href") ?? "";
