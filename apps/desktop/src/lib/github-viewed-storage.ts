@@ -2,6 +2,7 @@ type LocalViewed = [accountId: number | null, path: string, viewed: boolean];
 
 interface ViewedChange {
   paths: string[];
+
   viewed: boolean;
 }
 

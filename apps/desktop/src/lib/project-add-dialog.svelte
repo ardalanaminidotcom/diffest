@@ -40,9 +40,10 @@ const pull = $derived(parseGitHubPullUrl(query));
 const pasted = $derived(pull?.repository ?? parseGitHubRepositoryUrl(query));
 const publicName = $derived(pasted ?? (/^[\w.-]+\/[\w.-]+$/u.test(query.trim()) ? query.trim() : null));
 const search = $derived((pasted ?? query.trim()).toLowerCase());
-const matches = $derived(repositories.filter(({ fullName }) => (pasted
-  ? fullName.toLowerCase() === search
-  : fullName.toLowerCase().includes(search))));
+const matches = $derived(repositories.filter(({ fullName }) => {
+  const name = fullName.toLowerCase();
+  return pasted ? name === search : name.includes(search);
+}));
 const selected = $derived(pasted ? matches[0] : matches.find(repository => repository.id === selectedId));
 const canAdd = $derived(Boolean(selected || publicName));
 const existingSelection = $derived(selected

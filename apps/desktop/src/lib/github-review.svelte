@@ -177,7 +177,13 @@ const viewed = $derived.by(() => {
     if (checked) viewedPathSet.add(path);
     else viewedPathSet.delete(path);
   }
-  return new Set(paths.flatMap((path, index) => viewedPathSet.has(path) ? [index] : []));
+  const viewedIndices = new Set<number>();
+  for (const [index, path] of paths.entries()) {
+    if (!viewedPathSet.has(path)) continue;
+    viewedIndices.add(index);
+  }
+
+  return viewedIndices;
 });
 let categorized = $state.raw<{
   paths: string[];

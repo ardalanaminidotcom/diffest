@@ -3045,7 +3045,10 @@ it("explains required private access and opens the saved repository after author
       fullName : githubRepository.fullName,
     },
   };
-  revisionCommands.mockImplementation(async command => command === "list_projects" ? [remoteProject] : null);
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [remoteProject];
+    return null;
+  });
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return publicGithubAccount;
     const missing = new Error("GitHub could not find a public repository.");

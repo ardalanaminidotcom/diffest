@@ -30,7 +30,7 @@ export default defineConfig({
     strictPort: true,
     host      : host ?? "127.0.0.1",
     ...host && {
-      hmr: {
+      ws: {
         protocol: "ws",
         host,
         port    : 1421,
