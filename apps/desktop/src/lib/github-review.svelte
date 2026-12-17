@@ -85,6 +85,8 @@ let localViewed = $state.raw(new Map<string, boolean>());
 let loadingPulls = $state(false);
 let loadingReview = $state(false);
 let writing = $state(false);
+let retryingViewed = $state(false);
+const syncingViewedMarks = $derived(writing || retryingViewed);
 let outdated = $state(false);
 let restoringRevision = $state.raw<GitHubRevision | null>(null);
 let needsLatest = $state(false);
@@ -114,6 +116,7 @@ let pickerError = $state("");
 let reviewError = $state("");
 let syncError = $state("");
 let viewedSyncError = $state("");
+let viewedStorageError = $state("");
 const viewedAccessBlocked = $derived(Boolean(writeDenied || readApprovalRequired || needsPrivateAccess));
 const showViewedSyncError = $derived(viewedSyncError && !outdated && !viewedAccessBlocked);
 let stream = $state<ReturnType<typeof ReviewStream>>();
@@ -350,19 +353,20 @@ function setViewed(current: GitHubReview, change: ViewedChange): Promise<GitHubV
 }
 
 function loadLocalMarks(): void {
+  viewedStorageError = "";
   try {
     localViewed = pendingViewed(reviewKey, scope.accountId);
   } catch {
-    syncError = "Could not read the viewed marks saved on this device.";
+    localViewed = new Map();
+    viewedStorageError = "Could not read the viewed marks saved on this device.";
   }
 }
 
-function rememberViewed(change: ViewedChange): void {
+function updateViewedStorage(update: () => void): void {
   try {
-    saveLocalViewed(reviewKey, scope.accountId, change);
-    localViewed = pendingViewed(reviewKey, scope.accountId);
+    update();
   } catch {
-    syncError = "Could not save the viewed marks on this device.";
+    viewedStorageError = "Could not save the viewed marks on this device.";
   }
 }
 
@@ -378,6 +382,15 @@ function recordViewedDenial(error: unknown): boolean {
   return true;
 }
 
+function reportViewedReadError(error: unknown): void {
+  if (localViewed.size > 0 && viewedPaths !== null && !viewedAccessBlocked) {
+    viewedSyncError = failure(error);
+    syncError = "";
+    return;
+  }
+  syncError = failure(error);
+}
+
 async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<void> {
   const { accountId } = scope;
   if (accountId === null || viewedPaths === null || outdated || localViewed.size === 0 || writing || !visible) return;
@@ -387,8 +400,10 @@ async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<vo
   try {
     await serializeViewedWrites(key, accountId, async () => {
       if (disposed || epoch !== viewEpoch) return;
-      claimLocalViewed(key, accountId);
-      localViewed = pendingViewed(key, accountId);
+      updateViewedStorage(() => {
+        claimLocalViewed(key, accountId);
+        localViewed = new Map([...pendingViewed(key, accountId), ...localViewed]);
+      });
       for (let next = localViewed.values().next(); !next.done; next = localViewed.values().next()) {
         const checked = next.value;
         const batch = [...localViewed].filter(([, value]) => value === checked).map(([path]) => path);
@@ -405,12 +420,15 @@ async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<vo
         const confirmed = batch.filter(path => remote.has(path) === checked);
 
         // A later click can change the same path while the request is in flight.
-        clearLocalViewed(key, accountId, {
+        updateViewedStorage(() => clearLocalViewed(key, accountId, {
           paths : confirmed,
           viewed: checked,
-        });
+        }));
         writeDenied = null;
-        localViewed = pendingViewed(key, accountId);
+        const completed = confirmed.filter(path => localViewed.get(path) === checked);
+        const remaining = new Map(localViewed);
+        for (const path of completed) remaining.delete(path);
+        localViewed = remaining;
         if (confirmed.length !== batch.length) {
           viewedSyncError = "GitHub did not confirm all viewed marks.";
           return;
@@ -431,11 +449,11 @@ async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<vo
   }
 }
 
-async function syncViewed(): Promise<void> {
+async function syncViewed(retry = false): Promise<void> {
   const current = review;
-  const epoch = viewEpoch;
-  if (!current || needsPrivateAccess || syncingEpoch === epoch || writing || loadingReview || !visible
-    || globalThis.document.hidden) return;
+  if (!retry && syncingEpoch === viewEpoch) return;
+  if (!current || needsPrivateAccess || syncingViewedMarks
+    || loadingReview || !visible || globalThis.document.hidden) return;
 
   const now = Date.now();
   const checkPublic = project.repository.public
@@ -443,7 +461,9 @@ async function syncViewed(): Promise<void> {
   if (!account && !checkPublic) return;
   if (checkPublic) lastPublicCheck = now;
 
+  const epoch = retry ? ++viewEpoch : viewEpoch;
   syncingEpoch = epoch;
+  if (retry) retryingViewed = true;
   try {
     const latest = await invoke<GitHubPullUpdate>("github_viewed", {
       ...scope,
@@ -454,7 +474,8 @@ async function syncViewed(): Promise<void> {
     if (disposed || epoch !== viewEpoch) return;
 
     readApprovalRequired = githubOrganizationApprovalRequired(latest.syncError);
-    syncError = latest.syncError && !readApprovalRequired ? failure(latest.syncError) : "";
+    syncError = "";
+    if (latest.syncError && !readApprovalRequired) reportViewedReadError(latest.syncError);
     if (latest.overview?.number === current.number) overview = latest.overview;
     const state = latest.syncError
       ? {
@@ -467,11 +488,12 @@ async function syncViewed(): Promise<void> {
       onexpired();
       return;
     }
-    if (!latest.syncError) await syncLocalViewed(current, epoch);
+    if (!latest.syncError && (retry || !viewedSyncError || writeDenied)) await syncLocalViewed(current, epoch);
   } catch (error) {
-    if (!disposed && epoch === viewEpoch) syncError = failure(error);
+    if (!disposed && epoch === viewEpoch) reportViewedReadError(error);
   } finally {
     if (syncingEpoch === epoch) syncingEpoch = null;
+    if (retry && !disposed && epoch === viewEpoch) retryingViewed = false;
   }
 }
 
@@ -495,7 +517,9 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
   viewEpoch++;
   loadingReview = true;
   writing = false;
+  retryingViewed = false;
   viewedSyncError = "";
+  viewedStorageError = "";
   reviewError = "";
   syncError = "";
   try {
@@ -561,20 +585,26 @@ async function jumpToFile(index: number): Promise<void> {
 }
 
 function retryViewed(): void {
-  if (review && viewedPaths !== null && !viewedAccessBlocked && syncingEpoch !== viewEpoch && viewedSyncError) {
-    void syncLocalViewed(review, viewEpoch);
+  if (syncingViewedMarks || loadingReview) return;
+  if (review && viewedPaths !== null && !viewedAccessBlocked && viewedSyncError) {
+    // Discard older reads so their snapshots cannot replace the outcome of this retry.
+    void syncLocalViewed(review, ++viewEpoch);
     return;
   }
-  void syncViewed();
+  void syncViewed(true);
 }
 
 function mark(fileIndices: number[], checked: boolean): void {
   if (!review || loadingReview || outdated) return;
   syncError = "";
-  rememberViewed({
-    paths : fileIndices.map(index => paths[index]),
+  const changed = fileIndices.map(index => paths[index]);
+  const pending = new Map(localViewed);
+  for (const path of changed) pending.set(path, checked);
+  localViewed = pending;
+  updateViewedStorage(() => saveLocalViewed(reviewKey, scope.accountId, {
+    paths : changed,
     viewed: checked,
-  });
+  }));
   if (viewedSyncError || viewedAccessBlocked || syncingEpoch === viewEpoch) return;
   void syncLocalViewed(review, viewEpoch);
 }
@@ -622,6 +652,7 @@ $effect(() => {
       };
       catalogLoadedAt = null;
       writing = false;
+      retryingViewed = false;
       viewedPaths = null;
       writeDenied = null;
       readApprovalRequired = false;
@@ -873,20 +904,24 @@ export async function refresh(): Promise<void> {
       <ReviewFilesHeader count={files.length} viewed={viewed.size} {lineTotals} status={progress}>
         {#if showViewedSyncError}
           <div class="mt-2 grid gap-1 border-bs border-divider pt-2 text-[0.85rem]">
-            <p class={["m-0 flex items-center gap-1.5", writing ? "text-muted" : "text-removed-ink"]}
+            <p class={["m-0 flex items-center gap-1.5", syncingViewedMarks ? "text-muted" : "text-removed-ink"]}
               title={viewedSyncError} role="status">
-              {#if writing}
+              {#if syncingViewedMarks}
                 <Icon icon={loaderCircle} class="ui-icon motion-safe:animate-spin" aria-hidden="true" />
                 Syncing to GitHub…
               {:else}
                 Couldn’t sync with GitHub
               {/if}
             </p>
-            <p class="m-0 text-muted">Saved on this device</p>
-            <Button class="justify-self-start" disabled={writing || loadingReview} onclick={retryViewed}>Retry sync</Button>
+            {#if !viewedStorageError}<p class="m-0 text-muted">Saved on this device</p>{/if}
+            <Button class="justify-self-start" disabled={syncingViewedMarks || loadingReview} onclick={retryViewed}>
+              Retry sync
+            </Button>
           </div>
         {:else if review && files.length && (viewedPaths === null || (localViewed.size && viewedAccessBlocked))}
-          <p class="m-0 text-[0.85rem] text-muted" role="status">Saved on this device</p>
+          {#if !viewedStorageError}
+            <p class="m-0 text-[0.85rem] text-muted" role="status">Saved on this device</p>
+          {/if}
           {#if connectionExpired}
             <Button variant="text" onclick={onsettings}>Reconnect GitHub</Button>
           {:else if needsPrivateAccess}
@@ -912,8 +947,11 @@ export async function refresh(): Promise<void> {
         {#if syncError}
           <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">{syncError}</p>
         {/if}
+        {#if viewedStorageError}
+          <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">{viewedStorageError}</p>
+        {/if}
         {#if !showViewedSyncError && account && review && (syncError || writeDenied || readApprovalRequired)}
-          <Button disabled={writing || loadingReview} onclick={() => void syncViewed()}>Retry sync</Button>
+          <Button disabled={syncingViewedMarks || loadingReview} onclick={retryViewed}>Retry sync</Button>
         {/if}
       </ReviewFilesHeader>
       {#if files.length}

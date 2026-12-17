@@ -851,6 +851,11 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   const failedRetry = Promise.withResolvers<null>();
   const finalRetry = Promise.withResolvers<null>();
   const writes = [failedWrite, failedRetry, finalRetry];
+  onTestFinished(() => {
+    failedWrite.resolve(null);
+    failedRetry.resolve(null);
+    finalRetry.resolve(null);
+  });
   const similarNumber = {
     number: 143,
     title : "Update 43 widgets",
@@ -965,6 +970,14 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   expect(sidebar.textContent).toContain("Couldn’t sync with GitHub");
   expect(sidebar.textContent).toContain("Saved on this device");
   expect(progress.getAttribute("value")).toBe("1");
+
+  overview.click();
+  remoteDescription = "Updated during a sync failure.";
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(element(target, "#pr-overview-panel").textContent).toContain(remoteDescription));
+  expect(retry.disabled).toBe(false);
+  diff.click();
+
   retry.click();
   await vi.waitFor(() => expect(sidebar.textContent).toContain("Syncing to GitHub…"));
   expect(retry.disabled).toBe(true);
