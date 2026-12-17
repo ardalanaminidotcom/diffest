@@ -1,7 +1,7 @@
 <script lang="ts">
 import { invoke } from "@tauri-apps/api/core";
 import { showMarkdownImages } from "./markdown-images.js";
-import { renderMarkdown } from "./markdown.js";
+import { type FindMarkdownReferences, renderMarkdown } from "./markdown.js";
 import Button from "./ui/button.svelte";
 
 interface Properties {
@@ -10,12 +10,14 @@ interface Properties {
   baseUrl?: string;
 
   resolveImage?(source: string): string | null;
+
+  findReferences?: FindMarkdownReferences;
 }
 
-const { source, baseUrl, resolveImage }: Properties = $props();
+const { source, baseUrl, resolveImage, findReferences }: Properties = $props();
 let showSource = $state(false);
 let linkError = $state("");
-const rendered = $derived(renderMarkdown(source, baseUrl));
+const rendered = $derived(renderMarkdown(source, baseUrl, findReferences));
 
 function openLink(event: MouseEvent): void {
   if (event.type === "auxclick" && event.button !== 1) return;

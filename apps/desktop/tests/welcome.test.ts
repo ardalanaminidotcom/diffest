@@ -791,6 +791,13 @@ it("keeps a newly connected account when a previous account's add fails late", a
 it("searches authorized repositories and opens a pull request from its GitHub URL", async () => {
   revisionCommands.mockResolvedValue([]);
   const publicMissing = "GitHub could not find a public repository at this address.";
+  const description = [
+    "Closes #55. See #52, acme/gadgets#67 and GH-71.",
+    "",
+    "Keep `#18`, \\#19, and widget#20 literal.",
+    '[Existing link #21](https://example.com/help) and <a href="https://example.com/docs">#22</a>.',
+    "<code>#23</code>",
+  ].join("\n");
   githubCommands.mockImplementation(async (command, parameters) => {
     if (command === "github_session") return githubAccount;
     if (command === "github_repositories") return [otherGithubRepository];
@@ -801,7 +808,13 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
       throw new Error(publicMissing);
     }
     if (command === "github_pulls") return pullCatalog([githubPull]);
-    if (command === "github_open_pull") return githubReview;
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        description,
+        descriptionHtml: '<p><a href="https://github.com/acme/widgets/pull/52">#52</a></p>',
+      };
+    }
     return null;
   });
   const target = render();
@@ -821,7 +834,23 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
   });
   githubField(target, searchLabel, "https://github.com/ACME/widgets/pull/42/files#diff-1");
   githubButton(element(target, "dialog"), "Add and open pull request").click();
-  await vi.waitFor(() => expect(target.textContent).toContain(githubReview.description));
+  const renderedDescription = await vi.waitFor(() => element(target, "#pr-overview-panel .markdown-document"));
+  const links = [...renderedDescription.querySelectorAll<HTMLAnchorElement>("a[href]")];
+  expect(links.map(link => [link.textContent, link.href])).toEqual([
+    ["#55", "https://github.com/acme/widgets/issues/55"],
+    ["#52", "https://github.com/acme/widgets/pull/52"],
+    ["acme/gadgets#67", "https://github.com/acme/gadgets/issues/67"],
+    ["GH-71", "https://github.com/acme/widgets/issues/71"],
+    ["Existing link #21", "https://example.com/help"],
+    ["#22", "https://example.com/docs"],
+  ]);
+  expect(renderedDescription.textContent).toContain("Keep #18, #19, and widget#20 literal.");
+  element(renderedDescription, "a[href='https://github.com/acme/widgets/pull/52']").click();
+  expect(invoke).toHaveBeenCalledWith("open_external_url", { url: "https://github.com/acme/widgets/pull/52" });
+  githubButton(target, "Markdown source").click();
+  flushSync();
+  expect(element(target, "#pr-overview-panel pre").textContent).toBe(description);
+  githubButton(target, "Show preview").click();
   expect(element(target, "a[href='https://github.com/acme/widgets/pull/42']").textContent).toBe("Open on GitHub");
   expect(target.textContent).toContain("@contributor");
   expect(target.textContent).toContain("contributor:fix-widget → main");

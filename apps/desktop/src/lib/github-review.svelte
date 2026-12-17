@@ -10,6 +10,7 @@ import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type Categorization, type FileCategory, type FileSidebarLayout, groupFiles } from "./category-settings.js";
 import { reviewFileOrder, samePaths } from "./file-hierarchy.js";
 import { githubMarkdownImages } from "./github-markdown-images.js";
+import { githubMarkdownReferences } from "./github-markdown-references.js";
 import { savePull, savedPull, savedSnapshot } from "./github-review-session.js";
 import {
   type ViewedChange, claimLocalViewed, clearLocalViewed, pendingViewed, saveLocalViewed, serializeViewedWrites,
@@ -105,6 +106,7 @@ const headBranchLabel = $derived.by(() => {
 const description = $derived(currentOverview?.description);
 const descriptionHtml = $derived(currentOverview?.descriptionHtml);
 const resolveOverviewImage = $derived(githubMarkdownImages(descriptionHtml));
+const findOverviewReferences = $derived(githubMarkdownReferences(project.repository.fullName, descriptionHtml));
 const reviewUrl = $derived(`https://github.com/${ project.repository.fullName }/pull/${ review?.number ?? "" }`);
 const pickerSelection = $derived.by(() => {
   if (!currentOverview) return;
@@ -822,7 +824,8 @@ export async function refresh(): Promise<void> {
           @{currentOverview.author} · <code>{headBranchLabel}</code> → <code>{currentOverview.baseBranch}</code>
         </p>
         {#if description}
-          <MarkdownDocument source={description} baseUrl={reviewUrl} resolveImage={resolveOverviewImage} />
+          <MarkdownDocument source={description} baseUrl={reviewUrl} resolveImage={resolveOverviewImage}
+            findReferences={findOverviewReferences} />
         {/if}
         <p class="mb-0 mt-3 text-[0.85rem] text-muted">
           {currentOverview.changedFiles} changed {currentOverview.changedFiles === 1 ? "file" : "files"}

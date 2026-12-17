@@ -1,7 +1,15 @@
 import { footnote } from "@mdit/plugin-footnote";
 import { tasklist } from "@mdit/plugin-tasklist";
 import DOMPurify from "dompurify";
-import MarkdownIt from "markdown-it";
+import MarkdownIt, { type StateCore, type Token } from "markdown-it";
+
+interface MarkdownReference {
+  index: number;
+  text : string;
+  href : string;
+}
+
+type FindMarkdownReferences = (text: string) => Iterable<MarkdownReference>;
 
 const parser = new MarkdownIt({
   html   : true,
@@ -36,6 +44,56 @@ parser.core.ruler.after("block", "table-alignment", ({ tokens }) => {
     token.attrSet("class", `markdown-align-${ style.slice("text-align:".length) }`);
   }
 });
+
+function isReferenceFinder(value: unknown): value is FindMarkdownReferences {
+  return typeof value === "function";
+}
+
+function linkReferences(state: StateCore): void {
+  const { findReferences } = state.env;
+  if (!isReferenceFinder(findReferences)) return;
+
+  for (const block of state.tokens) {
+    if (block.type !== "inline" || !block.children) continue;
+    let protectedDepth = 0;
+    block.children = block.children.flatMap((token) => {
+      const htmlTag = token.type === "html_inline" && /^<(\/?)(?:a|code|kbd|pre|samp)(?=[\s>])/iu.exec(token.content);
+      if (htmlTag) protectedDepth = Math.max(0, protectedDepth + (htmlTag[1] ? -1 : 1));
+      if (token.type === "link_open") protectedDepth++;
+      if (token.type === "link_close") protectedDepth--;
+      if (token.type !== "text" || protectedDepth > 0) return [token];
+
+      const replacements: Token[] = [];
+      const appendText = (text: string, level: number): void => {
+        if (text.length === 0) return;
+        const content = new state.Token("text", "", 0);
+        content.content = text;
+        content.level = level;
+        replacements.push(content);
+      };
+
+      let offset = 0;
+      for (const { index, text, href } of findReferences(token.content)) {
+        appendText(token.content.slice(offset, index), token.level);
+        const open = new state.Token("link_open", "a", 1);
+        open.attrSet("href", href);
+        open.level = token.level;
+        replacements.push(open);
+        appendText(text, token.level + 1);
+        const close = new state.Token("link_close", "a", -1);
+        close.level = token.level;
+        replacements.push(close);
+        offset = index + text.length;
+      }
+      if (offset === 0) return [token];
+      appendText(token.content.slice(offset), token.level);
+      return replacements;
+    });
+  }
+}
+
+// Escaped Markdown characters still have distinct tokens at this stage.
+parser.core.ruler.before("text_join", "reference-links", linkReferences);
 
 function resolveLink(href: string, baseUrl?: string): string | null {
   try {
@@ -77,10 +135,14 @@ function localAnchor(href: string, ids: Set<string>): string | null {
   }
 }
 
-function renderMarkdown(source: string, baseUrl?: string): DocumentFragment | null {
+function renderMarkdown(
+  source: string,
+  baseUrl?: string,
+  findReferences?: FindMarkdownReferences,
+): DocumentFragment | null {
   if (!DOMPurify.isSupported) return null;
 
-  const fragment = DOMPurify.sanitize(parser.render(source), {
+  const fragment = DOMPurify.sanitize(parser.render(source, { findReferences }), {
     ALLOWED_TAGS: [
       "a",
       "abbr",
@@ -201,4 +263,4 @@ function renderMarkdown(source: string, baseUrl?: string): DocumentFragment | nu
   return fragment;
 }
 
-export { renderMarkdown };
+export { type FindMarkdownReferences, renderMarkdown };
