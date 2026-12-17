@@ -93,10 +93,10 @@ let overview = $state.raw<GitHubPullOverview | null>(null);
 let refreshing = $state(false);
 let panelTabs = $state<HTMLDivElement>();
 const currentOverview = $derived(overview ?? review);
+const repositoryOwner = $derived(project.repository.fullName.split("/")[0]);
 const headBranchLabel = $derived.by(() => {
   const branch = currentOverview?.headBranch;
-  const owner = project.repository.fullName.split("/")[0];
-  const prefix = `${ owner.toLowerCase() }:`;
+  const prefix = `${ repositoryOwner.toLowerCase() }:`;
   return branch?.toLowerCase().startsWith(prefix) ? branch.slice(prefix.length) : branch;
 });
 const description = $derived(currentOverview?.description);
@@ -909,7 +909,7 @@ export async function refresh(): Promise<void> {
           <div class="grid gap-1 text-[0.85rem]" role="alert">
             <strong>GitHub organization approval required</strong>
             <p class="m-0 wrap-anywhere text-muted">
-              An owner of {project.repository.fullName.split("/")[0]} must approve the Diffest OAuth app
+              An owner of {repositoryOwner} must approve the Diffest OAuth app
               before you can sync viewed marks for this repository. Once it’s approved, select Retry sync.
             </p>
           </div>
