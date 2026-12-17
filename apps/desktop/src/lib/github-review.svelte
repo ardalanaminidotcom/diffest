@@ -93,6 +93,12 @@ let overview = $state.raw<GitHubPullOverview | null>(null);
 let refreshing = $state(false);
 let panelTabs = $state<HTMLDivElement>();
 const currentOverview = $derived(overview ?? review);
+const headBranchLabel = $derived.by(() => {
+  const branch = currentOverview?.headBranch;
+  const owner = project.repository.fullName.split("/")[0];
+  const prefix = `${ owner.toLowerCase() }:`;
+  return branch?.toLowerCase().startsWith(prefix) ? branch.slice(prefix.length) : branch;
+});
 const description = $derived(currentOverview?.description);
 const descriptionHtml = $derived(currentOverview?.descriptionHtml);
 const resolveOverviewImage = $derived(githubMarkdownImages(descriptionHtml));
@@ -803,7 +809,7 @@ export async function refresh(): Promise<void> {
         hidden={panel !== "overview"} class="min-h-0 overflow-auto p-4">
         <h2 class="m-0 text-[1.1rem] wrap-anywhere">{currentOverview.title}</h2>
         <p class="mb-0 mt-2 text-[0.85rem] wrap-anywhere text-muted">
-          @{currentOverview.author} · <code>{currentOverview.headBranch}</code> → <code>{currentOverview.baseBranch}</code>
+          @{currentOverview.author} · <code>{headBranchLabel}</code> → <code>{currentOverview.baseBranch}</code>
         </p>
         {#if description}
           <MarkdownDocument source={description} baseUrl={reviewUrl} resolveImage={resolveOverviewImage} />
@@ -829,23 +835,20 @@ export async function refresh(): Promise<void> {
       <div id="pr-diff-panel" role="tabpanel" aria-labelledby="pr-diff-tab" tabindex="0"
         hidden={panel !== "diff"} class:hidden={panel !== "diff"}
         class="min-h-0 min-w-0 flex-1 flex-col" class:flex={panel === "diff"}>
-        <header class="shrink-0 border-be border-divider px-4 py-2 text-[0.85rem] text-muted">
-          Base <code>{review.revision.base.slice(0, 7)}</code> · Head <code>{review.revision.head.slice(0, 7)}</code>
-          {#if missing.length || files.length < review.changedFiles}
-            <details class="mt-1">
-              <summary>Some changed content is unavailable from GitHub</summary>
-              {#if files.length < review.changedFiles}
-                <p class="m-0">GitHub returned {files.length} of {review.changedFiles} changed files.</p>
-              {/if}
-              {#if missing.length}
-                <p class="m-0">GitHub omitted some or all patch lines for these files.</p>
-                <ul class="m-0 list-disc ps-5">
-                  {#each missing as file (file.path)}<li class="wrap-anywhere">{file.path}</li>{/each}
-                </ul>
-              {/if}
-            </details>
-          {/if}
-        </header>
+        {#if missing.length || files.length < review.changedFiles}
+          <details class="shrink-0 border-be border-divider px-4 py-2 text-[0.85rem] text-muted">
+            <summary>Some changed content is unavailable from GitHub</summary>
+            {#if files.length < review.changedFiles}
+              <p class="m-0">GitHub returned {files.length} of {review.changedFiles} changed files.</p>
+            {/if}
+            {#if missing.length}
+              <p class="m-0">GitHub omitted some or all patch lines for these files.</p>
+              <ul class="m-0 list-disc ps-5">
+                {#each missing as file (file.path)}<li class="wrap-anywhere">{file.path}</li>{/each}
+              </ul>
+            {/if}
+          </details>
+        {/if}
         {#if files.length}
           {#key reviewKey}
             <ReviewStream {files} {order} {categories} reviewedFiles={viewed} worktree={null}

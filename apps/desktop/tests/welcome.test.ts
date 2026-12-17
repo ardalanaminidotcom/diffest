@@ -827,6 +827,7 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
   expect(target.textContent).toContain("contributor:fix-widget → main");
   expect(target.textContent).toContain("GitHub returned 2 of 3 changed files.");
   expect(element(target, "details[open], details").textContent).toContain("docs.txt");
+  expect(element(target, "#pr-diff-panel").textContent).not.toMatch(/Base b555555|Head a777777/u);
   await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("new widget"));
   githubButton(target, "Split").click();
   await vi.waitFor(() => expect(githubButton(target, "Split").getAttribute("aria-pressed")).toBe("true"));
@@ -970,7 +971,7 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   remoteViewed = [];
   globalThis.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(target.textContent).toContain("New changes available"));
-  expect(target.textContent).toContain("a777777");
+  await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("new widget"));
   expect(progress.getAttribute("value")).toBe("1");
   expect(sidebarTree(target)?.querySelector("[title='worktree.test.ts']")).toBeNull();
   overview.click();
@@ -981,12 +982,11 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   const refresh = element(target, "#github-refresh-review");
   expect(refresh.nextElementSibling?.getAttribute("aria-label")).toBe("Diff layout");
   refresh.click();
-  await vi.waitFor(() => expect(target.textContent).toContain("c666666"));
+  await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("newer widget"));
   expect(githubCommands.mock.calls.filter(([command]) => command === "github_pulls")).toHaveLength(listRequests);
   expect(target.textContent).not.toContain("New changes available");
   expect(progress.getAttribute("value")).toBe("0");
   await vi.waitFor(() => expect(sidebarRow(target, "[title='worktree.test.ts']")).toBeTruthy());
-  await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("newer widget"));
 });
 
 it("ignores stale pull request results after changing pull requests, repositories and accounts", async () => {
@@ -3320,8 +3320,13 @@ it("restores the checkout PR tab, closed PR, and split layout at its pinned revi
   };
   const closed = {
     ...publicGithubReview,
-    state: "closed",
+    headBranch: "ACME:fix-widget",
+    state     : "closed",
   };
+  const latestFiles = closed.files.map(file => ({
+    ...file,
+    patch: file.patch.replace("new widget", "newer widget"),
+  }));
   let latest = firstRevision;
   revisionCommands.mockImplementation(async (command) => {
     if (command === "list_projects") return [checkout];
@@ -3335,6 +3340,7 @@ it("restores the checkout PR tab, closed PR, and split layout at its pinned revi
       return {
         ...closed,
         revision: latest,
+        files   : latest === firstRevision ? closed.files : latestFiles,
       };
     }
     return null;
@@ -3356,7 +3362,9 @@ it("restores the checkout PR tab, closed PR, and split layout at its pinned revi
   expect(element(reopened, "#review-tab-pulls").getAttribute("aria-selected")).toBe("true");
   expect(element(reopened, "#pull-request-picker").textContent).toContain("· Closed");
   expect(element(reopened, split).getAttribute("aria-pressed")).toBe("true");
-  expect(reopened.textContent).toContain(firstRevision.head.slice(0, 7));
+  expect(element(reopened, "#pr-overview-panel").textContent).toContain("@contributor · fix-widget → main");
+  element(reopened, "#pr-diff-tab").click();
+  await vi.waitFor(() => expect(displayedPatch(reopened, "#file-review-0")).toContain("new widget"));
   expect(githubCommands.mock.calls.filter(([command]) => command === "github_open_pull")).toHaveLength(1);
   expect(githubCommands).toHaveBeenCalledWith("github_viewed", expect.objectContaining({
     accountId  : null,
@@ -3368,9 +3376,11 @@ it("restores the checkout PR tab, closed PR, and split layout at its pinned revi
   globalThis.localStorage.removeItem(patchKey);
   const withoutPatch = render();
   const unavailable = await vi.waitFor(() => githubButton(withoutPatch, "Open latest revision"));
-  expect(withoutPatch.textContent).not.toContain(secondRevision.head.slice(0, 7));
+  expect(withoutPatch.querySelector("#pr-diff-panel")).toBeNull();
   unavailable.click();
-  await vi.waitFor(() => expect(withoutPatch.textContent).toContain(secondRevision.head.slice(0, 7)));
+  const latestDiff = await vi.waitFor(() => element(withoutPatch, "#pr-diff-tab"));
+  latestDiff.click();
+  await vi.waitFor(() => expect(displayedPatch(withoutPatch, "#file-review-0")).toContain("newer widget"));
 });
 
 it("loads older open pull requests on demand and searches across the repository", async () => {
