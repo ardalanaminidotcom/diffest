@@ -1,4 +1,5 @@
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+import type { GitHubReview } from "./github.js";
 import type { ChangedFile } from "./revisions.js";
 import { type CodeViewItem, type FileDiffMetadata, hydratePartialDiff, parsePatchFiles } from "@pierre/diffs";
 import { type FileDetails, fileName } from "./file-details.js";
@@ -10,6 +11,7 @@ interface PatchSummary {
 
 interface ReviewPatch extends PatchSummary {
   binary: boolean;
+  omittedChanges?: boolean;
   item: Omit<Extract<CodeViewItem<undefined>, { type: "diff"; }>, "id">
     | Omit<Extract<CodeViewItem<undefined>, { type: "file"; }>, "id">;
   modes: string;
@@ -135,5 +137,20 @@ function hydrateReviewDiff(diff: FileDiffMetadata, { before, after }: FileDetail
   return matches ? hydrated : null;
 }
 
-export { hydrateReviewDiff, parseReviewPatch };
+function parseGitHubReviewPatch(file: GitHubReview["files"][number]): ReviewPatch {
+  const { patch } = file;
+
+  // GitHub omits the last patch newline, including when the blob has one.
+  const summary = parseReviewPatch({
+    ...file,
+    patch: patch && !patch.endsWith("\n") ? `${ patch }\n` : patch,
+  }, false);
+  return {
+    ...summary,
+    binary        : !patch || summary.binary,
+    omittedChanges: summary.added < file.additions || summary.removed < file.deletions,
+  };
+}
+
+export { hydrateReviewDiff, parseGitHubReviewPatch, parseReviewPatch };
 export type { ReviewPatch };

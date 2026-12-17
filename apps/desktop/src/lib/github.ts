@@ -65,6 +65,8 @@ interface GitHubPullOverview extends GitHubPull {
 interface GitHubReview extends GitHubViewedState, GitHubPullOverview {
   id: string;
   files: GitHubFile[];
+  mergeBase?: string | null;
+  headRepository?: GitHubRepository | null;
 }
 
 interface GitHubPullUpdate extends GitHubViewedState {

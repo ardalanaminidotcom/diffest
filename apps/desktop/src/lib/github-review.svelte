@@ -22,7 +22,7 @@ import {
   githubSessionExpired, githubViewedUnavailable, sameGitHubRevision,
 } from "./github.js";
 import MarkdownDocument from "./markdown-document.svelte";
-import { parseReviewPatch } from "./patch.js";
+import { parseGitHubReviewPatch } from "./patch.js";
 import ReviewFileTree from "./review-file-tree.svelte";
 import ReviewFilesHeader from "./review-files-header.svelte";
 import ReviewStream from "./review-stream.svelte";
@@ -47,6 +47,7 @@ interface Properties {
   filesWidth: number;
   fileSidebarLayout: FileSidebarLayout;
   mainCheckout: string | null;
+  checkout: string;
   categoryVersion: number;
   layout: DiffLayout;
   theme: Theme;
@@ -63,7 +64,7 @@ interface ReviewScrollPosition {
 
 const {
   project, account, connectionExpired, pullCatalogs, repositories, onrepository, onsettings, active, collapsed, visible,
-  filesWidth, fileSidebarLayout, mainCheckout, categoryVersion, layout, theme,
+  filesWidth, fileSidebarLayout, mainCheckout, checkout, categoryVersion, layout, theme,
   resize, reviewTabs, onexpired,
 }: Properties = $props();
 
@@ -93,6 +94,7 @@ let restoringRevision = $state.raw<GitHubRevision | null>(null);
 let needsLatest = $state(false);
 const panels = ["overview", "diff"] as const;
 let panel = $state<(typeof panels)[number]>("overview");
+let openedDiff = $state(false);
 let overview = $state.raw<GitHubPullOverview | null>(null);
 let refreshing = $state(false);
 let panelTabs = $state<HTMLDivElement>();
@@ -251,9 +253,8 @@ $effect(() => {
 });
 
 // GitHub can return a text patch for an image path, such as a Git LFS pointer change.
-const patches = $derived(files.map(file => parseReviewPatch(file, false)));
-const missing = $derived(files.filter((file, index) => !file.patch
-  || patches[index].added < file.additions || patches[index].removed < file.deletions));
+const patches = $derived(files.map(parseGitHubReviewPatch));
+const missing = $derived(files.filter((file, index) => patches[index].omittedChanges));
 const reviewKey = $derived(review ? `${ review.id }/${ review.revision.base }/${ review.revision.head }` : "");
 
 function failure(error: unknown): string {
@@ -506,6 +507,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
   if (number !== next) {
     overview = null;
     panel = "overview";
+    openedDiff = false;
     review = null;
     viewedPaths = null;
     localViewed = new Map();
@@ -707,6 +709,10 @@ $effect(() => {
 });
 
 $effect(() => {
+  if (active && panel === "diff") openedDiff = true;
+});
+
+$effect(() => {
   if (!visible) return;
 
   untrack(() => {
@@ -862,19 +868,17 @@ export async function refresh(): Promise<void> {
             {/if}
           </details>
         {/if}
-        {#if files.length}
+        {#if files.length && openedDiff}
           {#key reviewKey}
             <ReviewStream {files} {order} {categories} reviewedFiles={viewed} worktree={null}
-              comparison={null} checkout="" {theme} {layout} {patches} sizeChange={() => null}
+              comparison={null} {checkout} {theme} {layout} {patches} sizeChange={() => null}
+              github={{ ...scope, number: review.number, revision: review.revision,
+                mergeBase: review.mergeBase ?? null, headRepository: review.headRepository ?? null }}
               busy={loadingReview || outdated}
               onactivefile={index => { if (panel === "diff") activeDiffFile = index; }}
-              onscroll={() => {}} onreview={index => mark([index], !viewed.has(index))} onstage={() => {}} bind:this={stream}>
-              {#snippet unavailable()}
-                <p class="m-0 px-[0.8rem] py-[0.55rem] text-muted">Diff unavailable from GitHub</p>
-              {/snippet}
-            </ReviewStream>
+              onscroll={() => {}} onreview={index => mark([index], !viewed.has(index))} onstage={() => {}} bind:this={stream} />
           {/key}
-        {:else}
+        {:else if files.length === 0}
           <p class="m-0 p-5" role="status">No changed files.</p>
         {/if}
       </div>

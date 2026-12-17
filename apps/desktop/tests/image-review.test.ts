@@ -33,7 +33,7 @@ const images: FileDetails = {
 
 function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
   vi.mocked(invoke).mockReset();
-  vi.mocked(invoke).mockResolvedValue(details);
+  vi.mocked(invoke).mockResolvedValue(null);
   const host = document.createElement("div");
   const slots = {
     prefix  : document.createElement("div"),
@@ -55,11 +55,12 @@ function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
         reviewed : false,
         collapsed: false,
       },
-      position  : "first",
+      position   : "first",
       host,
       slots,
-      checkout  : "/checkout",
-      comparison: {
+      readPreview: () => details,
+      checkout   : "/checkout",
+      comparison : {
         baseLabel  : "main",
         targetLabel: "head",
         mode       : "between",

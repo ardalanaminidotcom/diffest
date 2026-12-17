@@ -304,8 +304,12 @@ impl GitHub {
     }
 
     fn api_headers(&self, request: RequestBuilder) -> RequestBuilder {
+        self.rest_headers(request, "application/vnd.github+json")
+    }
+
+    fn rest_headers(&self, request: RequestBuilder, accept: &'static str) -> RequestBuilder {
         request
-            .header("Accept", "application/vnd.github+json")
+            .header("Accept", accept)
             .header("X-GitHub-Api-Version", "2026-03-10")
     }
 

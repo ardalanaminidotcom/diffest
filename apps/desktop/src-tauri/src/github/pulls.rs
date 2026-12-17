@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use tauri::State;
 
+pub mod file_contents;
+
 const PR_MISSING: &str =
     "GitHub could not open this pull request. Check the PR number and your GitHub access.";
 const VIEWED_FORBIDDEN: &str = "GitHub did not allow viewed marks to sync for this repository.";
@@ -65,6 +67,7 @@ struct PullRepository {
     id: u64,
     private: bool,
     visibility: Option<String>,
+    full_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -188,6 +191,8 @@ pub struct Review {
     id: String,
     files: Vec<ChangedFile>,
     sync_error: Option<GitHubError>,
+    merge_base: Option<String>,
+    head_repository: Option<Repository>,
 }
 
 #[derive(Serialize)]
@@ -767,6 +772,20 @@ pub async fn github_open_pull(
     {
         return Err(GitHubError::new(REVISION_CHANGED));
     }
+    let head_repository = current.head.repo.as_ref().and_then(|head| {
+        let public = is_public_repository(head.private, head.visibility.as_deref());
+        (head.id != repository.id && (!repository.public || public))
+            .then(|| Repository {
+                id: head.id,
+                full_name: head.full_name.clone().unwrap_or_default(),
+                public,
+            })
+            .filter(|head| head.validate().is_ok())
+    });
+    let merge_base = github
+        .comparison_base(&repository, &revision, read_token)
+        .await
+        .ok();
     Ok(Review {
         id: current.node_id.clone(),
         overview: current.into_overview(),
@@ -778,6 +797,8 @@ pub async fn github_open_pull(
         },
         files,
         sync_error,
+        merge_base,
+        head_repository,
     })
 }
 

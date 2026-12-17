@@ -330,22 +330,13 @@ fn main_worktree(common_directory: &Path, reported: &Path, main_hint: &Path) -> 
 
 pub(crate) fn fetch_branches(checkout: &Path, background: bool) -> Result<(), String> {
     check_transport_config(checkout)?;
-    let default_ssh = background
-        && std::env::var_os("GIT_SSH_COMMAND").is_none()
-        && std::env::var_os("GIT_SSH").is_none()
-        && git(checkout, &["config", "--get", "core.sshCommand"]).is_err();
+    let options = if background {
+        noninteractive_fetch_options(checkout)
+    } else {
+        Vec::new()
+    };
     without_hooks(checkout, |run| {
-        let fetch = |args: &[&str]| {
-            if !background {
-                return run(args);
-            }
-            let mut options = vec!["-c", NONINTERACTIVE_CREDENTIALS, "-c", "core.askPass="];
-            if default_ssh {
-                options.extend_from_slice(&["-c", "core.sshCommand=ssh -o BatchMode=yes"]);
-            }
-            options.extend_from_slice(args);
-            run(&options)
-        };
+        let fetch = |args: &[&str]| run(&[options.as_slice(), args].concat());
         fetch(&[
             "fetch",
             "--all",
@@ -372,6 +363,56 @@ pub(crate) fn fetch_branches(checkout: &Path, background: bool) -> Result<(), St
             }
         }
         Ok(())
+    })
+}
+
+fn noninteractive_fetch_options(checkout: &Path) -> Vec<&'static str> {
+    let mut options = vec!["-c", NONINTERACTIVE_CREDENTIALS, "-c", "core.askPass="];
+    if std::env::var_os("GIT_SSH_COMMAND").is_none()
+        && std::env::var_os("GIT_SSH").is_none()
+        && git(checkout, &["config", "--get", "core.sshCommand"]).is_err()
+    {
+        options.extend_from_slice(&["-c", "core.sshCommand=ssh -o BatchMode=yes"]);
+    }
+    options
+}
+
+pub(crate) fn fetch_pull_objects(
+    checkout: &Path,
+    remote: &str,
+    number: u32,
+    commits: &[&str],
+) -> Result<(), String> {
+    check_transport_config(checkout)?;
+    let mut args = noninteractive_fetch_options(checkout);
+    without_hooks(checkout, |run| {
+        args.extend_from_slice(&[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--refmap=",
+            "--",
+            remote,
+        ]);
+        let fetch = |refs: &[&str]| run(&[args.as_slice(), refs].concat());
+        if fetch(commits).is_err() {
+            let pull_ref = format!("refs/pull/{number}/head");
+            fetch(&[&pull_ref])?;
+            let missing: Vec<_> = commits
+                .iter()
+                .copied()
+                .filter(|commit| resolve_commit(checkout, commit).is_err())
+                .collect();
+            if !missing.is_empty() {
+                fetch(&missing)?;
+            }
+        }
+        // A moved PR ref must never substitute for the pinned commits.
+        commits
+            .iter()
+            .try_for_each(|commit| resolve_commit(checkout, commit).map(|_| ()))
     })
 }
 

@@ -1,6 +1,28 @@
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 
+import type { GitHubRepository, GitHubRevision } from "./github.js";
+import type { ImageViewerOptions } from "./image-viewer.js";
 import type { ChangedFile, Comparison } from "./revisions.js";
+import { invoke } from "@tauri-apps/api/core";
+
+interface GitHubFileReview {
+  accountId: number | null;
+  repository: GitHubRepository;
+  number: number;
+  revision: GitHubRevision;
+  mergeBase: string | null;
+  headRepository: GitHubRepository | null;
+}
+
+interface GitHubFileSource extends GitHubFileReview, Pick<ChangedFile, "path" | "previousPath" | "status"> {
+  kind: "github";
+}
+
+interface FileReview {
+  comparison: Comparison | null;
+  fingerprint?: string | undefined;
+  github?: GitHubFileReview | undefined;
+}
 
 type FileDetailsSource
   = | {
@@ -20,7 +42,8 @@ type FileDetailsSource
     previousPath: string | null;
     pathBytes?: number[] | null | undefined;
     previousPathBytes?: number[] | null | undefined;
-  };
+  }
+  | GitHubFileSource;
 
 interface FileVersion {
   path: string;
@@ -34,6 +57,8 @@ interface FileDetails {
   before: FileVersion | null;
   after: FileVersion | null;
 }
+
+type FilePreview = FileDetails | Promise<FileDetails | null>;
 
 const bytesPerKilobyte = 1000;
 const bytesPerMegabyte = bytesPerKilobyte * bytesPerKilobyte;
@@ -61,16 +86,24 @@ function fileSizeChange(details: FileDetails): number | null {
 
 function fileDetailsSource(
   file: ChangedFile,
-  comparison: Comparison | null,
-  fingerprint: string | null,
+  { comparison, fingerprint, github }: FileReview,
 ): FileDetailsSource | null {
+  if (github) {
+    return {
+      kind        : "github",
+      ...github,
+      path        : file.path,
+      previousPath: file.previousPath,
+      status      : file.status,
+    };
+  }
   const paths = {
     path             : file.path,
     previousPath     : file.previousPath,
     pathBytes        : file.pathBytes,
     previousPathBytes: file.previousPathBytes,
   };
-  if (fingerprint !== null) {
+  if (typeof fingerprint === "string") {
     return {
       kind             : "worktree",
       fingerprint,
@@ -88,6 +121,34 @@ function fileDetailsSource(
   };
 }
 
+async function readReviewFile(checkout: string, source: FileDetailsSource, text = false): Promise<FileDetails | null> {
+  if (source.kind === "github") {
+    return invoke("github_read_file", {
+      checkout,
+      source,
+      text,
+    });
+  }
+  const command = text ? "read_diff_context" : "read_file_details";
+  return invoke(command, {
+    checkout,
+    source,
+  });
+}
+
+async function openReviewImage(
+  checkout: string,
+  source: FileDetailsSource,
+  options: ImageViewerOptions,
+): Promise<void> {
+  const command = source.kind === "github" ? "github_open_image_viewer" : "open_image_viewer";
+  return invoke(command, {
+    checkout,
+    source,
+    options,
+  });
+}
+
 function isImageVersion(version: FileVersion | null): boolean {
   return version?.preview != null || imageFormats.has(version?.format ?? "");
 }
@@ -96,5 +157,8 @@ function fileName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
-export { fileDetailsSource, fileName, fileSizeChange, formatByteSize, formatSizeChange, isImageVersion };
-export type { FileDetails, FileVersion };
+export {
+  fileDetailsSource, fileName, fileSizeChange, formatByteSize, formatSizeChange, isImageVersion,
+  openReviewImage, readReviewFile,
+};
+export type { FileDetails, FileDetailsSource, FilePreview, FileVersion, GitHubFileReview };

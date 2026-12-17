@@ -644,6 +644,188 @@ it("opens an authorized GitHub repository in PRs without a checkout", async () =
   expect(element(target, row).textContent).toContain("widgets");
 });
 
+it("reuses a PR image when scrolling away and back without a checkout", async () => {
+  revisionCommands.mockResolvedValue([]);
+  const imageResponse = Promise.withResolvers<null>();
+  let imageReads = 0;
+  const fillerLines = 850;
+  const offscreenTop = 6500;
+  const files = ["icon.png", "report.pdf"].map(path => ({
+    path,
+    previousPath: null,
+    status      : "M",
+    patch       : "",
+    additions   : 0,
+    deletions   : 0,
+  }));
+  files.push({
+    path        : "zz-filler.txt",
+    previousPath: null,
+    status      : "A",
+    patch       : [
+      `@@ -0,0 +1,${ fillerLines } @@`,
+      ...Array.from({ length: fillerLines }, (_, index) => `+line ${ index }`),
+    ].join("\n"),
+    additions: fillerLines,
+    deletions: 0,
+  });
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        files,
+        changedFiles: files.length,
+      };
+    }
+    if (command === "github_read_file") {
+      const path = parameters.source.path;
+      if (path === "icon.png") {
+        imageReads++;
+        await imageResponse.promise;
+      }
+      const version = path === "icon.png"
+        ? {
+            path,
+            format : "PNG",
+            preview: "data:image/png;base64,iVBORw0KGgo=",
+          }
+        : {
+            path,
+            format : "PDF",
+            preview: null,
+          };
+      return {
+        before: {
+          ...version,
+          byteSize: 48,
+        },
+        after: {
+          ...version,
+          byteSize: 120,
+        },
+      };
+    }
+    return null;
+  });
+
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const diffTab = await vi.waitFor(() => element(target, "#pr-diff-tab"));
+  await new Promise((resolve) => {
+    globalThis.requestAnimationFrame(resolve);
+  });
+  expect(githubCommands.mock.calls.map(([command]) => command)).not.toContain("github_read_file");
+  diffTab.click();
+  const imageFileSelector = "#file-review-0";
+  const imageComparison = `${ imageFileSelector } [aria-label='Image comparison'] img`;
+  const stream = await vi.waitFor(() => element(target, "#pr-diff-panel .file-stream"));
+  const scrollTo = (top: number): void => {
+    stream.scrollTop = top;
+    stream.dispatchEvent(new Event("scroll"));
+  };
+  await vi.waitFor(() => expect(imageReads).toBe(1));
+  scrollTo(offscreenTop);
+  await vi.waitFor(() => expect(target.querySelector(imageFileSelector)).toBeNull());
+  scrollTo(0);
+  await vi.waitFor(() => expect(element(target, imageFileSelector).textContent).toContain("Loading file…"));
+  expect(imageReads).toBe(1);
+  imageResponse.resolve(null);
+  await vi.waitFor(() => {
+    expect(target.querySelectorAll(imageComparison)).toHaveLength(2);
+    const report = element(target, "#file-review-1 [aria-label='File comparison']");
+    expect(report.textContent).toContain("48 B");
+    expect(report.textContent).toContain("120 B");
+  });
+  scrollTo(offscreenTop);
+  await vi.waitFor(() => expect(target.querySelector(imageFileSelector)).toBeNull());
+  scrollTo(0);
+  await vi.waitFor(() => expect(target.querySelectorAll(imageComparison)).toHaveLength(2));
+  expect(imageReads).toBe(1);
+  expect(element(target, "#pr-diff-panel").textContent).not.toContain("unavailable from GitHub");
+});
+
+it("expands omitted PR context when GitHub returns a patch without its final newline", async () => {
+  const path = "workspace-brand.svelte";
+  const before = [
+    "<script>",
+    "import desktopPackage from './package.json';",
+    "const name = 'Diffest';",
+    "</script>",
+    "<span>{name}</span>",
+    "",
+  ].join("\n");
+  const after = before.replace("<span>{name}</span>", "<strong>{name}</strong>");
+  const file = {
+    path,
+    previousPath: null,
+    status      : "M",
+    patch       : [
+      "@@ -3,3 +3,3 @@",
+      " const name = 'Diffest';",
+      " </script>",
+      "-<span>{name}</span>",
+      "+<strong>{name}</strong>",
+    ].join("\n"),
+    additions: 1,
+    deletions: 1,
+  };
+  const truncated = {
+    ...file,
+    path     : "workspace-truncated.svelte",
+    additions: 2,
+    deletions: 2,
+  };
+  revisionCommands.mockResolvedValue([]);
+  const context = Promise.withResolvers<unknown>();
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        files       : [file, truncated],
+        changedFiles: 2,
+      };
+    }
+    if (command === "github_read_file" && parameters.text) return context.promise;
+    return null;
+  });
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const diffTab = await vi.waitFor(() => element(target, "#pr-diff-tab"));
+  diffTab.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("<strong>{name}</strong>"));
+  expect(displayedPatch(target)).not.toContain("import desktopPackage");
+  context.resolve({
+    before: {
+      path,
+      text: before,
+    },
+    after: {
+      path,
+      text: after,
+    },
+  });
+
+  const expand = await vi.waitFor(() => {
+    const button = diffPanes(target).at(0)
+      ?.querySelector<HTMLElement>("[data-expand-button]");
+    if (!button) throw new Error("Missing context expansion button");
+    return button;
+  });
+  expand.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("import desktopPackage"));
+  const partial = diffPanes(element(target, "#file-review-1")).at(0);
+  expect(partial?.textContent).toContain("2 unmodified lines");
+  expect(partial?.querySelector("[data-expand-button]")).toBeNull();
+});
+
 it("manages GitHub in Settings and browses repositories from Projects", async () => {
   revisionCommands.mockResolvedValue([]);
   let account: typeof githubAccount | null = null;
@@ -857,6 +1039,7 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
   expect(target.textContent).toContain("GitHub returned 2 of 3 changed files.");
   expect(element(target, "details[open], details").textContent).toContain("docs.txt");
   expect(element(target, "#pr-diff-panel").textContent).not.toMatch(/Base b555555|Head a777777/u);
+  element(target, "#pr-diff-tab").click();
   await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("new widget"));
   githubButton(target, "Split").click();
   await vi.waitFor(() => expect(githubButton(target, "Split").getAttribute("aria-pressed")).toBe("true"));
@@ -3438,13 +3621,16 @@ it("keeps the pinned public PR revision and local marks when connecting GitHub",
   element(target, "input[aria-label='Viewed: widget.png']").click();
   await vi.waitFor(() => expect(element(target, "progress").getAttribute("value")).toBe("1"));
 
+  const disclosure = "#file-review-1 [data-review-disclosure]";
+  element(target, "#pr-diff-tab").click();
+  await vi.waitFor(() => expect(element(target, disclosure).getAttribute("aria-expanded")).toBe("true"));
+
   const settings = await openGitHubSettings(target);
   githubButton(settings, "Connect GitHub").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
   element(settings, "button[aria-label='Back to Review']").click();
   await vi.waitFor(() => expect(target.textContent).toContain("New changes available"));
   expect(element(target, "progress").getAttribute("value")).toBe("1");
-  const disclosure = "#file-review-1 [data-review-disclosure]";
   expect(element(target, disclosure).getAttribute("aria-expanded")).toBe("true");
   latestRevision = firstRevision;
   globalThis.dispatchEvent(new Event("focus"));
@@ -3659,6 +3845,7 @@ it("opens grouped GitHub pull requests from a checkout and returns to its local 
   expect(row.getAttribute("aria-current")).toBe("true");
   const split = element(toolbar, "[aria-label='Diff layout'] button:last-child");
   split.click();
+  element(target, "#pr-diff-tab").click();
   await vi.waitFor(() => expect(diffPanes(target, "[data-diff-type=split]").length).toBeGreaterThan(0));
 
   element(target, pullsTab).focus();
@@ -5113,7 +5300,7 @@ it("shows binary sizes for expanded and collapsed files and keeps image previews
   imageToggle.click();
   await vi.waitFor(() => {
     expect(imageFile.querySelector("[aria-label='Image comparison'] img")).toBeTruthy();
-    expect(modePreviewReads()).toBe(2);
+    expect(modePreviewReads()).toBe(1);
   });
 
   element(target, "#file-review-2 h2 button").click();
