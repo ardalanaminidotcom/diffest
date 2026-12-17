@@ -551,12 +551,30 @@ fn discovers_github_repositories_through_ssh_aliases() {
                 "remote",
                 "add",
                 "upstream",
-                "ssh://team@github-443:443/acme/upstream.git",
+                "ssh://team@github%2D443:443/acme/upstream.git",
+            ],
+        );
+        git(
+            &checkout,
+            &[
+                "remote",
+                "add",
+                "brackets",
+                "git@[github+work]:acme/another.git",
             ],
         );
         git(
             &checkout,
             &["remote", "add", "other", "git@other-host:acme/other.git"],
+        );
+        git(
+            &checkout,
+            &[
+                "remote",
+                "add",
+                "redirected",
+                "git@github.com:acme/other.git",
+            ],
         );
 
         let app = Application::new(root.join("diffest.sqlite3"));
@@ -574,7 +592,11 @@ fn discovers_github_repositories_through_ssh_aliases() {
                 .collect();
             assert_eq!(
                 remotes,
-                [("origin", "acme/widget"), ("upstream", "acme/upstream")]
+                [
+                    ("origin", "acme/widget"),
+                    ("brackets", "acme/another"),
+                    ("upstream", "acme/upstream"),
+                ]
             );
         }
         assert_eq!(
@@ -584,6 +606,20 @@ fn discovers_github_repositories_through_ssh_aliases() {
             project.id
         );
         assert_eq!(git(&checkout, &["remote", "get-url", "origin"]), origin);
+
+        git(
+            &checkout,
+            &["remote", "add", "slow", "git@slow-host:acme/slow.git"],
+        );
+        let started = std::time::Instant::now();
+        let refreshed = app.list_projects().unwrap().pop().unwrap();
+        assert!(
+            !refreshed
+                .github_remotes
+                .iter()
+                .any(|remote| remote.name == "slow")
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
         return;
     }
 
@@ -593,12 +629,14 @@ fn discovers_github_repositories_through_ssh_aliases() {
         &ssh,
         r#"#!/bin/sh
 [ "$1" = -G ] || exit 1
+[ -d .git ] || exit 1
 for destination do :; done
 case "$destination" in
-    git@github-work) printf '%s\n' 'hostname github.com' ;;
+    git@github-work|git@github+work) printf '%s\n' 'hostname github.com' ;;
     team@github-443)
         case " $* " in *' -p 443 '*) printf '%s\n' 'hostname ssh.github.com' ;; esac ;;
-    git@other-host) printf '%s\n' 'hostname gitlab.com' ;;
+    git@other-host|git@github.com) printf '%s\n' 'hostname gitlab.com' ;;
+    git@slow-host) exec sleep 15 ;;
 esac
 "#,
     )
@@ -617,10 +655,10 @@ esac
         .env(FIXTURE, temp.path())
         .output()
         .unwrap();
+    let result = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
+        output.status.success() && result.contains("1 passed"),
+        "{result}"
     );
 }
 

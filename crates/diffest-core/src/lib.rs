@@ -268,12 +268,12 @@ impl Application {
             project.last_known_checkout = Some(PathBuf::from(registered_main));
         }
         project.worktrees = worktrees;
-        project.detect_github_repository(&mut project_sources::SshAliases::default());
         let restore_project = || {
             restore_project_sidebar(&transaction, &mut project)?;
             transaction.commit()
         };
         restore_project().map_err(|error| format!("Cannot register project: {error}"))?;
+        project.detect_github_repository(&mut project_sources::SshAliases::default());
         Ok(Registration { project, checkout })
     }
 
@@ -356,10 +356,13 @@ impl Application {
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, String> {
-        Self::read_projects(&self.connect()?)
+        Self::read_projects(&self.connect()?, &mut project_sources::SshAliases::default())
     }
 
-    fn read_projects(connection: &Connection) -> Result<Vec<Project>, String> {
+    fn read_projects(
+        connection: &Connection,
+        aliases: &mut project_sources::SshAliases,
+    ) -> Result<Vec<Project>, String> {
         let read_projects = || {
             let mut query = connection.prepare(
                 "SELECT id, common_directory, main_checkout, pin_position, name, account_id, repository_id, full_name
@@ -383,7 +386,6 @@ impl Application {
                 .collect::<rusqlite::Result<Vec<_>>>()
         };
         let rows = read_projects().map_err(|error| format!("Cannot list projects: {error}"))?;
-        let mut aliases = project_sources::SshAliases::default();
         rows.into_iter()
             .map(
                 |(id, common_directory, main_checkout, pin_position, name, github)| {
@@ -408,7 +410,7 @@ impl Application {
                         if project.main_checkout.is_none() {
                             project.last_known_checkout = Some(PathBuf::from(main_checkout));
                         }
-                        project.detect_github_repository(&mut aliases);
+                        project.detect_github_repository(aliases);
                         project
                     };
                     project.pin_position = pin_position;
