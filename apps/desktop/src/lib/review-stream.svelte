@@ -13,7 +13,7 @@ import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
 import {
-  type FileDetails, type FileDetailsSource, type GitHubFileReview, fileDetailsSource, readReviewFile,
+  type FileDetailsSource, type FilePreview, type GitHubFileReview, fileDetailsSource, readReviewFile,
 } from "./file-details.js";
 import { type ReviewPatch, hydrateReviewDiff } from "./patch.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
@@ -55,8 +55,6 @@ interface FilePosition {
   offset: number;
   collapsed: boolean | null;
 }
-
-type FilePreview = FileDetails | Promise<FileDetails | null>;
 
 const {
   files, order, categories, reviewedFiles, worktree, comparison, checkout, github, layout, theme, patches,
@@ -152,7 +150,9 @@ function readPreview(source: FileDetailsSource): FilePreview {
     previews.clear();
     previewContext = contextKey;
   }
-  const key = JSON.stringify(source);
+
+  // Worktree entries use the patch fingerprint as their ID.
+  const key = source.kind === "worktree" ? source.fingerprint : JSON.stringify(source);
   const cached = previews.get(key);
   if (cached) return cached;
 
@@ -462,6 +462,7 @@ onMount(() => {
       for (const id of itemsById.keys()) {
         if (next.has(id)) continue;
         itemsById.delete(id);
+        previews.delete(id);
         overrides.delete(id);
       }
     });

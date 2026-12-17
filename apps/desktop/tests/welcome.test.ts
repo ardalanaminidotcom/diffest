@@ -720,8 +720,8 @@ it("reuses a PR image when scrolling away and back without a checkout", async ()
   });
   expect(githubCommands.mock.calls.map(([command]) => command)).not.toContain("github_read_file");
   diffTab.click();
-  const icon = "#file-review-0";
-  const imageComparison = `${ icon } [aria-label='Image comparison'] img`;
+  const imageFileSelector = "#file-review-0";
+  const imageComparison = `${ imageFileSelector } [aria-label='Image comparison'] img`;
   const stream = await vi.waitFor(() => element(target, "#pr-diff-panel .file-stream"));
   const scrollTo = (top: number): void => {
     stream.scrollTop = top;
@@ -729,9 +729,9 @@ it("reuses a PR image when scrolling away and back without a checkout", async ()
   };
   await vi.waitFor(() => expect(imageReads).toBe(1));
   scrollTo(offscreenTop);
-  await vi.waitFor(() => expect(target.querySelector(icon)).toBeNull());
+  await vi.waitFor(() => expect(target.querySelector(imageFileSelector)).toBeNull());
   scrollTo(0);
-  await vi.waitFor(() => expect(element(target, icon).textContent).toContain("Loading file…"));
+  await vi.waitFor(() => expect(element(target, imageFileSelector).textContent).toContain("Loading file…"));
   expect(imageReads).toBe(1);
   imageResponse.resolve(null);
   await vi.waitFor(() => {
@@ -741,7 +741,7 @@ it("reuses a PR image when scrolling away and back without a checkout", async ()
     expect(report.textContent).toContain("120 B");
   });
   scrollTo(offscreenTop);
-  await vi.waitFor(() => expect(target.querySelector(icon)).toBeNull());
+  await vi.waitFor(() => expect(target.querySelector(imageFileSelector)).toBeNull());
   scrollTo(0);
   await vi.waitFor(() => expect(target.querySelectorAll(imageComparison)).toHaveLength(2));
   expect(imageReads).toBe(1);

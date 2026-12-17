@@ -33,7 +33,7 @@ const images: FileDetails = {
 
 function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
   vi.mocked(invoke).mockReset();
-  vi.mocked(invoke).mockResolvedValue(details);
+  vi.mocked(invoke).mockResolvedValue(null);
   const host = document.createElement("div");
   const slots = {
     prefix  : document.createElement("div"),

@@ -30,8 +30,8 @@ import chevronRight from "@iconify-icons/lucide/chevron-right";
 import externalLink from "@iconify-icons/lucide/external-link";
 import { generatedCategory } from "./category-settings.js";
 import {
-  type FileDetails, type FileDetailsSource, type GitHubFileReview, fileDetailsSource, fileName, fileSizeChange,
-  openReviewImage,
+  type FileDetails, type FileDetailsSource, type FilePreview, type GitHubFileReview, fileDetailsSource, fileName,
+  fileSizeChange, openReviewImage,
 } from "./file-details.js";
 import FilePreviews from "./file-previews.svelte";
 import FileSizeChange from "./file-size-change.svelte";
@@ -55,7 +55,7 @@ interface Properties {
   position: "first" | "middle" | "last";
   host: HTMLElement;
   slots: ReviewSlots;
-  readPreview(source: FileDetailsSource): FileDetails | Promise<FileDetails | null>;
+  readPreview(source: FileDetailsSource): FilePreview;
   checkout: string;
   comparison: Comparison | null;
   github?: GitHubFileReview | undefined;

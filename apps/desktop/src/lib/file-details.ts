@@ -58,6 +58,8 @@ interface FileDetails {
   after: FileVersion | null;
 }
 
+type FilePreview = FileDetails | Promise<FileDetails | null>;
+
 const bytesPerKilobyte = 1000;
 const bytesPerMegabyte = bytesPerKilobyte * bytesPerKilobyte;
 const sizeFormatter = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
@@ -159,4 +161,4 @@ export {
   fileDetailsSource, fileName, fileSizeChange, formatByteSize, formatSizeChange, isImageVersion,
   openReviewImage, readReviewFile,
 };
-export type { FileDetails, FileDetailsSource, FileVersion, GitHubFileReview };
+export type { FileDetails, FileDetailsSource, FilePreview, FileVersion, GitHubFileReview };
