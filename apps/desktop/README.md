@@ -4,7 +4,11 @@ See the [Diffest README](../../README.md) for installation and usage.
 
 ## Local setup
 
-Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. Install Git and make sure the `git` executable is on your `PATH`. Run these commands from the repository root.
+Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. Install Git and make sure the `git` executable is on your `PATH`.
+
+On Windows ARM64, install the **C++ Clang Compiler for Windows** and **MSBuild support for LLVM (clang-cl) toolset** components in Visual Studio Build Tools. [AWS-LC Windows requirements](https://aws.github.io/aws-lc-rs/requirements/windows.html#build-requirements)
+
+Run these commands from the repository root.
 
 ```sh
 pnpm install
