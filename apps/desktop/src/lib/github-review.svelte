@@ -4,6 +4,7 @@ import type { DiffLayout } from "./revisions.js";
 import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import externalLink from "@iconify-icons/lucide/external-link";
+import loaderCircle from "@iconify-icons/lucide/loader-circle";
 import { invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type Categorization, type FileCategory, type FileSidebarLayout, groupFiles } from "./category-settings.js";
@@ -11,7 +12,7 @@ import { reviewFileOrder, samePaths } from "./file-hierarchy.js";
 import { githubMarkdownImages } from "./github-markdown-images.js";
 import { savePull, savedPull, savedSnapshot } from "./github-review-session.js";
 import {
-  type ViewedChange, claimLocalViewed, clearLocalViewed, pendingViewed, saveLocalViewed,
+  type ViewedChange, claimLocalViewed, clearLocalViewed, pendingViewed, saveLocalViewed, serializeViewedWrites,
 } from "./github-viewed-storage.js";
 import {
   type GitHubAccount, type GitHubProject, type GitHubPull, type GitHubPullCatalog,
@@ -112,10 +113,9 @@ const pickerSelection = $derived.by(() => {
 let pickerError = $state("");
 let reviewError = $state("");
 let syncError = $state("");
-let failedWrite = $state.raw<{
-  change: ViewedChange;
-  message: string;
-} | null>(null);
+let viewedSyncError = $state("");
+const viewedAccessBlocked = $derived(Boolean(writeDenied || readApprovalRequired || needsPrivateAccess));
+const showViewedSyncError = $derived(viewedSyncError && !outdated && !viewedAccessBlocked);
 let stream = $state<ReturnType<typeof ReviewStream>>();
 let retainedScroll = $state.raw<ReviewScrollPosition | null>(null);
 let selected = $state(0);
@@ -380,36 +380,44 @@ function recordViewedDenial(error: unknown): boolean {
 
 async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<void> {
   const { accountId } = scope;
-  if (accountId === null || viewedPaths === null || outdated || localViewed.size === 0 || !visible) return;
+  if (accountId === null || viewedPaths === null || outdated || localViewed.size === 0 || writing || !visible) return;
 
   const key = reviewKey;
   writing = true;
   try {
-    claimLocalViewed(key, accountId);
-    const pending = pendingViewed(key, accountId);
-    for (const checked of [true, false]) {
-      const changes = [...pending].filter(([, value]) => value === checked).map(([path]) => path);
-      if (changes.length === 0) continue;
-
-      const change = {
-        paths : changes,
-        viewed: checked,
-      };
-      // eslint-disable-next-line no-await-in-loop -- Recheck the revision before sending each group of marks.
-      const latest = await setViewed(current, change);
-      if (sameGitHubRevision(current.revision, latest.revision) && latest.viewed !== null) {
-        const remote = new Set(latest.viewed);
-        clearLocalViewed(key, accountId, {
-          paths : changes.filter(path => remote.has(path) === checked),
+    await serializeViewedWrites(key, accountId, async () => {
+      if (disposed || epoch !== viewEpoch) return;
+      claimLocalViewed(key, accountId);
+      localViewed = pendingViewed(key, accountId);
+      for (let next = localViewed.values().next(); !next.done; next = localViewed.values().next()) {
+        const checked = next.value;
+        const batch = [...localViewed].filter(([, value]) => value === checked).map(([path]) => path);
+        // eslint-disable-next-line no-await-in-loop -- Each write confirms the revision and marks for the next batch.
+        const latest = await setViewed(current, {
+          paths : batch,
           viewed: checked,
         });
+        if (disposed || epoch !== viewEpoch) return;
+        applyViewed(current, latest);
+        if (outdated || latest.viewed === null) return;
+
+        const remote = new Set(latest.viewed);
+        const confirmed = batch.filter(path => remote.has(path) === checked);
+
+        // A later click can change the same path while the request is in flight.
+        clearLocalViewed(key, accountId, {
+          paths : confirmed,
+          viewed: checked,
+        });
+        writeDenied = null;
+        localViewed = pendingViewed(key, accountId);
+        if (confirmed.length !== batch.length) {
+          viewedSyncError = "GitHub did not confirm all viewed marks.";
+          return;
+        }
       }
-      if (disposed || epoch !== viewEpoch) return;
-      applyViewed(current, latest);
-      if (outdated || latest.viewed === null) return;
-      writeDenied = null;
-      localViewed = pendingViewed(key, accountId);
-    }
+      viewedSyncError = "";
+    });
   } catch (error) {
     if (disposed || epoch !== viewEpoch) return;
     if (recordViewedDenial(error)) return;
@@ -417,7 +425,7 @@ async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<vo
       onexpired();
       return;
     }
-    syncError = failure(error);
+    viewedSyncError = failure(error);
   } finally {
     if (!disposed && epoch === viewEpoch) writing = false;
   }
@@ -487,7 +495,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
   viewEpoch++;
   loadingReview = true;
   writing = false;
-  failedWrite = null;
+  viewedSyncError = "";
   reviewError = "";
   syncError = "";
   try {
@@ -552,52 +560,23 @@ async function jumpToFile(index: number): Promise<void> {
   stream?.jumpTo(index);
 }
 
-async function writeViewed(change: ViewedChange): Promise<void> {
-  const current = review;
-  if (!current || writing || loadingReview || outdated) return;
-  if (viewedPaths === null || writeDenied || readApprovalRequired || needsPrivateAccess || localViewed.size > 0) {
-    syncError = "";
-    rememberViewed(change);
-    if (viewedPaths !== null && !writeDenied && !readApprovalRequired && !needsPrivateAccess) void syncViewed();
+function retryViewed(): void {
+  if (review && viewedPaths !== null && !viewedAccessBlocked && syncingEpoch !== viewEpoch && viewedSyncError) {
+    void syncLocalViewed(review, viewEpoch);
     return;
   }
-
-  const epoch = ++viewEpoch;
-  writing = true;
-  failedWrite = null;
-  syncError = "";
-  try {
-    const latest = await setViewed(current, change);
-    if (disposed || epoch !== viewEpoch) return;
-    applyViewed(current, latest);
-    if (!outdated && latest.viewed === null) rememberViewed(change);
-  } catch (error) {
-    if (disposed || epoch !== viewEpoch) return;
-    const expired = githubSessionExpired(error);
-    if (expired || recordViewedDenial(error)) {
-      rememberViewed(change);
-      if (expired) onexpired();
-      return;
-    }
-
-    failedWrite = {
-      change,
-      message: failure(error),
-    };
-
-    // A group write can partially succeed before GitHub returns an error.
-    writing = false;
-    await syncViewed();
-  } finally {
-    if (!disposed && epoch === viewEpoch) writing = false;
-  }
+  void syncViewed();
 }
 
 function mark(fileIndices: number[], checked: boolean): void {
-  void writeViewed({
+  if (!review || loadingReview || outdated) return;
+  syncError = "";
+  rememberViewed({
     paths : fileIndices.map(index => paths[index]),
     viewed: checked,
   });
+  if (viewedSyncError || viewedAccessBlocked || syncingEpoch === viewEpoch) return;
+  void syncLocalViewed(review, viewEpoch);
 }
 
 function restorePull(): void {
@@ -647,7 +626,7 @@ $effect(() => {
       writeDenied = null;
       readApprovalRequired = false;
       privateAccessDenied = false;
-      failedWrite = null;
+      viewedSyncError = "";
       syncError = "";
       if (review) loadLocalMarks();
       const restorePrivate = !review && !project.repository.public && !needsPrivateAccess;
@@ -853,7 +832,7 @@ export async function refresh(): Promise<void> {
           {#key reviewKey}
             <ReviewStream {files} {order} {categories} reviewedFiles={viewed} worktree={null}
               comparison={null} checkout="" {theme} {layout} {patches} sizeChange={() => null}
-              busy={loadingReview || writing || outdated}
+              busy={loadingReview || outdated}
               onactivefile={index => { if (panel === "diff") activeDiffFile = index; }}
               onscroll={() => {}} onreview={index => mark([index], !viewed.has(index))} onstage={() => {}} bind:this={stream}>
               {#snippet unavailable()}
@@ -892,17 +871,29 @@ export async function refresh(): Promise<void> {
         </section>
       {/if}
       <ReviewFilesHeader count={files.length} viewed={viewed.size} {lineTotals} status={progress}>
-        {#if review && files.length}
-          {#if viewedPaths === null || localViewed.size}
-            <p class="m-0 text-[0.85rem] text-muted" role="status">Saved on this device</p>
-            {#if connectionExpired}
-              <Button variant="text" onclick={onsettings}>Reconnect GitHub</Button>
-            {:else if needsPrivateAccess}
-              <p class="m-0 text-[0.85rem] text-muted" role="status">Enable private repository access to sync viewed marks.</p>
-              <Button variant="text" onclick={onsettings}>Open GitHub Settings</Button>
-            {:else if account && writeDenied === "repository"}
-              <p class="m-0 text-[0.85rem] text-muted" role="status">GitHub denied viewed-mark sync for this repository.</p>
-            {/if}
+        {#if showViewedSyncError}
+          <div class="mt-2 grid gap-1 border-bs border-divider pt-2 text-[0.85rem]">
+            <p class={["m-0 flex items-center gap-1.5", writing ? "text-muted" : "text-removed-ink"]}
+              title={viewedSyncError} role="status">
+              {#if writing}
+                <Icon icon={loaderCircle} class="ui-icon motion-safe:animate-spin" aria-hidden="true" />
+                Syncing to GitHub…
+              {:else}
+                Couldn’t sync with GitHub
+              {/if}
+            </p>
+            <p class="m-0 text-muted">Saved on this device</p>
+            <Button class="justify-self-start" disabled={writing || loadingReview} onclick={retryViewed}>Retry sync</Button>
+          </div>
+        {:else if review && files.length && (viewedPaths === null || (localViewed.size && viewedAccessBlocked))}
+          <p class="m-0 text-[0.85rem] text-muted" role="status">Saved on this device</p>
+          {#if connectionExpired}
+            <Button variant="text" onclick={onsettings}>Reconnect GitHub</Button>
+          {:else if needsPrivateAccess}
+            <p class="m-0 text-[0.85rem] text-muted" role="status">Enable private repository access to sync viewed marks.</p>
+            <Button variant="text" onclick={onsettings}>Open GitHub Settings</Button>
+          {:else if account && writeDenied === "repository"}
+            <p class="m-0 text-[0.85rem] text-muted" role="status">GitHub denied viewed-mark sync for this repository.</p>
           {/if}
         {/if}
         {#if account && review && (readApprovalRequired || writeDenied === "organization")}
@@ -921,17 +912,14 @@ export async function refresh(): Promise<void> {
         {#if syncError}
           <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">{syncError}</p>
         {/if}
-        {#if failedWrite && !outdated}
-          <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">Could not save the viewed change. {failedWrite.message}</p>
-          <Button onclick={() => { if (failedWrite) void writeViewed(failedWrite.change); }}>Retry viewed change</Button>
-        {:else if account && review && (syncError || writeDenied || readApprovalRequired)}
+        {#if !showViewedSyncError && account && review && (syncError || writeDenied || readApprovalRequired)}
           <Button disabled={writing || loadingReview} onclick={() => void syncViewed()}>Retry sync</Button>
         {/if}
       </ReviewFilesHeader>
       {#if files.length}
         {#key reviewKey}
           <ReviewFileTree layout={fileSidebarLayout} {groups} {paths} {files} worktree={null}
-            patchSummaries={patches} sizeChange={() => null} {selected} {viewed} disabled={loadingReview || writing || outdated}
+            patchSummaries={patches} sizeChange={() => null} {selected} {viewed} disabled={loadingReview || outdated}
             onselect={index => void jumpToFile(index)} onreview={mark} />
         {/key}
       {/if}

@@ -847,7 +847,10 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   let remoteRevision = firstRevision;
   let remoteViewed: string[] = [];
   let remoteDescription = githubReview.description;
-  let failWrite = true;
+  const failedWrite = Promise.withResolvers<null>();
+  const failedRetry = Promise.withResolvers<null>();
+  const finalRetry = Promise.withResolvers<null>();
+  const writes = [failedWrite, failedRetry, finalRetry];
   const similarNumber = {
     number: 143,
     title : "Update 43 widgets",
@@ -892,8 +895,12 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
       };
     }
     if (command === "github_set_viewed") {
-      if (failWrite) throw new Error("GitHub is unavailable");
-      remoteViewed = parameters.viewed ? parameters.paths : [];
+      await writes.shift()?.promise;
+      const changed = new Set<string>(parameters.paths);
+      remoteViewed = [
+        ...remoteViewed.filter(path => !changed.has(path)),
+        ...parameters.viewed ? changed : [],
+      ];
       return {
         revision: remoteRevision,
         viewed  : remoteViewed,
@@ -942,16 +949,51 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   globalThis.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(progress.getAttribute("value")).toBe("0"));
 
-  const file = await vi.waitFor(() => element(target, "#file-review-0 input[type='checkbox']"));
-  file.click();
-  await vi.waitFor(() => githubButton(sidebar, "Retry viewed change"));
-  expect(progress.getAttribute("value")).toBe("0");
-  failWrite = false;
-  githubButton(sidebar, "Retry viewed change").click();
+  const widgetDiff = "#file-review-0 input[type='checkbox']";
+  const widgetTree = "input[aria-label='Viewed: widget.png']";
+  const initialWidget = await vi.waitFor(() => element(target, widgetDiff));
+  initialWidget.click();
   await vi.waitFor(() => expect(progress.getAttribute("value")).toBe("1"));
-  expect(remoteViewed).toEqual(["widget.png"]);
+  expect(element(target, widgetDiff)).toHaveProperty("checked", true);
+  expect(element(sidebar, widgetTree)).toHaveProperty("checked", true);
+  expect(sidebar.textContent).not.toContain("Syncing to GitHub");
+  expect(sidebar.textContent).not.toContain("Saved on this device");
+  expect(remoteViewed).toEqual([]);
+  failedWrite.reject(new Error("GitHub is unavailable"));
 
-  element(target, "#file-review-0 input[type='checkbox']").click();
+  const retry = await vi.waitFor(() => githubButton(sidebar, "Retry sync"));
+  expect(sidebar.textContent).toContain("Couldn’t sync with GitHub");
+  expect(sidebar.textContent).toContain("Saved on this device");
+  expect(progress.getAttribute("value")).toBe("1");
+  retry.click();
+  await vi.waitFor(() => expect(sidebar.textContent).toContain("Syncing to GitHub…"));
+  expect(retry.disabled).toBe(true);
+  failedRetry.reject(new Error("GitHub is still unavailable"));
+  await vi.waitFor(() => expect(retry.disabled).toBe(false));
+  expect(sidebar.textContent).toContain("Couldn’t sync with GitHub");
+  expect(githubButton(sidebar, "Retry sync")).toBe(retry);
+  expect(progress.getAttribute("value")).toBe("1");
+
+  retry.click();
+  await vi.waitFor(() => expect(sidebar.textContent).toContain("Syncing to GitHub…"));
+  element(sidebar, widgetTree).click();
+  element(sidebar, "input[aria-label='Viewed: docs.txt']").click();
+  await vi.waitFor(() => expect(element(target, widgetDiff)).toHaveProperty("checked", false));
+  expect(element(sidebar, "input[aria-label='Viewed: docs.txt']")).toHaveProperty("checked", true);
+  expect(remoteViewed).toEqual([]);
+  finalRetry.resolve(null);
+  await vi.waitFor(() => {
+    expect(sidebar.textContent).not.toContain("Saved on this device");
+    expect(sidebar.textContent).not.toContain("Syncing to GitHub");
+    expect(remoteViewed).toEqual(["docs.txt"]);
+  });
+
+  element(sidebar, "input[aria-label='Viewed: docs.txt']").click();
+  await vi.waitFor(() => expect(remoteViewed).toEqual([]));
+  element(target, widgetDiff).click();
+  await vi.waitFor(() => expect(remoteViewed).toEqual(["widget.png"]));
+
+  element(target, widgetDiff).click();
   await vi.waitFor(() => expect(progress.getAttribute("value")).toBe("0"));
   expect(remoteViewed).toEqual([]);
 
@@ -987,6 +1029,59 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   expect(target.textContent).not.toContain("New changes available");
   expect(progress.getAttribute("value")).toBe("0");
   await vi.waitFor(() => expect(sidebarRow(target, "[title='worktree.test.ts']")).toBeTruthy());
+});
+
+it("syncs the newest viewed mark after reopening a PR with a write in flight", async () => {
+  revisionCommands.mockResolvedValue([]);
+  const firstWrite = Promise.withResolvers<null>();
+  onTestFinished(() => firstWrite.resolve(null));
+  let remoteViewed: string[] = [];
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_project_repository") return githubRepository;
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull" || command === "github_viewed") {
+      return {
+        ...githubReview,
+        viewed: remoteViewed,
+      };
+    }
+    if (command === "github_set_viewed") {
+      if (parameters.viewed) await firstWrite.promise;
+      remoteViewed = parameters.viewed ? ["widget.png"] : [];
+      return {
+        revision: firstRevision,
+        viewed  : remoteViewed,
+      };
+    }
+    return null;
+  });
+
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const widgetBox = "#changed-files input[aria-label='Viewed: widget.png']";
+  const initial = await vi.waitFor(() => element(target, widgetBox));
+  initial.click();
+  await vi.waitFor(() => {
+    expect(githubCommands).toHaveBeenCalledWith("github_set_viewed", expect.objectContaining({ viewed: true }));
+  });
+  await closeGitHubProject(target);
+  await vi.waitFor(() => expect(target.querySelector(widgetBox)).toBeNull());
+  element(target, "#projects #project-open-110").click();
+  const reopened = await vi.waitFor(() => element(target, widgetBox));
+  expect(reopened).toHaveProperty("checked", true);
+  reopened.click();
+  await vi.waitFor(() => expect(element(target, widgetBox)).toHaveProperty("checked", false));
+  expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.objectContaining({ viewed: false }));
+
+  firstWrite.resolve(null);
+  await vi.waitFor(() => {
+    expect(githubCommands).toHaveBeenCalledWith("github_set_viewed", expect.objectContaining({ viewed: false }));
+    expect(remoteViewed).toEqual([]);
+    expect(element(target, widgetBox)).toHaveProperty("checked", false);
+  });
 });
 
 it("ignores stale pull request results after changing pull requests, repositories and accounts", async () => {

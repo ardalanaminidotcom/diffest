@@ -6,6 +6,22 @@ interface ViewedChange {
   viewed: boolean;
 }
 
+const viewedWrites = new Map<string, Promise<void>>();
+
+async function serializeViewedWrites(reviewKey: string, accountId: number, send: () => Promise<void>): Promise<void> {
+  const key = `${ accountId }/${ reviewKey }`;
+
+  // A review can be reopened before the previous view's last write returns.
+  const previous = viewedWrites.get(key) ?? Promise.resolve();
+  const pending = previous.then(send, send);
+  viewedWrites.set(key, pending);
+  try {
+    await pending;
+  } finally {
+    if (viewedWrites.get(key) === pending) viewedWrites.delete(key);
+  }
+}
+
 function storageKey(reviewKey: string): string {
   return `diffest.githubViewed.${ reviewKey }`;
 }
@@ -66,4 +82,4 @@ function clearLocalViewed(reviewKey: string, accountId: number, change: ViewedCh
   write(reviewKey, records);
 }
 
-export { type ViewedChange, claimLocalViewed, clearLocalViewed, pendingViewed, saveLocalViewed };
+export { type ViewedChange, claimLocalViewed, clearLocalViewed, pendingViewed, saveLocalViewed, serializeViewedWrites };
