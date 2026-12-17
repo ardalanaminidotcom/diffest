@@ -5,7 +5,9 @@ import MarkdownIt, { type StateCore, type Token } from "markdown-it";
 
 interface MarkdownReference {
   index: number;
+
   text: string;
+
   href: string;
 }
 
@@ -247,9 +249,10 @@ function renderMarkdown(
       "title",
       "type",
     ],
-    ADD_ATTR: (name, tag) => (tag === "img"
-      ? imageDimensions.includes(name)
-      : Boolean(findReferences) && tag === "span" && name === referenceAttribute),
+    ADD_ATTR: (name, tag) => {
+      if (tag === "img") return imageDimensions.includes(name);
+      return Boolean(findReferences) && tag === "span" && name === referenceAttribute;
+    },
     ALLOW_ARIA_ATTR     : false,
     ALLOW_DATA_ATTR     : false,
     SANITIZE_NAMED_PROPS: true,
