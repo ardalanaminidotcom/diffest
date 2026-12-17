@@ -13,6 +13,7 @@
   "scripts": {
     "typecheck": "tsrs --noEmit && pnpm --filter @diffest/website check",
     "build": "pnpm -r run --if-present build",
+    "icons:generate": "node apps/desktop/scripts/generate-icons.mjs",
     "release:desktop": "node scripts/release-desktop.mjs",
     "lint": "oxlint",
     "lint:fix": "pnpm lint --fix",

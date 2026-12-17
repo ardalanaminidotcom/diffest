@@ -40,7 +40,9 @@ Run these commands from the repository root.
 
 ### App icon
 
-Edit the Cutover artwork in [app-icon.svg](app-icon.svg). From the repository root, run `pnpm --filter @diffest/desktop tauri icon app-icon.svg --output build/icons`. Copy the matching files from `apps/desktop/build/icons` over the existing files in `apps/desktop/src-tauri/icons`. Also copy `128x128.png` to `apps/desktop/static/favicon.png` for the desktop sidebars, website, and both favicons.
+Edit [app-icon.svg](app-icon.svg) and run `pnpm icons:generate` from the repository root. This refreshes the native desktop icons and the shared 128px PNG used by both sidebars, the website, and both favicons.
+
+The generator orders the macOS icon images from 1024px down to 16px so prompts that display the first image, including 1Password SSH prompts, get the highest resolution. Run `node --test scripts/icons.test.mjs` to check the committed icon and a fresh export.
 
 ## Cargo workspace
 
