@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { mkdtempDisposableSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "@tauri-apps/cli";
@@ -34,7 +34,7 @@ const output = mkdtempDisposableSync(join(tmpdir(), "diffest-icons-"));
 try {
   await run(["icon", join(desktop, "app-icon.svg"), "--output", output.path]);
 
-  // Stage the desktop set before replacing any tracked assets. Tauri also generates mobile icons.
+  // Require the full desktop set before replacing any tracked assets.
   const names = [
     "icon.icns",
     "icon.ico",
@@ -42,7 +42,16 @@ try {
     "32x32.png",
     "128x128.png",
     "128x128@2x.png",
-    ...readdirSync(output.path).filter(name => name.endsWith("Logo.png")),
+    "StoreLogo.png",
+    "Square30x30Logo.png",
+    "Square44x44Logo.png",
+    "Square71x71Logo.png",
+    "Square89x89Logo.png",
+    "Square107x107Logo.png",
+    "Square142x142Logo.png",
+    "Square150x150Logo.png",
+    "Square284x284Logo.png",
+    "Square310x310Logo.png",
   ];
   for (const name of names) {
     const data = readFileSync(join(output.path, name));
