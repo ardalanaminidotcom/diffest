@@ -38,6 +38,10 @@ Run these commands from the repository root.
 | `pnpm test:coverage --reporter=minimal` | Run the JavaScript and TypeScript tests with coverage. |
 | `cargo test -p diffest-core` | Test the Rust core against temporary Git repositories and SQLite databases. |
 
+### App icon
+
+Edit the Cutover artwork in [app-icon.svg](app-icon.svg). From the repository root, run `pnpm --filter @diffest/desktop tauri icon app-icon.svg --output build/icons`. Copy the matching files from `apps/desktop/build/icons` over the existing files in `apps/desktop/src-tauri/icons`. Also copy `128x128.png` to `apps/desktop/static/favicon.png` for the desktop sidebars, website, and both favicons.
+
 ## Cargo workspace
 
 The desktop app in `apps/desktop/src-tauri` shares the root `Cargo.lock`, release profile, and `target/` directory with other workspace members. Run `cargo new --lib crates/my-crate` from the repository root to create and register a library crate. A default `pnpm build` writes Tauri bundles to `target/release/bundle/`.
