@@ -364,8 +364,8 @@ export { focusActions, focusProject };
 <style>
   .project-row {
     grid-template-columns: minmax(0, 1fr) var(--ui-control-height);
-    grid-template-rows: 28px 17px;
-    padding: 2px 2px 6px 0;
+    grid-template-rows: var(--ui-control-height) 17px;
+    padding: 1px 1px 3px 0;
   }
   .project-row:hover { background: color-mix(in srgb, var(--ui-foreground) 6%, transparent); }
   .project-row.selected { background: color-mix(in srgb, var(--ui-fill) 17%, transparent); }
@@ -377,7 +377,7 @@ export { focusActions, focusProject };
     align-items: center;
     gap: 10px;
     grid-area: 1 / 1 / -1 / 2;
-    margin: -2px 0 -6px;
+    margin: -1px 0 -3px;
     padding: 0 0 0 9px;
     background: transparent;
     border-color: transparent;
@@ -405,11 +405,33 @@ export { focusActions, focusProject };
   }
   .project-row :global(.project-grip:is(:hover, :focus-visible, :active)) { opacity: 1; background: var(--ui-hover); }
   .project-row :global(.project-actions) { grid-area: 1 / 2; align-self: center; }
+  /* Inset the highlight without shrinking the 32px hit target. */
+  .project-row :global(.project-actions > button) {
+    position: relative;
+    isolation: isolate;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    outline-offset: -3px;
+  }
+  .project-row :global(.project-actions > button)::before {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    z-index: -1;
+    border-radius: 6px;
+  }
+  .project-row :global(.project-actions > button[aria-disabled="false"]:is(:hover, :focus-visible))::before {
+    background-color: color-mix(in srgb, var(--ui-foreground) 9%, transparent);
+  }
+  .project-row :global(.project-actions > button[aria-disabled="false"]:is(:active, [aria-expanded="true"]))::before {
+    background-color: color-mix(in srgb, var(--ui-foreground) 14%, transparent);
+  }
   .project-row > :global(.github-indicator) { grid-area: 2 / 2; }
   @media (hover: hover) {
     .project-row:not(:hover, :focus-within, .selected) :global(.project-actions > button) { opacity: 0; }
   }
   @media (prefers-reduced-motion: no-preference) {
-    .project-row { transition: background-color 160ms; }
+    .project-row, .project-row :global(.project-actions > button)::before { transition: background-color 160ms; }
   }
 </style>

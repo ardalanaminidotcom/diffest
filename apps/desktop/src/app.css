@@ -345,8 +345,10 @@
   }
 
   .ui-checkbox-control {
-    @apply relative grid size-4 shrink-0 place-items-center;
+    @apply inline-grid shrink-0 place-items-center;
   }
+
+  .ui-checkbox, .ui-checkbox-check { grid-area: 1 / 1; }
 
   .ui-checkbox {
     @apply m-0 size-[14px] cursor-pointer appearance-none rounded-[4px] border bg-field;
@@ -359,7 +361,12 @@
   .ui-checkbox-check [stroke-width] { stroke-width: 3; }
 
   .ui-checkbox-check {
-    @apply pointer-events-none invisible absolute size-3 text-accent;
+    @apply pointer-events-none invisible size-[12px] text-accent;
+  }
+
+  /* Lucide's check spans y=6…17 in a 24-unit viewBox. The mixed-state dash is already centered. */
+  .ui-checkbox:checked:not(:indeterminate) + .ui-checkbox-check path {
+    transform: translateY(0.5px);
   }
 
   .ui-checkbox:is(:checked, :indeterminate) + .ui-checkbox-check {

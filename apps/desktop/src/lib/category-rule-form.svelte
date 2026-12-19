@@ -505,8 +505,11 @@ function submit(event: SubmitEvent): void {
           {@const count = [...children.values()].reduce((total, positions) => total + positions.length, 0)}
           {@const metadata = `${ formId }-${ encodeURIComponent(category) }`}
           <section>
-            <div class={["flex min-w-0 items-center gap-1 rounded-sm", open ? "bg-selection" : "bg-toolbar", (!draft || protectedGroup(group)) && "pe-9"]}>
-              <Button variant="row" class="flex min-w-0 flex-1 items-center gap-2 text-start" aria-label={category}
+            <div class={[
+              "flex min-w-0 items-center rounded-(--ui-control-radius) motion-safe:transition-[background-color,box-shadow]",
+              open ? "bg-selection inset-ring inset-ring-selection-border" : "bg-toolbar hover:bg-hover",
+            ]}>
+              <Button variant="row" class="flex min-w-0 flex-1 items-center gap-2 border-transparent bg-transparent pe-[11px]" aria-label={category}
                 aria-describedby={protectedGroup(group) ? `${ metadata }-built-in ${ metadata }-count` : `${ metadata }-count`}
                 aria-expanded={open} data-category-toggle={category} onclick={() => toggle(category)}>
                 <Icon icon={open ? chevronDown : chevronRight} class="ui-icon" aria-hidden="true" />
