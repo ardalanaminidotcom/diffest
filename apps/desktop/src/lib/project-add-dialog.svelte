@@ -160,8 +160,8 @@ async function clone(event: SubmitEvent): Promise<void> {
 
 <dialog bind:this={dialog} aria-labelledby="add-project-title" aria-busy={pending || loading} onclose={onclose}
   oncancel={event => { if (pending || choosingFolder) event.preventDefault(); }}
-  class="m-auto box-border w-[27rem] max-w-[calc(100%-2rem)] rounded-lg border border-divider bg-field p-4 text-foreground shadow-lg backdrop:bg-black/30">
-  <h2 id="add-project-title" class="m-0 mb-2 text-[1.1rem]">{mode === "github" ? "Add a GitHub repository" : "Clone a Git repository"}</h2>
+  class="m-auto box-border w-[27rem] max-w-[calc(100%-2rem)] rounded-2xl border border-divider bg-surface p-6 text-foreground backdrop:bg-black/25 backdrop:backdrop-blur-sm">
+  <h2 id="add-project-title" class="m-0 mb-4 text-[1.3rem]">{mode === "github" ? "Add a GitHub repository" : "Clone a Git repository"}</h2>
   {#if mode === "github"}
       <form id="add-project-form" class="grid gap-2" onsubmit={event => void addRepository(event)}>
         <label class="grid gap-1">Search repositories or paste a GitHub URL

@@ -65,6 +65,20 @@ const structure = $derived.by(() => {
   return JSON.stringify([layout, paths, categories]);
 });
 
+const sharedPaths = $derived.by(() => {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const path of paths) {
+    if (seen.has(path)) duplicates.add(path);
+    seen.add(path);
+  }
+  return duplicates;
+});
+
+function showStaging(row: ReviewTreeRow): boolean {
+  return !row.directory && (layout === "flat" || sharedPaths.has(row.title));
+}
+
 function stagingLabel(index: number): string | undefined {
   const patch = worktree?.[index];
   return patch && (patch.side === "staged" ? "Staged" : "Unstaged");
@@ -85,7 +99,7 @@ function decoration(row: ReviewTreeRow): FileTreeRowDecoration | null {
   let tooltip = "";
   if (typeof index === "number") {
     const staging = stagingLabel(index);
-    const metadataStaging = row.directory ? "" : staging;
+    const metadataStaging = showStaging(row) ? staging : "";
     if (metadataStaging) append(metadataStaging, "--ui-muted");
     const delta = patchSummaries[index]?.binary ? sizeChange(index) : null;
     if (delta !== null) {
@@ -153,10 +167,12 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): {
       const before = typeof index === "number" ? files[index]?.previousPath : null;
       const title = before ? `${ before } → ${ row.title }` : row.title;
       if (element.title !== title) element.title = title;
-      element.toggleAttribute("data-review-staging", Boolean(staging && !row.directory));
+      element.toggleAttribute("data-review-staging", Boolean(staging && showStaging(row)));
 
       // Pierre reuses row elements when the visible range changes.
       const content = element.querySelector("[data-item-section='content']");
+      if (row.kind === "category") content?.setAttribute("data-file-count", String(row.indices.length));
+      else content?.removeAttribute("data-file-count");
       const attribute = "data-review-directory";
       if (row.directory) {
         const subtitle = staging ? `${ staging } · ${ row.directory }` : row.directory;
@@ -173,7 +189,8 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): {
       const annotation = element.querySelector<HTMLElement>("[data-item-section='decoration'] [title]")?.title;
       const status = typeof index === "number" && files[index]?.status === "T" ? "Type changed" : git;
       const filePath = typeof index === "number" && title !== row.name ? title : "";
-      const description = [filePath, status, row.directory && staging, annotation].filter(Boolean).join(", ");
+      const stage = showStaging(row) ? "" : staging;
+      const description = [filePath, status, stage, annotation].filter(Boolean).join(", ");
       element.setAttribute("aria-description", description);
 
       const bounds = element.getBoundingClientRect();
@@ -337,7 +354,7 @@ $effect(() => {
 });
 </script>
 
-<nav aria-label="Changed files" class="relative isolate min-h-0 flex-1">
+<nav aria-label="Changed files" class="relative isolate min-h-24 flex-1">
   <div bind:this={host} class="review-tree-host absolute inset-0 isolate" data-review-tree></div>
   <div bind:this={viewedLayer} class="pointer-events-none absolute inset-0 z-1 overflow-clip" role="group"
     aria-label="Mark files and groups as viewed">

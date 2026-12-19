@@ -26,8 +26,11 @@ export type { ReviewEntry, ReviewSlots };
 import type { DiffLayout } from "./revisions.js";
 import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import check from "@iconify-icons/lucide/check";
 import chevronRight from "@iconify-icons/lucide/chevron-right";
+import copy from "@iconify-icons/lucide/copy";
 import externalLink from "@iconify-icons/lucide/external-link";
+import { createFileTreeIconResolver } from "@pierre/trees";
 import { generatedCategory } from "./category-settings.js";
 import {
   type FileDetails, type FileDetailsSource, type FilePreview, type GitHubFileReview, fileDetailsSource, fileName,
@@ -78,9 +81,31 @@ const {
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
 const name = $derived(fileName(file.path));
+const { resolveIcon } = createFileTreeIconResolver("complete");
+const fileIcon = $derived(resolveIcon("file-tree-icon-file", file.path));
 let details = $state.raw<FileDetails | null>(null);
 let detailsError = $state("");
 let viewerError = $state("");
+let copyStatus = $state("");
+const copyFeedbackDuration = 1800;
+
+$effect(() => {
+  if (!copyStatus) return;
+  const timer = globalThis.setTimeout(() => {
+    copyStatus = "";
+  }, copyFeedbackDuration);
+  return () => globalThis.clearTimeout(timer);
+});
+
+async function copyPath(): Promise<void> {
+  try {
+    await globalThis.navigator.clipboard.writeText(file.path);
+    copyStatus = "Path copied";
+  } catch {
+    copyStatus = "Could not copy path";
+  }
+}
+
 let openingViewer = $state(false);
 let selectedSide = $state<ImageSide>("after");
 let reveal = $state(defaultImageReveal);
@@ -163,15 +188,18 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     <h2 class="m-0">
       <Button variant="quiet" class="group aria-expanded:border-transparent aria-expanded:bg-transparent hover:bg-hover"
         data-review-disclosure aria-expanded={!collapsed} onclick={ontoggle}>
-        <Icon icon={chevronRight} class="ui-icon text-muted group-aria-expanded:rotate-90" aria-hidden="true" />
+        <Icon icon={chevronRight} class="ui-icon text-muted motion-safe:transition-transform group-aria-expanded:rotate-90" aria-hidden="true" />
         <span class="sr-only">Toggle diff for {name}</span>
       </Button>
     </h2>
     <ViewedCheckbox label={`Reviewed: ${ name }`} checked={reviewed} disabled={busy}
       title={reviewed ? "Clear review mark" : "Mark as reviewed"} onchange={() => onreview(index)} />
+    <svg class="ms-2 size-[17px] shrink-0 text-accent" viewBox="0 0 16 16" aria-hidden="true">
+      <use href={`#${ fileIcon.name }`}></use>
+    </svg>
   </div>
 
-  <div class="flex flex-wrap items-center gap-1 text-foreground" use:portal={slots.metadata}>
+  <div class="flex flex-wrap items-center gap-2 text-foreground [--ui-control-height:28px]" use:portal={slots.metadata}>
     {#if delta !== null}<FileSizeChange {delta} />{/if}
     {#snippet badge(text: string)}
       <span class="rounded-[5px] border border-divider px-[0.38rem] py-[0.15rem] text-[0.75rem]">{text}</span>
@@ -189,13 +217,22 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     {/if}
     {#if detailsError}<p class="m-0 text-removed-ink" role="alert">{detailsError}</p>{/if}
     {#if category === generatedCategory}{@render badge(generatedCategory)}{/if}
-    {#if patch}{@render badge(patch.side === "staged" ? "Staged" : "Unstaged")}{/if}
+    {#if patch}
+      <span class={["text-[11.5px] font-medium", patch.side === "staged" ? "text-added-ink" : "text-muted"]}>
+        {patch.side === "staged" ? "Staged" : "Unstaged"}
+      </span>
+    {/if}
     {#if file.status === "U"}{@render badge("Conflicted")}{/if}
     {#if patch?.side === "unstaged"}
       {@const unstaged = patch}
       <Button class="text-[0.85rem] whitespace-nowrap" onclick={() => onstage(unstaged)}
         disabled={busy || !unstaged.reviewed || unstaged.status === "U"}>Stage file</Button>
     {/if}
+    <Button variant="quiet" class="copy-path text-muted" title={copyStatus || "Copy file path"}
+      aria-label="Copy file path" onclick={copyPath}>
+      <Icon icon={copyStatus === "Path copied" ? check : copy} class="size-[14px]" aria-hidden="true" />
+    </Button>
+    <span role="status" class={copyStatus && copyStatus !== "Path copied" ? "text-removed-ink" : "sr-only"}>{copyStatus}</span>
   </div>
 
   <div class="text-foreground" use:portal={slots.body}>

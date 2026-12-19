@@ -82,9 +82,9 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
 </header>
 
 <style>
-  header { padding-inline: 7px; }
-  .macos { padding-inline-start: 76px; }
-  header :global(.sidebar-toggle) { width: 30px; height: 30px; min-height: 30px; }
+  header { padding-inline: 12px; gap: 6px; }
+  .macos { padding-inline-start: 86px; }
+  header :global(.sidebar-toggle) { --ui-icon-size: 18px; width: 30px; height: 30px; min-height: 30px; }
   .macos :global(.sidebar-toggle) { width: 26px; height: 26px; min-height: 26px; }
   .caption :global(button) { width: 28px; height: 28px; min-height: 28px; }
   .windows { padding-inline-end: 0; }

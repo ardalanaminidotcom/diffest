@@ -45,7 +45,7 @@ function render(onback = vi.fn()): HTMLDivElement {
         },
       ],
       drafts             : {},
-      sidebarWidth       : 256,
+      onshortcuts        : vi.fn(),
       onback,
       onsaved            : vi.fn().mockResolvedValue(null),
       onsavefetchinterval: vi.fn().mockResolvedValue(null),

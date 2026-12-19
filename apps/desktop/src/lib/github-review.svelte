@@ -1,9 +1,12 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { DiffLayout } from "./revisions.js";
+import type { Sidebar } from "./sidebar.svelte.js";
 import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
+import arrowRight from "@iconify-icons/lucide/arrow-right";
 import externalLink from "@iconify-icons/lucide/external-link";
+import gitPullRequest from "@iconify-icons/lucide/git-pull-request";
 import loaderCircle from "@iconify-icons/lucide/loader-circle";
 import { invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, tick, untrack } from "svelte";
@@ -23,12 +26,12 @@ import {
 } from "./github.js";
 import MarkdownDocument from "./markdown-document.svelte";
 import { parseGitHubReviewPatch } from "./patch.js";
-import ReviewFileTree from "./review-file-tree.svelte";
-import ReviewFilesHeader from "./review-files-header.svelte";
+import ReviewFiles from "./review-files.svelte";
 import ReviewStream from "./review-stream.svelte";
 import { selectionIndex } from "./selection-index.js";
 import Button from "./ui/button.svelte";
 import Picker, { type Choice } from "./ui/picker.svelte";
+import WorkspaceSidebar from "./workspace-sidebar.svelte";
 
 interface Properties {
   project: GitHubProject;
@@ -42,7 +45,7 @@ interface Properties {
   onrepository(name: string): void;
   onsettings(): void;
   active: boolean;
-  collapsed: boolean;
+  sidebar: Sidebar;
   visible: boolean;
   filesWidth: number;
   fileSidebarLayout: FileSidebarLayout;
@@ -63,7 +66,7 @@ interface ReviewScrollPosition {
 }
 
 const {
-  project, account, connectionExpired, pullCatalogs, repositories, onrepository, onsettings, active, collapsed, visible,
+  project, account, connectionExpired, pullCatalogs, repositories, onrepository, onsettings, active, sidebar, visible,
   filesWidth, fileSidebarLayout, mainCheckout, checkout, categoryVersion, layout, theme,
   resize, reviewTabs, onexpired,
 }: Properties = $props();
@@ -126,7 +129,6 @@ const showViewedSyncError = $derived(viewedSyncError && !outdated && !viewedAcce
 let stream = $state<ReturnType<typeof ReviewStream>>();
 let retainedScroll = $state.raw<ReviewScrollPosition | null>(null);
 let selected = $state(0);
-let activeDiffFile = 0;
 let listRequest = 0;
 let catalogLoadedAt: number | null = null;
 let reviewRequest = 0;
@@ -539,10 +541,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     }
 
     restoringRevision = null;
-    if (!review || !sameGitHubRevision(review.revision, opened.revision)) {
-      selected = 0;
-      activeDiffFile = 0;
-    }
+    if (!review || !sameGitHubRevision(review.revision, opened.revision)) selected = 0;
     review = opened;
     overview = opened;
     const sameAccount = account === openingAccount;
@@ -582,7 +581,9 @@ function movePanel(event: KeyboardEvent, index: number): void {
 }
 
 async function jumpToFile(index: number): Promise<void> {
+  sidebar.dismiss();
   selected = index;
+  openedDiff = true;
   panel = "diff";
   await tick();
   stream?.jumpTo(index);
@@ -677,7 +678,7 @@ $effect.pre(() => {
   if (!active) {
     untrack(() => {
       if (stream) {
-        const index = activeDiffFile;
+        const index = selected;
         retainedScroll = {
           index,
           ...stream.filePosition(index),
@@ -731,6 +732,10 @@ onMount(() => {
   };
 });
 
+export function fileShortcut(key: "j" | "k" | "v"): void {
+  if (panel === "diff") stream?.fileShortcut(key, selected);
+}
+
 export function refreshStatus(): "available" | "refreshing" | null {
   if (refreshing) return "refreshing";
   return outdated && review ? "available" : null;
@@ -768,7 +773,12 @@ export async function refresh(): Promise<void> {
     }} onselect={value => {
       const next = Number(value);
       if (number !== next || !review) void openPull(next);
-    }} />
+    }}>
+    {#snippet icon()}<Icon icon={gitPullRequest} class="ui-icon text-muted" aria-hidden="true" />{/snippet}
+  </Picker>
+  {#if reviewTabs && repositories.length <= 1}
+    <span class="truncate text-[12px] text-muted" title={project.repository.fullName}>{project.repository.fullName}</span>
+  {/if}
   {#if pickerError}
     <p class="m-0 text-[0.85rem] wrap-anywhere text-removed-ink" role="alert">{pickerError}</p>
   {:else if loadingPulls && !catalog}
@@ -793,53 +803,67 @@ export async function refresh(): Promise<void> {
 <div class={[
   "grid min-h-0 min-w-0 flex-1 transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
   "has-[[data-resizing]]:transition-none",
-  collapsed ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_var(--files-width)]",
+  !sidebar.docked ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_var(--files-width)]",
 ]} style:--files-width={`${ filesWidth }px`}>
   <div class="flex min-h-0 min-w-0 flex-col" data-pr-center>
     {#if review && currentOverview}
-      <header class="shrink-0 border-be border-divider bg-toolbar px-4 pt-2">
-        <div class="flex min-w-0 items-center justify-between gap-2">
-          <p class="m-0 flex items-center gap-2"><strong>PR #{review.number}</strong>
-            <span class="text-muted">
-              {currentOverview.state === "merged" ? "Merged" : currentOverview.state === "closed" ? "Closed"
-                : currentOverview.draft ? "Draft" : "Open"}
-            </span>
-          </p>
-          <a class="ui-button inline-flex shrink-0 items-center gap-1.5 no-underline hover:bg-hover"
-            href={reviewUrl}
-            onclick={event => {
-              event.preventDefault();
-              void invoke("github_open_on_web", { repository: project.repository, number: review?.number })
-                .catch((error: unknown) => { reviewError = failure(error); });
-            }}>Open on GitHub<Icon icon={externalLink} class="ui-icon" aria-hidden="true" /></a>
-        </div>
-        <div class="mt-1 flex gap-1" bind:this={panelTabs} role="tablist" aria-label="Pull request">
+      {@const open = currentOverview.state === "open" && !currentOverview.draft}
+      <header class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-be border-divider px-4 py-[9px]">
+        <p class="m-0 flex items-center gap-2">
+          <Icon icon={gitPullRequest} class={["ui-icon", open ? "text-added-ink" : "text-muted"]} aria-hidden="true" />
+          <strong>PR #{review.number}</strong>
+          <span class={["rounded-full px-2 py-0.5 text-[11px] font-semibold", open ? "bg-added text-added-ink" : "bg-group text-muted"]}>
+            {currentOverview.state === "merged" ? "Merged" : currentOverview.state === "closed" ? "Closed"
+              : currentOverview.draft ? "Draft" : "Open"}
+          </span>
+        </p>
+        <div class="ui-segmented" bind:this={panelTabs} role="tablist" aria-label="Pull request">
           {#each panels as tab, index (tab)}
-            <Button variant="tab" id={`pr-${ tab }-tab`} role="tab" aria-controls={`pr-${ tab }-panel`}
+            <Button variant="segment" id={`pr-${ tab }-tab`} role="tab" aria-controls={`pr-${ tab }-panel`}
               aria-selected={panel === tab} tabindex={panel === tab ? 0 : -1}
               onclick={() => { panel = tab; }} onkeydown={event => movePanel(event, index)}>
               {tab === "overview" ? "Overview" : "Diff"}
             </Button>
           {/each}
         </div>
+        <a class="ms-auto inline-flex items-center gap-1.5 rounded-md p-2 text-[12px] font-medium text-foreground no-underline hover:bg-hover"
+          href={reviewUrl}
+          onclick={event => {
+            event.preventDefault();
+            void invoke("github_open_on_web", { repository: project.repository, number: review?.number })
+              .catch((error: unknown) => { reviewError = failure(error); });
+          }}>Open on GitHub<Icon icon={externalLink} class="ui-icon" aria-hidden="true" /></a>
       </header>
       <div id="pr-overview-panel" role="tabpanel" aria-labelledby="pr-overview-tab" tabindex="0"
-        hidden={panel !== "overview"} class="min-h-0 overflow-auto p-4">
-        <h2 class="m-0 text-[1.1rem] wrap-anywhere">{currentOverview.title}</h2>
-        <p class="mb-0 mt-2 text-[0.85rem] wrap-anywhere text-muted">
-          @{currentOverview.author} · <code>{headBranchLabel}</code> → <code>{currentOverview.baseBranch}</code>
-        </p>
-        {#if description}
-          <MarkdownDocument source={description} baseUrl={reviewUrl} resolveImage={resolveOverviewImage}
-            findReferences={findOverviewReferences} />
-        {/if}
-        <p class="mb-0 mt-3 text-[0.85rem] text-muted">
-          {currentOverview.changedFiles} changed {currentOverview.changedFiles === 1 ? "file" : "files"}
-          {#if currentOverview.additions !== undefined && currentOverview.deletions !== undefined}
-            · <code class="text-added-ink">+{currentOverview.additions}</code>
-            <code class="text-removed-ink">−{currentOverview.deletions}</code>
+        hidden={panel !== "overview"} class="min-h-0 overflow-auto overscroll-contain focus-visible:-outline-offset-2">
+        <article class="mx-auto max-w-[53rem] px-[clamp(20px,5vw,68px)] py-8">
+          <h2 class="m-0 text-[24px] leading-tight tracking-tight wrap-anywhere">{currentOverview.title}</h2>
+          <p class="mb-6 mt-4 text-[12.5px] leading-loose wrap-anywhere text-muted [&_code]:rounded [&_code]:bg-group [&_code]:px-1.5 [&_code]:py-1">
+            <span class="me-1.5 inline-grid size-6 place-items-center rounded-full bg-selection font-bold text-accent" aria-hidden="true">
+              {currentOverview.author.slice(0, 1).toUpperCase()}
+            </span>
+            <strong>@{currentOverview.author}</strong> · <code>{headBranchLabel}</code> → <code>{currentOverview.baseBranch}</code>
+          </p>
+          {#if description}
+            <MarkdownDocument source={description} baseUrl={reviewUrl} resolveImage={resolveOverviewImage}
+              findReferences={findOverviewReferences} />
           {/if}
-        </p>
+          <footer class="mt-6 flex flex-wrap items-center justify-between gap-2 border-bs border-divider pt-5">
+            <p class="m-0 text-[12px] font-semibold text-muted">
+              {currentOverview.changedFiles} changed {currentOverview.changedFiles === 1 ? "file" : "files"}
+              {#if currentOverview.additions !== undefined && currentOverview.deletions !== undefined}
+                · <code class="text-added-ink">+{currentOverview.additions}</code>
+                <code class="text-removed-ink">−{currentOverview.deletions}</code>
+              {/if}
+            </p>
+            {#if files.length}
+              <Button variant="primary" class="inline-flex items-center gap-2 px-4 py-2"
+                onclick={() => void jumpToFile(order.find(index => !viewed.has(index)) ?? order[0])}>
+                Review changes <Icon icon={arrowRight} class="ui-icon" aria-hidden="true" />
+              </Button>
+            {/if}
+          </footer>
+        </article>
       </div>
     {/if}
     {#if reviewError}
@@ -875,7 +899,7 @@ export async function refresh(): Promise<void> {
               github={{ ...scope, number: review.number, revision: review.revision,
                 mergeBase: review.mergeBase ?? null, headRepository: review.headRepository ?? null }}
               busy={loadingReview || outdated}
-              onactivefile={index => { if (panel === "diff") activeDiffFile = index; }}
+              onactivefile={index => { if (panel === "diff") selected = index; }}
               onscroll={() => {}} onreview={index => mark([index], !viewed.has(index))} onstage={() => {}} bind:this={stream} />
           {/key}
         {:else if files.length === 0}
@@ -888,27 +912,30 @@ export async function refresh(): Promise<void> {
         <Button onclick={() => { if (number !== null) void openPull(number); }}>Open latest revision</Button>
       </div>
     {:else if !reviewError}
-      <div class="p-5" role="status">
+      <div class="px-5 pt-[12vh] text-center text-muted" role="status">
+        <Icon icon={loadingReview ? loaderCircle : gitPullRequest}
+          class={["mx-auto mb-3 block size-6", loadingReview && "motion-safe:animate-spin"]} aria-hidden="true" />
         {loadingReview ? "Loading pull request…" : review ? "No changed files." : "Choose a pull request from PRs."}
       </div>
     {/if}
   </div>
 
-  <div class="col-start-2 row-start-1 flex min-h-0 min-w-0 justify-end overflow-clip">
-    <aside id="changed-files" class="box-border flex w-[max(100%,var(--files-width))] flex-none flex-col overflow-auto overscroll-none
-      border-s border-divider bg-surface" aria-label="File sidebar" inert={collapsed}>
-      {@render reviewTabs?.()}
-      {#if reviewTabs}
-        <div id="review-panel-pulls" class="grid gap-2 border-be border-divider px-3 py-2"
-          role="tabpanel" tabindex="0" aria-labelledby="review-tab-pulls">
-          {@render pullPicker()}
-        </div>
-      {:else}
-        <section class="grid gap-2 border-be border-divider px-3 py-2" aria-label="Pull requests">
-          {@render pullPicker()}
-        </section>
-      {/if}
-      <ReviewFilesHeader count={files.length} viewed={viewed.size} {lineTotals} status={progress}>
+  <WorkspaceSidebar {sidebar}>
+    {@render reviewTabs?.()}
+    {#if reviewTabs}
+      <div id="review-panel-pulls" class="grid shrink-0 gap-2 border-be border-divider p-4"
+        role="tabpanel" tabindex="0" aria-labelledby="review-tab-pulls">
+        {@render pullPicker()}
+      </div>
+    {:else}
+      <section class="grid shrink-0 gap-2 border-be border-divider p-4" aria-label="Pull requests">
+        {@render pullPicker()}
+      </section>
+    {/if}
+    {#key review?.id}
+      <ReviewFiles layout={fileSidebarLayout} {groups} {paths} {files} worktree={null} {lineTotals} status={progress}
+        patchSummaries={patches} sizeChange={() => null} {selected} {viewed} disabled={loadingReview || outdated}
+        onselect={index => void jumpToFile(index)} onreview={mark}>
         {#if showViewedSyncError}
           <div class="mt-2 grid gap-1 border-bs border-divider pt-2 text-[0.85rem]">
             <p class={["m-0 flex items-center gap-1.5", syncingViewedMarks ? "text-muted" : "text-removed-ink"]}
@@ -960,16 +987,9 @@ export async function refresh(): Promise<void> {
         {#if !showViewedSyncError && account && review && (syncError || writeDenied || readApprovalRequired)}
           <Button disabled={syncingViewedMarks || loadingReview} onclick={retryViewed}>Retry sync</Button>
         {/if}
-      </ReviewFilesHeader>
-      {#if files.length}
-        {#key reviewKey}
-          <ReviewFileTree layout={fileSidebarLayout} {groups} {paths} {files} worktree={null}
-            patchSummaries={patches} sizeChange={() => null} {selected} {viewed} disabled={loadingReview || outdated}
-            onselect={index => void jumpToFile(index)} onreview={mark} />
-        {/key}
-      {/if}
-    </aside>
-  </div>
+      </ReviewFiles>
+    {/key}
+  </WorkspaceSidebar>
   {@render resize()}
 </div>
 {/if}

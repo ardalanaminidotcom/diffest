@@ -384,6 +384,30 @@ it("keeps the window title and Projects toggle together when the sidebar closes 
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
 });
 
+it("previews a collapsed sidebar and lets the reviewer dismiss or pin it", async () => {
+  revisionCommands.mockResolvedValue([]);
+  const target = render();
+  const toggle = element(target, "button[aria-controls=projects]");
+  const projects = element(target, "#projects");
+  toggle.click();
+  flushSync();
+  const peek = async (): Promise<void> => {
+    toggle.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }));
+    await vi.waitFor(() => expect(projects.inert).toBe(false));
+    expect(target.querySelector("[role=separator][aria-controls=projects]")).toBeNull();
+  };
+
+  await peek();
+  globalThis.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  flushSync();
+  expect(projects.inert).toBe(true);
+  await peek();
+  element(target, "button[aria-label='Keep projects open']").click();
+  flushSync();
+  expect(projects.inert).toBe(false);
+  expect(target.querySelector("[role=separator][aria-controls=projects]")).toBeTruthy();
+});
+
 it("uses native traffic lights on macOS and delegates custom window buttons to Tauri", async () => {
   revisionCommands.mockResolvedValue([]);
   onTestFinished(() => {
@@ -584,7 +608,7 @@ async function chooseGitHubPull(target: HTMLElement, number: number): Promise<vo
   await vi.waitFor(() => element(menu, `button[value='${ number }']`)).then(option => option.click());
 }
 
-function githubField(target: HTMLElement, label: string, value: string): void {
+function fillField(target: HTMLElement, label: string, value: string): void {
   const field = target.querySelector<HTMLInputElement>(`input[aria-label='${ label }']`)
     ?? [...target.querySelectorAll("label")].find(item => item.textContent.trim() === label)?.querySelector("input");
   if (!field) throw new Error(`Missing field ${ label }`);
@@ -592,6 +616,31 @@ function githubField(target: HTMLElement, label: string, value: string): void {
   field.dispatchEvent(new Event("input", { bubbles: true }));
   flushSync();
 }
+
+it("starts a pull request review at the first unviewed file from the overview", async () => {
+  revisionCommands.mockResolvedValue([]);
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        viewed: ["widget.png"],
+      };
+    }
+    return null;
+  });
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const overview = await vi.waitFor(() => element(target, "#pr-overview-panel"));
+  githubButton(overview, "Review changes").click();
+  await vi.waitFor(() => {
+    expect(element(target, "#pr-diff-tab").getAttribute("aria-selected")).toBe("true");
+    expect(element(target, "#file-review-1").contains(document.activeElement)).toBe(true);
+  });
+});
 
 it("opens an authorized GitHub repository in PRs without a checkout", async () => {
   revisionCommands.mockResolvedValue([]);
@@ -1002,19 +1051,19 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
   const target = render();
   await browseGitHub(target);
   const searchLabel = "Search repositories or paste a GitHub URL";
-  githubField(target, searchLabel, "ACME/gadg");
+  fillField(target, searchLabel, "ACME/gadg");
   const catalog = element(target, "[aria-label='Authorized repositories']");
   expect(catalog.textContent).toContain(otherGithubRepository.fullName);
   expect(catalog.textContent).not.toContain(githubRepository.fullName);
 
-  githubField(target, searchLabel, "https://github.com/acme/gadgets?tab=readme-ov-file#example");
+  fillField(target, searchLabel, "https://github.com/acme/gadgets?tab=readme-ov-file#example");
   expect(githubButton(element(target, "dialog"), "Add repository").disabled).toBe(false);
-  githubField(target, searchLabel, "https://github.com/acme/private/pull/42");
+  fillField(target, searchLabel, "https://github.com/acme/private/pull/42");
   githubButton(element(target, "dialog"), "Add and open pull request").click();
   await vi.waitFor(() => {
     expect(element(target, "[role='alert']").textContent).toContain("could not find a public repository");
   });
-  githubField(target, searchLabel, "https://github.com/ACME/widgets/pull/42/files#diff-1");
+  fillField(target, searchLabel, "https://github.com/ACME/widgets/pull/42/files#diff-1");
   githubButton(element(target, "dialog"), "Add and open pull request").click();
   const renderedDescription = await vi.waitFor(() => element(target, "#pr-overview-panel .markdown-document"));
   const links = [...renderedDescription.querySelectorAll<HTMLAnchorElement>("a[href]")];
@@ -1130,11 +1179,11 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   await openGitHubRepository(target);
   const sidebar = element(target, "#changed-files");
   const popup = await openPullPicker(target);
-  githubField(popup, "Title or number", "43");
+  fillField(popup, "Title or number", "43");
   expect(popup.textContent).toContain("Fix the gadget");
   expect(popup.textContent).not.toContain("Fix the widget");
   expect(popup.textContent).not.toContain(similarNumber.title);
-  githubField(popup, "Title or number", "fix the widget");
+  fillField(popup, "Title or number", "fix the widget");
   expect(popup.textContent).toContain("Review requested");
   expect(popup.textContent).not.toContain("Other open PRs");
   element(popup, "button[title='#42 Fix the widget']").click();
@@ -2962,19 +3011,19 @@ it("resizes and resets each sidebar independently of the other sidebar's visibil
   const step = 24;
   drag("projects", step);
   drag("changed-files", -step);
-  expect(measure("projects")).toBe("280");
-  expect(measure("changed-files")).toBe("296");
+  expect(measure("projects")).toBe("258");
+  expect(measure("changed-files")).toBe("324");
 
   toggle("projects");
   expect(target.querySelector("[role=separator][aria-controls=projects]")).toBeNull();
-  expect(measure("changed-files")).toBe("296");
+  expect(measure("changed-files")).toBe("324");
   toggle("projects");
-  expect(measure("projects")).toBe("280");
+  expect(measure("projects")).toBe("258");
   toggle("changed-files");
   expect(target.querySelector("[role=separator][aria-controls=changed-files]")).toBeNull();
-  expect(measure("projects")).toBe("280");
+  expect(measure("projects")).toBe("258");
   toggle("changed-files");
-  expect(measure("changed-files")).toBe("296");
+  expect(measure("changed-files")).toBe("324");
 
   const beyondLimit = 600;
   drag("projects", -beyondLimit);
@@ -2986,8 +3035,8 @@ it("resizes and resets each sidebar independently of the other sidebar's visibil
   handle("projects").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   handle("changed-files").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   flushSync();
-  expect(measure("projects")).toBe("256");
-  expect(measure("changed-files")).toBe("272");
+  expect(measure("projects")).toBe("234");
+  expect(measure("changed-files")).toBe("300");
 
   const key = (name: string): void => {
     handle("changed-files").dispatchEvent(new KeyboardEvent("keydown", {
@@ -2997,9 +3046,9 @@ it("resizes and resets each sidebar independently of the other sidebar's visibil
     flushSync();
   };
   key("ArrowLeft");
-  expect(measure("changed-files")).toBe("288");
+  expect(measure("changed-files")).toBe("316");
   key("Enter");
-  expect(measure("changed-files")).toBe("272");
+  expect(measure("changed-files")).toBe("300");
 });
 
 it("starts generated diffs collapsed and keeps their review checkbox independent", async () => {
@@ -3067,6 +3116,118 @@ it("keeps a category header separate from its compact folder chain", async () =>
       "button.svelte",
     ]);
   });
+});
+
+it("copies a file path relative to the project from the diff header", async () => {
+  const path = "src/feature one/index.ts";
+  const patch = {
+    path,
+    status      : "M",
+    previousPath: null,
+    patch       : "@@ -1 +1 @@\n-old\n+new\n",
+    side        : "unstaged",
+    fingerprint : path,
+    reviewed    : false,
+  };
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce([patch]);
+  loadWorktreePatches = true;
+  const target = render();
+  const checkout = await vi.waitFor(() => element(target, projectRow));
+  checkout.click();
+  const copy = await vi.waitFor(() => element(target, "#file-review-0 button[aria-label='Copy file path']"));
+  copy.click();
+  await vi.waitFor(async () => expect(await globalThis.navigator.clipboard.readText()).toBe(path));
+  expect(copy.title).toBe("Path copied");
+});
+
+it("navigates and reviews files with shortcuts without intercepting text entry", async () => {
+  const patches = ["first.ts", "second.ts"].map(path => ({
+    path,
+    status      : "M",
+    previousPath: null,
+    patch       : "@@ -1 +1 @@\n-old\n+new\n",
+    side        : "unstaged",
+    fingerprint : path,
+    reviewed    : false,
+  }));
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce(patches)
+    .mockResolvedValueOnce(patches.map(file => ({
+      ...file,
+      reviewed: file.path === "second.ts",
+    })));
+  loadWorktreePatches = true;
+  const target = render();
+  const checkout = await vi.waitFor(() => element(target, projectRow));
+  checkout.click();
+  await vi.waitFor(() => element(target, "#file-review-0"));
+  function key(keyName: string, origin: EventTarget = target): void {
+    origin.dispatchEvent(new KeyboardEvent("keydown", {
+      key    : keyName,
+      bubbles: true,
+    }));
+    flushSync();
+  }
+  key("]", element(target, "input[aria-label='Search projects']"));
+  expect(element(target, "#changed-files").inert).toBe(false);
+  key("]");
+  expect(element(target, "#changed-files").inert).toBe(true);
+  key("j");
+  expect(element(target, "#file-review-1").contains(document.activeElement)).toBe(true);
+  key("v");
+  await vi.waitFor(() => expect(element(target, "#review-progress").textContent).toBe("1 of 2 reviewed"));
+  key("k");
+  expect(element(target, "#file-review-0").contains(document.activeElement)).toBe(true);
+  key("?");
+  expect(target.querySelector("dialog[open][aria-label='Keyboard shortcuts']")).toBeTruthy();
+});
+
+it("filters the sidebar by path and review state while keeping original file and group targets", async () => {
+  const patches = ["a/one.txt", "a/two.txt", "b/two.txt"].map((path, index) => ({
+    path,
+    status      : "M",
+    previousPath: null,
+    patch       : "@@ -1 +1 @@\n-old\n+new\n",
+    side        : "unstaged",
+    fingerprint : path,
+    reviewed    : index === 1,
+  }));
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce(patches)
+    .mockResolvedValueOnce(patches.map(file => ({
+      ...file,
+      reviewed: file.path !== "a/one.txt",
+    })));
+  loadWorktreePatches = true;
+  const target = render();
+  const checkout = await vi.waitFor(() => element(target, projectRow));
+  checkout.click();
+  const search = await vi.waitFor(() => element(target, "button[aria-label='Search files']"));
+  search.click();
+  const field = await vi.waitFor(() => element(target, "input[aria-label='Filter by file path']"));
+  expect(document.activeElement).toBe(field);
+  fillField(target, "Filter by file path", "TWO");
+  element(target, "button[aria-label='Unreviewed only']").click();
+  flushSync();
+  function matches(): string[] {
+    const selector = "[role=treeitem]:not([aria-expanded])";
+    const rows = sidebarTree(target)?.querySelectorAll<HTMLButtonElement>(selector);
+    return Array.from(rows ?? [], row => row.title);
+  }
+  await vi.waitFor(() => expect(matches()).toEqual(["b/two.txt"]));
+  sidebarRow(target, "[title='b/two.txt']").click();
+  expect(element(target, "#file-review-2").contains(document.activeElement)).toBe(true);
+  expect(element(target, "#review-progress").textContent).toBe("1 of 3 reviewed");
+  element(target, "input[aria-label='Viewed: Source']").click();
+  await vi.waitFor(() => expect(element(target, "#review-progress").textContent).toBe("2 of 3 reviewed"));
+  expect(revisionCommands).toHaveBeenLastCalledWith("set_worktree_patch_reviewed", {
+    checkout   : project.mainCheckout,
+    fingerprint: "b/two.txt",
+    reviewed   : true,
+  });
+  element(target, "button[aria-label='Clear file filters']").click();
+  await vi.waitFor(() => expect(matches()).toEqual(patches.map(file => file.path)));
 });
 
 it("reviews a continuous file stream in sidebar order and jumps to a collapsed file", async () => {
@@ -3227,7 +3388,7 @@ it("saves public PR marks and syncs the same revision when GitHub sync becomes a
   const target = render();
   await chooseAddProject(target, "github");
   const dialog = await vi.waitFor(() => element(target, "dialog"));
-  githubField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
+  fillField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
   const add = githubButton(dialog, "Add and open pull request");
   await vi.waitFor(() => expect(add.disabled).toBe(false));
   add.click();
@@ -3320,7 +3481,7 @@ it.each(["read", "write"])("explains organization approval after a blocked viewe
   const target = render();
   await chooseAddProject(target, "github");
   const dialog = await vi.waitFor(() => element(target, "dialog"));
-  githubField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
+  fillField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
   const add = githubButton(dialog, "Add and open pull request");
   await vi.waitFor(() => expect(add.disabled).toBe(false));
   add.click();
@@ -3440,7 +3601,7 @@ it("preserves GitHub viewed marks when a public OAuth write is denied and retrie
   const target = render();
   await chooseAddProject(target, "github");
   const dialog = await vi.waitFor(() => element(target, "dialog"));
-  githubField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
+  fillField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
   const add = githubButton(dialog, "Add and open pull request");
   await vi.waitFor(() => expect(add.disabled).toBe(false));
   add.click();
@@ -3675,7 +3836,7 @@ it("restores the checkout PR tab, closed PR, and split layout at its pinned revi
   const target = render();
   await chooseAddProject(target, "github");
   const dialog = await vi.waitFor(() => element(target, "dialog"));
-  githubField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
+  fillField(dialog, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets/pull/42");
   githubButton(dialog, "Open PR in existing project").click();
   const split = ".app-bar [aria-label='Diff layout'] button:last-child";
   await vi.waitFor(() => expect(element(target, "#pull-request-picker").textContent).toContain("· Closed"));
@@ -3746,7 +3907,7 @@ it("loads older open pull requests on demand and searches across the repository"
 
   githubButton(picker, "Reload pull requests").click();
   await vi.waitFor(() => expect(picker.textContent).not.toContain(older.title));
-  githubField(picker, "Title or number", "restore");
+  fillField(picker, "Title or number", "restore");
   await vi.waitFor(() => expect(picker.textContent).toContain(older.title));
   expect(picker.textContent).not.toContain(githubPull.title);
   const diff = element(target, "#pr-diff-tab");
@@ -3777,7 +3938,7 @@ it("keeps the picker search and cached PRs while manually reloading the list", a
   await chooseGitHubPull(target, githubPull.number);
   await vi.waitFor(() => expect(target.textContent).toContain(githubReview.description));
   const picker = await openPullPicker(target);
-  githubField(picker, "Title or number", "widget");
+  fillField(picker, "Title or number", "widget");
   refresh = true;
   pressFocusedKey("Tab");
   expect(document.activeElement).toBe(githubButton(picker, "Reload pull requests"));
@@ -3954,7 +4115,7 @@ it("offers to open the matching checkout instead of adding a second project", as
   const target = render();
   await browseGitHub(target);
   expect(target.querySelectorAll(projectRow)).toHaveLength(1);
-  githubField(target, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets");
+  fillField(target, "Search repositories or paste a GitHub URL", "https://github.com/acme/widgets");
   const dialog = element(target, "dialog");
   expect(dialog.textContent).toContain(`Already added · ${ main.path }`);
   githubButton(dialog, "Open existing project").click();
@@ -4031,7 +4192,7 @@ it("clones into the chosen folder and adds the checkout to the Projects list", a
   const target = render();
   await chooseAddProject(target, "clone");
   const dialog = await vi.waitFor(() => element(target, "dialog"));
-  githubField(dialog, "Git URL", source);
+  fillField(dialog, "Git URL", source);
   expect(githubButton(dialog, "Clone and add").disabled).toBe(true);
   githubButton(dialog, "Choose folder…").click();
   await vi.waitFor(() => expect(element(dialog, "code").textContent).toBe("/tmp/demo"));

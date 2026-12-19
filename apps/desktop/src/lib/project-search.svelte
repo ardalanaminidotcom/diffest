@@ -91,8 +91,8 @@ $effect(() => {
 
 <div class="relative min-w-0 flex-1" role="search" bind:this={root} onfocusout={dismiss}>
   <Icon icon={search} class="ui-icon pointer-events-none absolute start-2 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
-  <input class="ui-input w-full ps-7 font-normal placeholder:text-muted" type="search" aria-label="Search projects"
-    placeholder="Search projects…" aria-controls={expanded ? "project-search-results" : undefined} autocomplete="off"
+  <input class="ui-input w-full ps-[29px] font-normal placeholder:text-muted" type="search" aria-label="Search projects"
+    placeholder="Search projects" aria-controls={expanded ? "project-search-results" : undefined} autocomplete="off"
     {disabled} bind:this={field} bind:value={query} onfocus={() => { open = true; }}
     oninput={() => { open = true; }} onkeydown={navigate} />
   {#if expanded}

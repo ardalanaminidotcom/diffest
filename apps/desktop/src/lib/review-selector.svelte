@@ -55,10 +55,10 @@ function branchLabel(value: string): string {
 }
 </script>
 
-<div class="border-be border-divider px-[0.8rem] py-[0.6rem]">
+<div class="shrink-0 border-be border-divider p-[16px]">
   <div id="review-panel-worktree" role="tabpanel" aria-labelledby="review-tab-worktree" hidden={tab !== "worktree"} tabindex="0">
-    <strong>Uncommitted changes</strong>
-    <p class="m-0 text-[0.9rem] text-muted">{staged} staged · {unstaged} unstaged</p>
+    <strong class="text-[14px]">Uncommitted changes</strong>
+    <p class="m-0 mt-1 text-[12px] text-muted">{staged} staged · {unstaged} unstaged</p>
   </div>
 
   <div id="review-panel-range" role="tabpanel" aria-labelledby="review-tab-range" hidden={tab !== "range"}>

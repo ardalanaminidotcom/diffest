@@ -56,7 +56,7 @@ function showDocument(element: HTMLElement): () => void {
 }
 </script>
 
-<section class="mt-3 max-w-[75ch] border-bs border-divider pt-2" aria-label="Description">
+<section class="mt-3 text-[14px]" aria-label="Description">
   <div class="flex items-center justify-between gap-2">
     <h3 class="m-0 text-[0.9rem]">Description</h3>
     <Button variant="text" aria-pressed={showSource} onclick={() => { showSource = !showSource; }}>
@@ -71,12 +71,12 @@ function showDocument(element: HTMLElement): () => void {
 
 <style>
   .markdown-document {
-    font-size: 0.9rem;
-    line-height: 1.55;
+    font-size: 14px;
+    line-height: 1.65;
   }
 
   .markdown-document :global(:is(h1, h2, h3, h4, h5, h6)) {
-    margin-block: 0.9em 0.3em;
+    margin-block: 1.5em 0.4em;
     font-size: 1em;
     font-weight: 650;
   }

@@ -17,6 +17,7 @@ import {
 } from "./file-details.js";
 import { type ReviewPatch, hydrateReviewDiff } from "./patch.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
+import streamStyles from "./review-stream.css?raw";
 import { getReviewWorkerPool } from "./review-worker-pool.js";
 
 interface Properties {
@@ -348,6 +349,8 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
 }
 
 onMount(() => {
+  const fileStyles = new globalThis.CSSStyleSheet();
+  fileStyles.replaceSync(streamStyles);
   const binaryStyles = new globalThis.CSSStyleSheet();
 
   // Pierre gives an empty file one row. Keep it measurable for virtualization.
@@ -358,9 +361,13 @@ onMount(() => {
   `);
   const options: CodeViewOptions<undefined, undefined> = {
     // Include the 5px of padding and divider space on either side of the file.
-    itemMetrics         : { diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 10 },
+    itemMetrics         : {
+      diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 10,
+      lineHeight      : 22,
+    },
     layout              : streamLayout,
     overflow            : "wrap",
+    diffIndicators      : "classic",
     stickyHeaders       : true,
     hunkSeparators      : "line-info",
     renderHeaderPrefix  : (file, { item }) => headerSlot(item.id, "prefix"),
@@ -371,7 +378,7 @@ onMount(() => {
 
       const directory = root.ownerDocument.createElement("bdi");
       const parentPath = path.slice(0, separator);
-      directory.className = "block truncate font-normal text-muted";
+      directory.className = "block truncate text-[12px] font-normal text-muted";
       directory.textContent = parentPath;
       directory.title = parentPath;
       return directory;
@@ -403,7 +410,8 @@ onMount(() => {
         const initial = entries.get(id);
         if (initial) {
           if (shadow) {
-            const styles = shadow.adoptedStyleSheets.filter(sheet => sheet !== binaryStyles);
+            const styles = shadow.adoptedStyleSheets.filter(sheet => sheet !== binaryStyles && sheet !== fileStyles);
+            styles.push(fileStyles);
             shadow.adoptedStyleSheets = patches[initial.index].binary ? [...styles, binaryStyles] : styles;
           }
           mountControls(host, initial);
@@ -520,6 +528,18 @@ export function jumpTo(index: number): void {
   retainedFocus = null;
   scrollToFile(id, 0);
   restoreFocus();
+}
+
+export function fileShortcut(key: "j" | "k" | "v", selected: number): void {
+  if (busy) return;
+  if (key === "v") {
+    onreview(selected);
+    return;
+  }
+  const next = order[order.indexOf(selected) + (key === "j" ? 1 : -1)];
+  if (typeof next !== "number") return;
+  onactivefile(next);
+  jumpTo(next);
 }
 </script>
 

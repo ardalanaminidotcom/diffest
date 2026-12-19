@@ -12,6 +12,7 @@ import plus from "@iconify-icons/lucide/plus";
 import rotateCw from "@iconify-icons/lucide/rotate-cw";
 import settingsIcon from "@iconify-icons/lucide/settings";
 import x from "@iconify-icons/lucide/x";
+import { getBuiltInSpriteSheet } from "@pierre/trees";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type Update, check as checkUpdate } from "@tauri-apps/plugin-updater";
@@ -44,8 +45,7 @@ import ProjectAddDialog from "../lib/project-add-dialog.svelte";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
 import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
-import ReviewFileTree from "../lib/review-file-tree.svelte";
-import ReviewFilesHeader from "../lib/review-files-header.svelte";
+import ReviewFiles from "../lib/review-files.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import { type ReviewSession, ReviewSessions, availableReviewRange } from "../lib/review-session.js";
 import ReviewStream from "../lib/review-stream.svelte";
@@ -71,12 +71,14 @@ import {
   isGitHubOnlyProject,
 } from "../lib/revisions.js";
 import SidebarResizer from "../lib/sidebar-resizer.svelte";
+import { Sidebar } from "../lib/sidebar.svelte.js";
 import { type Theme, watchTheme } from "../lib/theme.js";
 import Button from "../lib/ui/button.svelte";
 import DiffLayoutControl from "../lib/ui/diff-layout-control.svelte";
 import Picker from "../lib/ui/picker.svelte";
 import WindowTitleBar from "../lib/window-title-bar.svelte";
 import WorkspaceBrand from "../lib/workspace-brand.svelte";
+import WorkspaceSidebar from "../lib/workspace-sidebar.svelte";
 import WorktreePicker from "../lib/worktree-picker.svelte";
 
 const addProjectOptions = [
@@ -363,16 +365,13 @@ const localReviewUpdateInterval = 30_000;
 let checkingUpdate = $state(false);
 let checkingLocalUpdate = $state(false);
 let refreshingReview = $state(false);
-let filesToggleButton: HTMLButtonElement | undefined = $state();
-let filesCollapsed = $state(false);
-const filesAction = $derived(filesCollapsed ? "Open Files sidebar" : "Collapse Files sidebar");
-let projectsCollapsed = $state(false);
-const projectsAction = $derived(projectsCollapsed ? "Open Projects sidebar" : "Collapse Projects sidebar");
-const projectsDefaultWidth = 256;
+const projectSidebar = new Sidebar("projects");
+const fileSidebar = new Sidebar("changed-files");
+const projectsDefaultWidth = 234;
 const projectsMinWidth = 160;
 const projectsWidthLimit = 360;
 const projectsWindowShare = 0.3;
-const filesDefaultWidth = 272;
+const filesDefaultWidth = 300;
 const filesMinWidth = 208;
 const filesWidthLimit = 440;
 const filesWindowShare = 0.38;
@@ -524,9 +523,32 @@ $effect(() => {
 const reviewedWorktreeCount = $derived(worktreeReview?.filter(patch => patch.reviewed).length);
 const reviewedFileCount = $derived(reviewedWorktreeCount ?? review?.summary.reviewedCount ?? 0);
 
-function toggleProjects(): void {
-  projectsCollapsed = !projectsCollapsed;
-}
+const shortcuts = [
+  ["Toggle projects", "["],
+  ["Toggle files", "]"],
+  ["Previous file", "K"],
+  ["Next file", "J"],
+  ["Toggle reviewed", "V"],
+  ["Settings", ","],
+  ["Keyboard shortcuts", "?"],
+  ["Close panel", "Esc"],
+];
+let shortcutDialog = $state<HTMLDialogElement>();
+let showShortcuts = $state(false);
+
+$effect(() => {
+  if (showShortcuts) shortcutDialog?.showModal();
+});
+
+const compactWidth = 1000;
+const narrowWidth = 740;
+
+$effect(() => {
+  projectSidebar.compact = windowWidth > 0 && windowWidth < compactWidth;
+  fileSidebar.compact = windowWidth > 0 && windowWidth < narrowWidth;
+  projectSidebar.dismiss();
+  fileSidebar.dismiss();
+});
 
 async function loadReviewSettings(checkout: string | null, filePaths: string[]): Promise<void> {
   const request = ++pendingSettingsRead;
@@ -587,7 +609,34 @@ function openSettings(section: "general" | "github" = "general"): void {
   if (!gitFetchSettings && gitFetchSettingsError) void loadGitFetchSettings();
   settingsFileIndex = files.length > 0 ? selectedIndex : null;
   settingsSection = section;
+  projectSidebar.dismiss();
+  fileSidebar.dismiss();
   settingsOpen = true;
+}
+
+function shortcut(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey
+    || settingsOpen || addProjectDialog || showShortcuts) return;
+  const input = "input, textarea, select, [contenteditable], [role=menu], [role=listbox], [role=dialog], .ui-picker";
+  if (event.composedPath().some(node => node instanceof globalThis.Element && node.matches(input))) return;
+
+  const { key } = event;
+  if (event.repeat && key !== "j" && key !== "k") return;
+  if (key === "[") {
+    projectSidebar.toggle();
+  } else if (key === "]" && (revisions || githubProject)) {
+    fileSidebar.toggle();
+  } else if (key === "?") {
+    showShortcuts = true;
+  } else if (key === "," && !settingsButton?.disabled) {
+    openSettings();
+  } else if (!busy && (key === "j" || key === "k" || key === "v")) {
+    if (githubProject) pullReview?.fileShortcut(key);
+    else reviewStream?.fileShortcut(key, selectedIndex);
+  } else {
+    return;
+  }
+  event.preventDefault();
 }
 
 async function saveGitFetchInterval(projectId: number | null, seconds: number | null, version: string): Promise<void> {
@@ -605,7 +654,7 @@ async function closeSettings(): Promise<void> {
   if (selected !== null && selected < files.length && selectedIndex !== selected) activeFileIndex = selected;
 
   settingsFileIndex = null;
-  settingsButton?.focus({ preventScroll: true });
+  (projectSidebar.docked ? settingsButton : projectSidebar.button)?.focus({ preventScroll: true });
 }
 
 $effect(() => watchTheme(theme));
@@ -618,6 +667,7 @@ function startFileStream(): void {
 }
 
 function jumpToFile(index: number): void {
+  fileSidebar.dismiss();
   positionToRestore = null;
   activeFileIndex = index;
   reviewStream?.jumpTo(index);
@@ -1146,7 +1196,7 @@ async function showCheckout(checkout: string, projectId: number, opening: Openin
   await leaveReview();
   if (githubProject?.projectId !== projectId) {
     githubProject = null;
-    filesCollapsed = false;
+    fileSidebar.collapsed = false;
   }
   if (checkoutPullReview?.projectId !== projectId) checkoutPullReview = null;
   activeCheckout = checkout;
@@ -1259,7 +1309,7 @@ function showGitHubProject(project: GitHubProject): void {
     });
   }
   error = "";
-  filesCollapsed = false;
+  fileSidebar.collapsed = false;
   reviewSessions.opened(project.projectId);
 }
 
@@ -1495,6 +1545,7 @@ async function selectReviewMode(mode: ReviewMode): Promise<void> {
 }
 
 async function openProject(project: Project): Promise<void> {
+  projectSidebar.dismiss();
   if (project.id === selectedProjectId) return;
 
   if (project.id === activeProjectId) {
@@ -1799,7 +1850,7 @@ async function refreshComparison(button: HTMLButtonElement): Promise<void> {
   });
   await tick();
   const lostFocus = hadFocus && !button.isConnected && document.activeElement === document.body;
-  if (lostFocus) filesToggleButton?.focus({ preventScroll: true });
+  if (lostFocus) fileSidebar.button?.focus({ preventScroll: true });
 }
 
 async function refreshPullReview(button: HTMLButtonElement): Promise<void> {
@@ -1809,7 +1860,7 @@ async function refreshPullReview(button: HTMLButtonElement): Promise<void> {
   await current?.refresh();
   await tick();
   const lostFocus = hadFocus && !button.isConnected && document.activeElement === document.body;
-  if (lostFocus && current === pullReview) filesToggleButton?.focus({ preventScroll: true });
+  if (lostFocus && current === pullReview) fileSidebar.button?.focus({ preventScroll: true });
 }
 
 function switchLayout(next: DiffLayout): void {
@@ -1866,8 +1917,17 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 }
 </script>
 
+{#snippet sidebarToggle(sidebar: Sidebar)}
+  <Button variant="quiet" class="sidebar-toggle" aria-controls={sidebar.id} bind:element={sidebar.button}
+    aria-expanded={sidebar.visible} aria-label={sidebar.action} aria-keyshortcuts={sidebar.projects ? "[" : "]"}
+    title={`${ sidebar.action }  ${ sidebar.projects ? "[" : "]" }`} disabled={settingsOpen}
+    onpointerenter={event => sidebar.enter(event)} onpointerleave={() => sidebar.leave()} onclick={() => sidebar.toggle()}>
+    <Icon icon={sidebar.projects ? panelLeft : panelRight} class="ui-icon" aria-hidden="true" />
+  </Button>
+{/snippet}
+
 {#snippet resizeFiles()}
-  {#if !filesCollapsed}
+  {#if fileSidebar.docked}
     <SidebarResizer side="right" controls="changed-files" label="Files sidebar width" width={filesWidth}
       minWidth={filesMinWidth} maxWidth={filesMaxWidth} defaultWidth={filesDefaultWidth}
       onresize={width => { preferredFilesWidth = width; }} />
@@ -1881,7 +1941,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   {/each}
 {/snippet}
 
-<svelte:window bind:innerWidth={windowWidth} onfocus={() => {
+<svelte:window bind:innerWidth={windowWidth} onkeydown={shortcut} onfocus={() => {
   if (activeCheckout) headRefreshRequests++;
   void refreshReviewSettings();
   void checkComparisonUpdate();
@@ -1891,44 +1951,32 @@ function stageWorktreePatch(patch: WorktreePatch): void {
 <div class={[
   "grid h-dvh grid-rows-[var(--ui-title-bar-height)_auto_minmax(0,1fr)] transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
   "has-[[data-resizing]]:transition-none",
-  projectsCollapsed && !settingsOpen ? "grid-cols-[0px_minmax(0,1fr)]" : "grid-cols-[var(--projects-width)_minmax(0,1fr)]",
+  !projectSidebar.docked ? "grid-cols-[0px_minmax(0,1fr)]" : "grid-cols-[var(--projects-width)_minmax(0,1fr)]",
 ]} style:--projects-width={`${ projectsWidth }px`}>
   <div class="col-span-full row-start-1 border-be border-divider bg-toolbar" aria-hidden="true"></div>
   <div class="col-start-1 row-start-1 overflow-hidden" aria-hidden="true">
-    <div class="h-full border-e border-divider bg-surface"></div>
+    <div class="box-border h-full border-e border-be border-divider bg-(--ui-projects-cap)"></div>
   </div>
   <WindowTitleBar>
-    {#snippet projects()}
-      <Button variant="quiet" class="sidebar-toggle" aria-controls="projects"
-        aria-expanded={!projectsCollapsed} aria-label={projectsAction} title={projectsAction} disabled={settingsOpen} onclick={toggleProjects}>
-        <Icon icon={panelLeft} class="ui-icon" aria-hidden="true" />
-      </Button>
-    {/snippet}
+    {#snippet projects()}{@render sidebarToggle(projectSidebar)}{/snippet}
     {#snippet files()}
-      {#if revisions || githubProject}
-        <Button variant="quiet" class="sidebar-toggle" bind:element={filesToggleButton} aria-controls="changed-files"
-          aria-expanded={!filesCollapsed} aria-label={filesAction} title={filesAction}
-          disabled={settingsOpen} onclick={(event) => {
-            event.currentTarget.focus();
-            filesCollapsed = !filesCollapsed;
-          }}>
-          <Icon icon={panelRight} class="ui-icon" aria-hidden="true" />
-        </Button>
-      {/if}
+      {#if revisions || githubProject}{@render sidebarToggle(fileSidebar)}{/if}
     {/snippet}
   </WindowTitleBar>
 
   <main class="contents" inert={settingsOpen}>
+  <!-- Only the bundled Pierre symbols are inserted. Project paths never enter the SVG markup. -->
+  <div class="absolute size-0 overflow-hidden" aria-hidden="true">{@html getBuiltInSpriteSheet("complete")}</div>
   <header class="app-bar relative z-4 col-start-2 row-start-2 box-border grid min-h-(--ui-toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
-    content-center items-center gap-x-[0.45rem] border-be border-divider bg-toolbar px-[0.9rem] py-[0.35rem]">
+    content-center items-center gap-x-4 border-be border-divider bg-surface px-[1.4rem] py-[0.35rem]">
     <div class="flex min-w-0 flex-wrap items-center gap-[0.45rem]">
       {#if githubProject && !viewingCheckoutPulls}
-        <span class="truncate font-[650] text-foreground" title={githubProject.repository.fullName}>
+        <span class="truncate text-[14px] font-[650] text-foreground" title={githubProject.repository.fullName}>
           {githubProject.repository.fullName}
         </span>
       {:else if activeProject}
         {@const project = activeProject}
-        <span class="max-w-[min(14rem,17vw)] truncate font-[650] text-foreground" title={project.name}>{project.name}</span>
+        <span class="max-w-[min(14rem,17vw)] truncate text-[14px] font-[650] text-foreground" title={project.name}>{project.name}</span>
         <div class="flex min-w-0 max-w-full items-center gap-1 [&>.ui-picker]:min-w-[4.25rem]">
           <WorktreePicker {project} checkout={activeCheckout} {checkoutLabel} {busy}
             onselect={path => { void run(() => openWorktree(path, project.id)); }} />
@@ -2008,73 +2056,69 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     </div>
   </div>
 
-  <div class="relative col-start-1 row-[2/-1] min-h-0 min-w-0 overflow-clip
-    after:pointer-events-none after:absolute after:inset-y-0 after:end-0 after:z-2 after:w-px after:bg-divider">
-    <aside id="projects" class="box-border grid h-full min-h-0 w-[max(100%,var(--projects-width))] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] bg-surface"
-      aria-label="Projects" inert={projectsCollapsed}>
-      <header class="workspace-sidebar-header font-bold">
-        <ProjectSearch projects={visibleProjects} activeProjectId={selectedProjectId} {checkoutLabel}
-          disabled={busy || projectsCollapsed || settingsOpen}
-          onopen={openSearchResult} />
-        <Picker id="add-project" label="Add Project" title="Add Project" iconOnly="quiet" actionMenu value=""
-          class="[&_.ui-picker-detail]:whitespace-normal" minMenuWidth={264} disabled={busy} bind:trigger={addProjectButton}
-          groups={[{ choices: addProjectOptions }]} onselect={chooseAddProject}>
-          {#snippet icon()}<Icon icon={plus} class="ui-icon" aria-hidden="true" />{/snippet}
-          {#snippet optionIcon(option)}
-            {@const icon = addProjectOptions.find(choice => choice.value === option.value)?.icon}
-            {#if icon}<Icon {icon} class="ui-icon text-muted" aria-hidden="true" />{/if}
-          {/snippet}
-        </Picker>
-      </header>
-      <div class="min-h-0 overflow-auto overscroll-none">
-        <ProjectList bind:this={projectList} projects={visibleProjects} {pinnedProjectIds} activeProjectId={selectedProjectId} {busy} {checkoutLabel}
-          onopen={project => void openProject(project)} onclose={project => void closeProject(project)} onpins={saveProjectPins} onrename={renameProject}
-          onremove={project => void removeProject(project)} />
-      </div>
-      <div>
-        <span class="sr-only" role="status">{projectAnnouncement}</span>
-        {#if projectUndo}
-          <div class="flex min-w-0 flex-wrap items-center justify-between gap-1 border-bs border-divider px-2 py-1">
-            <span class="min-w-0 wrap-anywhere text-[0.85rem] text-muted">{projectUndo.project.name} removed</span>
-            <Button bind:element={undoProjectButton} variant="text" aria-label="Undo project removal" disabled={busy}
-              onclick={() => void undoProjectRemoval()}>Undo</Button>
-          </div>
-        {/if}
-      </div>
-      <footer class="workspace-sidebar-footer relative z-2">
-        <div class="flex min-w-0 items-center gap-[0.3rem]">
-          <h1 class="m-0 text-[1rem]"><WorkspaceBrand /></h1>
-          {#if updateAction}
-            <Button variant="quiet" title={updateError || updateAction} aria-label={updateError ? `${ updateAction }. ${ updateError }` : updateAction}
-              class={["relative", updateError ? "text-removed-ink" : "text-accent"]}
-              disabled={updatePhase === "downloading" || updatePhase === "installing"
-                || ((updatePhase === "ready" || updatePhase === "restart") && (busy || checkingUpdate || checkingLocalUpdate))}
-              onclick={() => void applyAppUpdate()}>
-              <Icon icon={updatePhase === "available" ? downloadIcon : rotateCw}
-                class={["ui-icon", (updatePhase === "downloading" || updatePhase === "installing") && "motion-safe:animate-spin"]}
-                aria-hidden="true" />
-              {#if updatePhase === "downloading" && updatePercent !== null}
-                <span class="absolute inset-x-1 bottom-0.5 h-0.5 overflow-hidden rounded bg-divider" aria-hidden="true">
-                  <span class="block h-full rounded bg-accent" style:width={`${ updatePercent }%`}></span>
-                </span>
-              {/if}
-            </Button>
-          {/if}
-          <span class="sr-only" role="status">{updateError || (updatePhase === "downloading" ? "Downloading update" : updateAction)}</span>
+  <WorkspaceSidebar sidebar={projectSidebar}>
+    <header class="workspace-sidebar-header">
+      <ProjectSearch projects={visibleProjects} activeProjectId={selectedProjectId} {checkoutLabel}
+        disabled={busy || !projectSidebar.visible || settingsOpen}
+        onopen={openSearchResult} />
+      <Picker id="add-project" label="Add Project" title="Add Project" iconOnly="quiet" actionMenu value=""
+        class="[&_.ui-picker-detail]:whitespace-normal" minMenuWidth={264} disabled={busy} bind:trigger={addProjectButton}
+        groups={[{ choices: addProjectOptions }]} onselect={chooseAddProject}>
+        {#snippet icon()}<Icon icon={plus} class="ui-icon" aria-hidden="true" />{/snippet}
+        {#snippet optionIcon(option)}
+          {@const icon = addProjectOptions.find(choice => choice.value === option.value)?.icon}
+          {#if icon}<Icon {icon} class="ui-icon text-muted" aria-hidden="true" />{/if}
+        {/snippet}
+      </Picker>
+    </header>
+    <div class="min-h-0 flex-1 overflow-auto overscroll-none">
+      <ProjectList bind:this={projectList} projects={visibleProjects} {pinnedProjectIds} activeProjectId={selectedProjectId} {busy} {checkoutLabel}
+        onopen={project => void openProject(project)} onclose={project => void closeProject(project)} onpins={saveProjectPins} onrename={renameProject}
+        onremove={project => void removeProject(project)} />
+    </div>
+    <div>
+      <span class="sr-only" role="status">{projectAnnouncement}</span>
+      {#if projectUndo}
+        <div class="flex min-w-0 flex-wrap items-center justify-between gap-1 border-bs border-divider px-2 py-1">
+          <span class="min-w-0 wrap-anywhere text-[0.85rem] text-muted">{projectUndo.project.name} removed</span>
+          <Button bind:element={undoProjectButton} variant="text" aria-label="Undo project removal" disabled={busy}
+            onclick={() => void undoProjectRemoval()}>Undo</Button>
         </div>
-        <Button variant="quiet" class={[
-          "relative",
-          settingsAnnouncement && "after:absolute after:top-[0.12rem] after:right-[0.12rem] after:size-[0.35rem] after:rounded-full after:bg-removed-ink after:content-['']",
-        ]}
-          bind:element={settingsButton} title="Settings"
-          aria-label={settingsAnnouncement ? "Settings, error" : "Settings"}
-          disabled={updatePhase === "installing" || updatePhase === "restart"} onclick={() => openSettings()}>
-          <Icon icon={settingsIcon} class="ui-icon" aria-hidden="true" />
-        </Button>
-      </footer>
-    </aside>
-  </div>
-  {#if !projectsCollapsed}
+      {/if}
+    </div>
+    <footer class="workspace-sidebar-footer relative z-2">
+      <div class="flex min-w-0 items-center gap-[0.3rem]">
+        <h1 class="m-0 text-[1rem]"><WorkspaceBrand /></h1>
+        {#if updateAction}
+          <Button variant="quiet" title={updateError || updateAction} aria-label={updateError ? `${ updateAction }. ${ updateError }` : updateAction}
+            class={["relative", updateError ? "text-removed-ink" : "text-accent"]}
+            disabled={updatePhase === "downloading" || updatePhase === "installing"
+              || ((updatePhase === "ready" || updatePhase === "restart") && (busy || checkingUpdate || checkingLocalUpdate))}
+            onclick={() => void applyAppUpdate()}>
+            <Icon icon={updatePhase === "available" ? downloadIcon : rotateCw}
+              class={["ui-icon", (updatePhase === "downloading" || updatePhase === "installing") && "motion-safe:animate-spin"]}
+              aria-hidden="true" />
+            {#if updatePhase === "downloading" && updatePercent !== null}
+              <span class="absolute inset-x-1 bottom-0.5 h-0.5 overflow-hidden rounded bg-divider" aria-hidden="true">
+                <span class="block h-full rounded bg-accent" style:width={`${ updatePercent }%`}></span>
+              </span>
+            {/if}
+          </Button>
+        {/if}
+        <span class="sr-only" role="status">{updateError || (updatePhase === "downloading" ? "Downloading update" : updateAction)}</span>
+      </div>
+      <Button variant="quiet" class={[
+        "relative",
+        settingsAnnouncement && "after:absolute after:top-[0.12rem] after:right-[0.12rem] after:size-[0.35rem] after:rounded-full after:bg-removed-ink after:content-['']",
+      ]}
+        bind:element={settingsButton} title="Settings"
+        aria-label={settingsAnnouncement ? "Settings, error" : "Settings"}
+        disabled={updatePhase === "installing" || updatePhase === "restart"} onclick={() => openSettings()}>
+        <Icon icon={settingsIcon} class="ui-icon" aria-hidden="true" />
+      </Button>
+    </footer>
+  </WorkspaceSidebar>
+  {#if projectSidebar.docked}
     <SidebarResizer side="left" controls="projects" label="Projects sidebar width" width={projectsWidth}
       minWidth={projectsMinWidth} maxWidth={projectsMaxWidth} defaultWidth={projectsDefaultWidth}
       onresize={width => { preferredProjectsWidth = width; }} />
@@ -2093,7 +2137,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {@const active = githubProject === opened}
       {#key opened}
         <GitHubReview bind:this={pullReview} project={opened} account={githubConnection.account} {active}
-          collapsed={filesCollapsed} visible={active && !settingsOpen} {filesWidth}
+          sidebar={fileSidebar} visible={active && !settingsOpen} {filesWidth}
           {pullCatalogs} {fileSidebarLayout} layout={pullLayout} {theme} categoryVersion={pullCategoryVersion}
           mainCheckout={opened === checkoutPullReview ? mainCheckout : null}
           checkout={opened === checkoutPullReview ? activeCheckout || mainCheckout || "" : ""}
@@ -2110,7 +2154,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       <div class={[
         "grid min-h-0 min-w-0 flex-1 transition-[grid-template-columns] duration-260 ease-sidebar motion-reduce:transition-none",
         "has-[[data-resizing]]:transition-none",
-        filesCollapsed ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_var(--files-width)]",
+        !fileSidebar.docked ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_var(--files-width)]",
       ]} style:--files-width={`${ filesWidth }px`}>
         {#if files.length}
           {#key reviewSession}
@@ -2120,10 +2164,11 @@ function stageWorktreePatch(patch: WorktreePatch): void {
               onreview={toggleFileReviewed} onstage={stageWorktreePatch} bind:this={reviewStream} />
           {/key}
         {:else}
-          <div class="min-w-0 overflow-auto overscroll-none p-5">
+          <div class="min-w-0 overflow-auto overscroll-none px-5 pt-[12vh] text-center">
             {#if busy}
               <p class="m-0 text-muted">Loading review…</p>
             {:else if openReviewState}
+              <Icon icon={check} class="mx-auto mb-2 block size-6 text-added-ink" aria-hidden="true" />
               <h2 class="m-0 text-[1.1rem]">{worktreeReview ? "No uncommitted changes." : "No differences."}</h2>
             {:else if !error}
               <h2 class="m-0 text-[1.1rem]">
@@ -2135,45 +2180,60 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             {/if}
           </div>
         {/if}
-        <div class="col-start-2 row-start-1 flex min-h-0 min-w-0 justify-end overflow-clip">
-          <aside id="changed-files" class="box-border flex w-[max(100%,var(--files-width))] flex-none flex-col overflow-auto overscroll-none
-            border-s border-divider bg-surface" aria-label="File sidebar" inert={filesCollapsed}>
-            <ReviewTabs mode={reviewTab} supportsPulls={Boolean(activeProject?.githubRepository)} {busy}
-              onselect={mode => void selectReviewMode(mode)} />
-            {#if activeProject?.githubRepository}
-              <div id="review-panel-pulls" role="tabpanel" aria-labelledby="review-tab-pulls" hidden></div>
-            {/if}
-            <ReviewSelector tab={reviewTab} {revisions} {range} checkout={activeCheckout}
-              commit={selectedCommit} {commitHistory} {historyVersion} patches={worktreeReview}
-              onhistorypages={pages => {
-                if (commitHistory) commitHistory = {
-                  ...commitHistory,
-                  pages,
-                };
-              }}
-              {busy} oncompare={compare} oncommit={chooseCommit} />
-            <ReviewFilesHeader count={files.length} viewed={reviewedFileCount} {lineTotals}
-              status={files.length || review ? reviewStatus(files.length, reviewedFileCount) : ""} />
-            {#if files.length}
-              {#key reviewSession}
-                <ReviewFileTree layout={fileSidebarLayout} {groups} {paths} {files} worktree={worktreeReview} {patchSummaries}
-                  {sizeChange} selected={selectedIndex} viewed={viewedIndices} disabled={busy || comparisonUpdate === "branch_deleted"}
-                  onselect={jumpToFile} onreview={setFilesViewed} />
-              {/key}
-            {/if}
-          </aside>
-        </div>
+        <WorkspaceSidebar sidebar={fileSidebar}>
+          <ReviewTabs mode={reviewTab} supportsPulls={Boolean(activeProject?.githubRepository)} {busy}
+            onselect={mode => void selectReviewMode(mode)} />
+          {#if activeProject?.githubRepository}
+            <div id="review-panel-pulls" role="tabpanel" aria-labelledby="review-tab-pulls" hidden></div>
+          {/if}
+          <ReviewSelector tab={reviewTab} {revisions} {range} checkout={activeCheckout}
+            commit={selectedCommit} {commitHistory} {historyVersion} patches={worktreeReview}
+            onhistorypages={pages => {
+              if (commitHistory) commitHistory = {
+                ...commitHistory,
+                pages,
+              };
+            }}
+            {busy} oncompare={compare} oncommit={chooseCommit} />
+          {#key reviewSession}
+            <ReviewFiles layout={fileSidebarLayout} {groups} {paths} {files} worktree={worktreeReview} {patchSummaries}
+              {lineTotals} reviewedCount={reviewedFileCount} status={files.length || review ? reviewStatus(files.length, reviewedFileCount) : ""}
+              {sizeChange} selected={selectedIndex} viewed={viewedIndices} disabled={busy || comparisonUpdate === "branch_deleted"}
+              onselect={jumpToFile} onreview={setFilesViewed} />
+          {/key}
+        </WorkspaceSidebar>
         {@render resizeFiles()}
       </div>
     {:else if !githubProject}
-      <div class="p-5">
-        <h2 class="m-0 mbe-[0.35rem] text-[1.1rem]">Open a local checkout</h2>
-        <p class="m-0 text-muted">Add a checkout or select a project.</p>
+      <div class="mx-auto my-auto max-w-[26rem] px-6 pb-[10vh] text-center">
+        <img class="mb-3 size-14" src="/favicon.png" alt="" />
+        <h2 class="m-0 text-[20px] tracking-tight">Open a project</h2>
+        <p class="mt-2 mb-5 text-muted">Choose a local Git checkout or review a GitHub pull request without cloning.</p>
+        <div class="flex flex-wrap justify-center gap-2">
+          <Button variant="primary" disabled={busy} onclick={() => chooseAddProject("local")}>Open checkout</Button>
+          <Button disabled={busy} onclick={() => chooseAddProject("github")}>Add GitHub repository</Button>
+        </div>
       </div>
     {/if}
   </section>
   </main>
 </div>
+{#if showShortcuts}
+  <dialog aria-label="Keyboard shortcuts" bind:this={shortcutDialog} onclose={() => { showShortcuts = false; }}
+    class="m-auto w-80 rounded-2xl border border-divider bg-surface p-6 text-foreground backdrop:bg-black/25 backdrop:backdrop-blur-sm">
+    <header class="mb-3 flex items-center justify-between">
+      <h2 class="m-0 text-[17px] tracking-tight">Keyboard shortcuts</h2>
+      <Button variant="quiet" aria-label="Close shortcuts" onclick={() => shortcutDialog?.close()}>
+        <Icon icon={x} class="ui-icon" aria-hidden="true" />
+      </Button>
+    </header>
+    {#each shortcuts as [label, key] (key)}
+      <div class="flex items-center justify-between border-bs border-divider py-2">
+        {label} <kbd class="min-w-4 rounded-md border border-divider bg-field px-1.5 py-0.5 text-center">{key}</kbd>
+      </div>
+    {/each}
+  </dialog>
+{/if}
 {#if addProjectDialog}
   <ProjectAddDialog mode={addProjectDialog} account={githubConnection.account} {checkoutLabel}
     {projectForRepository} {checkoutForRepository} onadd={addGitHubProject} onclone={registration => void run(() => openRegistration(registration))}
@@ -2181,7 +2241,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     onexpired={() => githubConnection.expire()} />
 {/if}
 {#if settingsOpen}
-  <CategorySettings projects={checkoutProjects} {drafts} sidebarWidth={projectsWidth} initialSection={settingsSection} onback={closeSettings} onsaved={refreshReviewSettings}
+  <CategorySettings projects={checkoutProjects} {drafts} onshortcuts={() => { showShortcuts = true; }} initialSection={settingsSection} onback={closeSettings} onsaved={refreshReviewSettings}
     onsavefetchinterval={saveGitFetchInterval}>
     {#snippet github()}
       {#if githubConnection.device}
