@@ -19,7 +19,7 @@ interface Properties {
   files: ChangedFile[];
   worktree: WorktreePatch[] | null;
   patchSummaries: ReviewPatch[];
-  selected: number;
+  selected: number | null;
   viewed: ReadonlySet<number>;
   disabled: boolean;
   sizeChange(index: number): number | null;
@@ -125,6 +125,11 @@ function decoration(row: ReviewTreeRow): FileTreeRowDecoration | null {
     title: tooltip || text,
     parts,
   };
+}
+
+function selectedKey(data: ReviewTreeData): string | undefined {
+  if (selected === null) return;
+  return data.fileKeys[selected];
 }
 
 function setSelection(tree: FileTree, key: string | undefined): void {
@@ -244,7 +249,7 @@ $effect(() => {
     const data = reviewTreeData(groups, paths, layout);
     const itemHeight = layout === "flat" ? flatItemHeight : hierarchyItemHeight;
     const positions = new Map([...data.rows.keys()].map((key, index) => [key, index]));
-    const initial = data.fileKeys[selected];
+    const initial = selectedKey(data);
     const tree = new FileTree({
       paths                  : data.paths,
       sort                   : (left, right) => (positions.get(left.path) ?? 0) - (positions.get(right.path) ?? 0),
@@ -260,7 +265,7 @@ $effect(() => {
         gitStatusTitles: { untracked: "Conflicted" },
       },
       onSelectionChange() {
-        if (!syncingSelection) setSelection(tree, data.fileKeys[untrack(() => selected)]);
+        if (!syncingSelection) setSelection(tree, untrack(() => selectedKey(data)));
       },
     });
     tree.render({ containerWrapper: container });
@@ -313,7 +318,7 @@ $effect(() => {
 $effect(() => {
   if (!mounted) return;
   const { tree, data } = mounted;
-  const key = data.fileKeys[selected];
+  const key = selectedKey(data);
   setSelection(tree, key);
   if (key) {
     tree.scrollToPath(key, {

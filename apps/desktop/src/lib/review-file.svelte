@@ -1,5 +1,6 @@
 <script lang="ts" module>
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
+import type { ReviewPatch } from "./patch.js";
 import type { ChangedFile, Comparison, WorktreePatch } from "./revisions.js";
 
 interface ReviewEntry {
@@ -10,6 +11,8 @@ interface ReviewEntry {
   category: string | null | undefined;
   reviewed: boolean;
   collapsed: boolean;
+  document: ReviewPatch["document"];
+  previewing: boolean;
 }
 
 interface ReviewSlots {
@@ -32,6 +35,7 @@ import copy from "@iconify-icons/lucide/copy";
 import externalLink from "@iconify-icons/lucide/external-link";
 import { createFileTreeIconResolver } from "@pierre/trees";
 import { generatedCategory } from "./category-settings.js";
+import DocumentPreview from "./document-preview.svelte";
 import {
   type FileDetails, type FileDetailsSource, type FilePreview, type GitHubFileReview, fileDetailsSource, fileName,
   fileSizeChange, openReviewImage,
@@ -58,7 +62,7 @@ interface Properties {
   position: "first" | "middle" | "last";
   host: HTMLElement;
   slots: ReviewSlots;
-  readPreview(source: FileDetailsSource): FilePreview;
+  readPreview(source: FileDetailsSource, text?: boolean): FilePreview;
   checkout: string;
   comparison: Comparison | null;
   github?: GitHubFileReview | undefined;
@@ -70,6 +74,7 @@ interface Properties {
   sizeChange: number | null;
   modes: string;
   busy: boolean;
+  onpreview(): void;
   ontoggle(): void;
   onreview(index: number): void;
   onstage(patch: WorktreePatch): void;
@@ -77,7 +82,7 @@ interface Properties {
 
 const {
   entry, position, host, slots, readPreview, checkout, comparison, github, binary, sizeChange, modes, busy,
-  ontoggle, onreview, onstage, diffLayout, imageLayoutOverride, theme, onimagelayout,
+  onpreview, ontoggle, onreview, onstage, diffLayout, imageLayoutOverride, theme, onimagelayout,
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
 const name = $derived(fileName(file.path));
@@ -86,13 +91,14 @@ const fileIcon = $derived(resolveIcon("file-tree-icon-file", file.path));
 let details = $state.raw<FileDetails | null>(null);
 let detailsError = $state("");
 let viewerError = $state("");
-let copyStatus = $state("");
+let copyStatus = $state<"copied" | "failed" | null>(null);
+const copyMessage = $derived(copyStatus && (copyStatus === "copied" ? "Path copied" : "Could not copy path"));
 const copyFeedbackDuration = 1800;
 
 $effect(() => {
   if (!copyStatus) return;
   const timer = globalThis.setTimeout(() => {
-    copyStatus = "";
+    copyStatus = null;
   }, copyFeedbackDuration);
   return () => globalThis.clearTimeout(timer);
 });
@@ -100,9 +106,9 @@ $effect(() => {
 async function copyPath(): Promise<void> {
   try {
     await globalThis.navigator.clipboard.writeText(file.path);
-    copyStatus = "Path copied";
+    copyStatus = "copied";
   } catch {
-    copyStatus = "Could not copy path";
+    copyStatus = "failed";
   }
 }
 
@@ -125,17 +131,18 @@ $effect(() => {
   host.setAttribute("role", "group");
   host.setAttribute("aria-label", file.path);
   host.dataset.reviewPosition = position;
+  host.toggleAttribute("data-inline-preview", binary || entry.previewing);
 });
 
 $effect(() => {
   details = null;
   detailsError = "";
   if (collapsed) return;
-  if (!binary && file.patch) return;
+  if (!entry.previewing && !binary && file.patch) return;
   if (!source) return;
 
   viewerError = "";
-  const preview = readPreview(source);
+  const preview = readPreview(source, Boolean(entry.document));
   if (!(preview instanceof Promise)) {
     details = preview;
     return;
@@ -146,7 +153,9 @@ $effect(() => {
     (result) => {
       if (!current) return;
       details = result;
-      if (!result && source.kind === "github") detailsError = "Diff unavailable from GitHub";
+      if (result) return;
+
+      detailsError = source.kind === "github" ? "Diff unavailable from GitHub" : "File preview unavailable";
     },
     (error: unknown) => {
       if (current) detailsError = githubError(error);
@@ -155,6 +164,15 @@ $effect(() => {
   return () => {
     current = false;
   };
+});
+
+// A newly measured preview can extend past the old end of the virtual scroll area.
+$effect(() => {
+  if (!entry.previewing || collapsed || !details) return;
+  const frame = globalThis.requestAnimationFrame(() => {
+    if (slots.metadata.contains(host.ownerDocument.activeElement)) host.scrollIntoView({ block: "nearest" });
+  });
+  return () => globalThis.cancelAnimationFrame(frame);
 });
 
 async function openImage(layout: ImageLayout, side: ImageSide): Promise<void> {
@@ -199,11 +217,14 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     </svg>
   </div>
 
-  <div class="flex flex-wrap items-center gap-2 text-foreground [--ui-control-height:28px]" use:portal={slots.metadata}>
+  <div class="flex flex-wrap items-center gap-2 text-foreground" use:portal={slots.metadata}>
     {#if delta !== null}<FileSizeChange {delta} />{/if}
     {#snippet badge(text: string)}
       <span class="rounded-[5px] border border-divider px-[0.38rem] py-[0.15rem] text-[0.75rem]">{text}</span>
     {/snippet}
+    {#if entry.document && source}
+      <Button class="text-[12px]" data-preview-toggle onclick={onpreview}>{entry.previewing ? "Source" : "Preview"}</Button>
+    {/if}
     {#if imagePair}
       <Picker id={"image-layout-" + index} label="Image layout" value={imageLayout} groups={imageLayoutChoices} portalMenu
         onselect={value => onimagelayout(value as ImageLayout)} />
@@ -228,17 +249,23 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
       <Button class="text-[0.85rem] whitespace-nowrap" onclick={() => onstage(unstaged)}
         disabled={busy || !unstaged.reviewed || unstaged.status === "U"}>Stage file</Button>
     {/if}
-    <Button variant="quiet" class="copy-path text-muted" title={copyStatus || "Copy file path"}
+    <Button variant="quiet" class="copy-path text-muted" title={copyMessage || "Copy file path"}
       aria-label="Copy file path" onclick={copyPath}>
-      <Icon icon={copyStatus === "Path copied" ? check : copy} class="size-[14px]" aria-hidden="true" />
+      <Icon icon={copyStatus === "copied" ? check : copy} class="size-[14px]" aria-hidden="true" />
     </Button>
-    <span role="status" class={copyStatus && copyStatus !== "Path copied" ? "text-removed-ink" : "sr-only"}>{copyStatus}</span>
+    <span role="status" class={copyStatus === "failed" ? "text-removed-ink" : "sr-only"}>{copyMessage}</span>
   </div>
 
   <div class="text-foreground" use:portal={slots.body}>
     {#if !collapsed}
       {#if modes}<pre class="m-0 p-2 font-diff text-muted" aria-label="File mode change">{modes}</pre>{/if}
-      {#if binary && details}
+      {#if entry.document && entry.previewing}
+        {#if details}
+          <DocumentPreview format={entry.document} {name} text={file.status === "D" ? details.before?.text : details.after?.text} />
+        {:else if !detailsError}
+          <p class="p-3 text-muted" role="status">Loading preview…</p>
+        {/if}
+      {:else if binary && details}
         <FilePreviews {details} layout={imageLayout} side={imageSide} bind:reveal onside={side => { selectedSide = side; }}
           onopen={(next, side) => { void openImage(next, side); }} />
         {#if viewerError}<p class="m-0 px-3 pb-3 text-removed-ink" role="alert">{viewerError}</p>{/if}

@@ -32,6 +32,7 @@ class Sidebar {
   }
 
   public get action(): string {
+    if (this.floating && !this.compact) return `Pin ${ this.label } sidebar`;
     return `${ this.visible ? "Collapse" : "Open" } ${ this.label } sidebar`;
   }
 

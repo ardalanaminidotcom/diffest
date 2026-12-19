@@ -30,6 +30,7 @@ import { type FileDetails, fileDetailsSource, fileSizeChange } from "../lib/file
 import { reviewFileOrder, samePaths } from "../lib/file-hierarchy.js";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { GitHubConnection } from "../lib/github-connection.svelte.js";
+import GitHubIndicator from "../lib/github-indicator.svelte";
 import {
   removeOtherAccountSnapshots, removeProjectSnapshots, saveCheckoutPulls,
   savePullLayout, savedCheckoutPulls, savedPullLayout,
@@ -617,7 +618,7 @@ function openSettings(section: "general" | "github" = "general"): void {
 function shortcut(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey
     || settingsOpen || addProjectDialog || showShortcuts) return;
-  const input = "input, textarea, select, [contenteditable], [role=menu], [role=listbox], [role=dialog], .ui-picker";
+  const input = "input,textarea,select,dialog,[contenteditable],[role=menu],[role=listbox],[role=dialog],.ui-picker";
   if (event.composedPath().some(node => node instanceof globalThis.Element && node.matches(input))) return;
 
   const { key } = event;
@@ -1974,9 +1975,11 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <span class="truncate text-[14px] font-[650] text-foreground" title={githubProject.repository.fullName}>
           {githubProject.repository.fullName}
         </span>
+        {#if !projectSidebar.docked}<GitHubIndicator repository={githubProject.repository.fullName} />{/if}
       {:else if activeProject}
         {@const project = activeProject}
         <span class="max-w-[min(14rem,17vw)] truncate text-[14px] font-[650] text-foreground" title={project.name}>{project.name}</span>
+        {#if !projectSidebar.docked}<GitHubIndicator repository={project.githubRepository?.fullName} />{/if}
         <div class="flex min-w-0 max-w-full items-center gap-1 [&>.ui-picker]:min-w-[4.25rem]">
           <WorktreePicker {project} checkout={activeCheckout} {checkoutLabel} {busy}
             onselect={path => { void run(() => openWorktree(path, project.id)); }} />

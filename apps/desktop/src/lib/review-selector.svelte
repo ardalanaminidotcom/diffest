@@ -1,7 +1,7 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
-import arrowDown from "@iconify-icons/lucide/arrow-down";
+import arrowUpDown from "@iconify-icons/lucide/arrow-up-down";
 import check from "@iconify-icons/lucide/check";
 import CommitHistory from "./commit-history.svelte";
 import {
@@ -13,6 +13,7 @@ import {
   type WorktreePatch,
   rangeBranchChoices,
 } from "./revisions.js";
+import Button from "./ui/button.svelte";
 import Picker from "./ui/picker.svelte";
 
 interface Properties {
@@ -62,15 +63,18 @@ function branchLabel(value: string): string {
   </div>
 
   <div id="review-panel-range" role="tabpanel" aria-labelledby="review-tab-range" hidden={tab !== "range"}>
-    <div class="relative grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-[0.45rem] gap-y-[0.32rem] text-[0.9rem]">
+    <div class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-[0.45rem] gap-y-[0.32rem] text-[0.9rem]">
       <label for="target" class="justify-self-center text-muted">Target</label>
       <Picker id="target" label="Target" value={target} groups={branches} disabled={busy || !branches.length}
         placeholder={branchLabel(target)} onselect={value => changeBranch(value, "target")} />
-      <Icon icon={arrowDown} class="ui-icon pointer-events-none absolute inset-x-0 top-1/2 col-start-1 col-end-2 mx-auto size-3 -translate-y-1/2 text-muted"
-        aria-hidden="true" />
       <label for="base" class="justify-self-center text-muted">Source</label>
       <Picker id="base" label="Source" value={base} groups={branches} disabled={busy || !branches.length}
         placeholder={branchLabel(base)} onselect={value => changeBranch(value, "base")} />
+      <Button variant="quiet" class="col-start-3 row-span-2 row-start-1 text-muted" title="Swap source and target"
+        aria-label="Swap source and target" disabled={busy || !base || !target || base === target}
+        onclick={() => oncompare({ ...range, base: target, target: base })}>
+        <Icon icon={arrowUpDown} class="ui-icon" aria-hidden="true" />
+      </Button>
     </div>
     <label class="mt-[0.45rem] flex items-center gap-[0.35rem] text-[0.9rem]">
       <span class="ui-checkbox-control">

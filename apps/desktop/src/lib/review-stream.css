@@ -23,3 +23,8 @@
   --syntax: light-dark(var(--diffs-token-light, var(--diffs-light)), var(--diffs-token-dark, var(--diffs-dark)));
   color: color-mix(in srgb, var(--syntax) 68%, var(--ui-foreground));
 }
+
+/* Keep Pierre's empty placeholder line measurable while its annotation displays a preview. */
+:host([data-inline-preview]) [data-code] { grid-template-columns: 0 minmax(0, 1fr); }
+:host([data-inline-preview]) [data-gutter] { visibility: hidden; }
+:host([data-inline-preview]) :is([data-line], [data-column-number]) { height: 1px; visibility: hidden; }

@@ -65,7 +65,7 @@ async function toggleSearch(): Promise<void> {
       </span>
     {/if}
     {#if count}
-      <div class="-me-1 flex gap-0.5 text-muted [--ui-control-height:28px] [--ui-icon-size:15px]">
+      <div class="-me-1 flex gap-0.5 text-muted [--ui-icon-size:15px]">
         <Button variant="quiet" title="Search files" aria-label="Search files" aria-expanded={searching}
           bind:element={searchButton} onclick={toggleSearch}><Icon icon={search} class="ui-icon" aria-hidden="true" /></Button>
         <Button variant="quiet" aria-label="Unreviewed only" title={unreviewed ? "Show all files" : "Show unreviewed files"}

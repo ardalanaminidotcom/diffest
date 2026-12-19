@@ -934,7 +934,7 @@ export async function refresh(): Promise<void> {
     {/if}
     {#key review?.id}
       <ReviewFiles layout={fileSidebarLayout} {groups} {paths} {files} worktree={null} {lineTotals} status={progress}
-        patchSummaries={patches} sizeChange={() => null} {selected} {viewed} disabled={loadingReview || outdated}
+        patchSummaries={patches} sizeChange={() => null} selected={panel === "diff" ? selected : null} {viewed} disabled={loadingReview || outdated}
         onselect={index => void jumpToFile(index)} onreview={mark}>
         {#if showViewedSyncError}
           <div class="mt-2 grid gap-1 border-bs border-divider pt-2 text-[0.85rem]">

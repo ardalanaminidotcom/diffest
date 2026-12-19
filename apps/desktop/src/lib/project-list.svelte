@@ -5,7 +5,6 @@ import arrowUp from "@iconify-icons/lucide/arrow-up";
 import bookOpen from "@iconify-icons/lucide/book-open";
 import compass from "@iconify-icons/lucide/compass";
 import ellipsis from "@iconify-icons/lucide/ellipsis";
-import githubIcon from "@iconify-icons/lucide/github";
 import gripVertical from "@iconify-icons/lucide/grip-vertical";
 import layers from "@iconify-icons/lucide/layers";
 import mapIcon from "@iconify-icons/lucide/map";
@@ -18,6 +17,7 @@ import trash from "@iconify-icons/lucide/trash-2";
 import wind from "@iconify-icons/lucide/wind";
 import x from "@iconify-icons/lucide/x";
 import { tick } from "svelte";
+import GitHubIndicator from "./github-indicator.svelte";
 import { type Project, canOpenProject } from "./revisions.js";
 import Button from "./ui/button.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
@@ -48,13 +48,13 @@ const {
 
 // The persisted ID keeps a project's visual identity stable across renames and reordering.
 const symbols = [
-  [mountain, "#3672d5"],
-  [layers, "#815ccb"],
-  [compass, "#168973"],
-  [mapIcon, "#cb703c"],
-  [wind, "#3688ba"],
-  [terminal, "#495060"],
-  [bookOpen, "#aa5177"],
+  [mountain, "var(--ui-project-blue)"],
+  [layers, "var(--ui-project-violet)"],
+  [compass, "var(--ui-project-green)"],
+  [mapIcon, "var(--ui-project-orange)"],
+  [wind, "var(--ui-project-sky)"],
+  [terminal, "var(--ui-project-slate)"],
+  [bookOpen, "var(--ui-project-rose)"],
 ] as const;
 const pinned = $derived(pinnedProjectIds.flatMap((id) => {
   const project = projects.find(item => item.id === id);
@@ -332,11 +332,7 @@ export { focusActions, focusProject };
               <Icon icon={actionIcons[choice.value as keyof typeof actionIcons]} class="ui-icon" aria-hidden="true" />
             {/snippet}
           </Picker>
-          {#if repository}
-            <span role="img" aria-label="GitHub repository" title={repository} class="github-indicator grid place-items-center text-muted">
-              <Icon icon={githubIcon} class="block size-[15px]" aria-hidden="true" />
-            </span>
-          {/if}
+          <GitHubIndicator {repository} />
         {/if}
       </div>
       {#if project.worktreeError}
@@ -367,13 +363,13 @@ export { focusActions, focusProject };
 
 <style>
   .project-row {
-    grid-template-columns: minmax(0, 1fr) 26px;
-    grid-template-rows: 24px 17px;
-    padding: 4px 5px 8px 0;
+    grid-template-columns: minmax(0, 1fr) var(--ui-control-height);
+    grid-template-rows: 28px 17px;
+    padding: 2px 2px 6px 0;
   }
   .project-row:hover { background: color-mix(in srgb, var(--ui-foreground) 6%, transparent); }
   .project-row.selected { background: color-mix(in srgb, var(--ui-fill) 17%, transparent); }
-  .selected .github-indicator, .selected strong { color: color-mix(in srgb, var(--ui-accent) 85%, var(--ui-foreground)); }
+  .selected :global(.github-indicator), .selected strong { color: color-mix(in srgb, var(--ui-accent) 85%, var(--ui-foreground)); }
   .project-row.editing { display: block; padding: 0 2px 0 0; }
 
   .project-row :global(.project-open) {
@@ -381,7 +377,7 @@ export { focusActions, focusProject };
     align-items: center;
     gap: 10px;
     grid-area: 1 / 1 / -1 / 2;
-    margin: -4px 0 -8px;
+    margin: -2px 0 -6px;
     padding: 0 0 0 9px;
     background: transparent;
     border-color: transparent;
@@ -394,9 +390,9 @@ export { focusActions, focusProject };
     width: 27px;
     height: 27px;
     border-radius: 28%;
-    color: white;
-    background: linear-gradient(160deg, color-mix(in srgb, var(--symbol-color), white 14%), var(--symbol-color));
-    box-shadow: inset 0 1px 1px #fff2, 0 1px 2px #1d294323;
+    color: var(--ui-symbol-ink);
+    background: linear-gradient(160deg, color-mix(in srgb, var(--symbol-color), var(--ui-symbol-ink) 14%), var(--symbol-color));
+    box-shadow: var(--ui-symbol-shadow);
   }
 
   .project-row :global(.project-grip) {
@@ -408,8 +404,8 @@ export { focusActions, focusProject };
     opacity: 0;
   }
   .project-row :global(.project-grip:is(:hover, :focus-visible, :active)) { opacity: 1; background: var(--ui-hover); }
-  .project-row :global(.project-actions) { grid-area: 1 / 2; align-self: center; --ui-control-height: 26px; }
-  .github-indicator { grid-area: 2 / 2; }
+  .project-row :global(.project-actions) { grid-area: 1 / 2; align-self: center; }
+  .project-row > :global(.github-indicator) { grid-area: 2 / 2; }
   @media (hover: hover) {
     .project-row:not(:hover, :focus-within, .selected) :global(.project-actions > button) { opacity: 0; }
   }

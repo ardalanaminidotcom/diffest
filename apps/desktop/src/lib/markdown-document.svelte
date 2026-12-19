@@ -7,6 +7,8 @@ import Button from "./ui/button.svelte";
 interface Properties {
   source: string;
 
+  fileName?: string;
+
   baseUrl?: string;
 
   resolveImage?(source: string): string | null;
@@ -14,7 +16,7 @@ interface Properties {
   findReferences?: FindMarkdownReferences;
 }
 
-const { source, baseUrl, resolveImage, findReferences }: Properties = $props();
+const { source, fileName, baseUrl, resolveImage, findReferences }: Properties = $props();
 let showSource = $state(false);
 let linkError = $state("");
 const rendered = $derived(renderMarkdown(source, baseUrl, findReferences));
@@ -56,13 +58,15 @@ function showDocument(element: HTMLElement): () => void {
 }
 </script>
 
-<section class="mt-3 text-[14px]" aria-label="Description">
-  <div class="flex items-center justify-between gap-2">
-    <h3 class="m-0 text-[0.9rem]">Description</h3>
-    <Button variant="text" aria-pressed={showSource} onclick={() => { showSource = !showSource; }}>
-      {showSource ? "Show preview" : "Markdown source"}
-    </Button>
-  </div>
+<section class="text-[14px]" class:mt-3={!fileName} aria-label={fileName ?? "Description"}>
+  {#if !fileName}
+    <div class="flex items-center justify-between gap-2">
+      <h3 class="m-0 text-[0.9rem]">Description</h3>
+      <Button variant="text" aria-pressed={showSource} onclick={() => { showSource = !showSource; }}>
+        {showSource ? "Show preview" : "Markdown source"}
+      </Button>
+    </div>
+  {/if}
   <div class="markdown-document mt-1 min-w-0 wrap-anywhere" class:whitespace-pre-wrap={rendered === null}
     hidden={showSource} {@attach showDocument}></div>
   {#if showSource}<pre class="markdown-source mt-1" aria-label="Markdown source">{source}</pre>{/if}
