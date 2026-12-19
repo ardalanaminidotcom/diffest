@@ -359,7 +359,7 @@ $effect(() => {
 });
 </script>
 
-<nav aria-label="Changed files" class="relative isolate min-h-24 flex-1">
+<nav aria-label="Changed files" class="relative isolate mb-[8px] min-h-24 flex-1">
   <div bind:this={host} class="review-tree-host absolute inset-0 isolate" data-review-tree></div>
   <div bind:this={viewedLayer} class="pointer-events-none absolute inset-0 z-1 overflow-clip" role="group"
     aria-label="Mark files and groups as viewed">

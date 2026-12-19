@@ -45,7 +45,10 @@
 [data-review-kind="subcategory"] > [data-item-section="content"] { color: var(--ui-muted); }
 [data-type="item"]:hover { background-color: var(--ui-hover); }
 [data-type="item"][data-item-selected] { background-color: var(--ui-selection); color: var(--ui-accent); font-weight: 630; }
-[data-file-tree-virtualized-scroll] { --trees-scrollbar-thumb-current: var(--trees-scrollbar-thumb); }
+[data-file-tree-virtualized-scroll] {
+  --trees-scrollbar-thumb-current: var(--trees-scrollbar-thumb);
+  overscroll-behavior-y: none;
+}
 [data-item-section="spacing-item"] { opacity: 0.6; }
 [data-review-kind="folder"] > [data-item-section="icon"] { color: var(--ui-muted); }
 @media (prefers-reduced-motion: no-preference) {

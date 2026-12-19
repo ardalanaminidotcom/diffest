@@ -3,12 +3,7 @@
 import type { ImageLayout } from "./image-viewer.js";
 import type { ChangedFile, Comparison, DiffLayout, WorktreePatch } from "./revisions.js";
 import type { Theme } from "./theme.js";
-import {
-  type CodeViewItem,
-  type CodeViewOptions,
-  CodeView,
-  DEFAULT_CODE_VIEW_FILE_METRICS,
-} from "@pierre/diffs";
+import { type CodeViewItem, type CodeViewOptions, CodeView } from "@pierre/diffs";
 import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
@@ -83,9 +78,9 @@ let preserveViewedLayout = false;
 let activeFileSyncQueued = false;
 const activeFileViewportFraction = 0.2;
 const streamLayout = {
-  gap          : 0,
+  gap          : 10,
   paddingTop   : 0,
-  paddingBottom: 0,
+  paddingBottom: 10,
 };
 
 function fileId(index: number): string {
@@ -390,11 +385,7 @@ onMount(() => {
   const fileStyles = new globalThis.CSSStyleSheet();
   fileStyles.replaceSync(streamStyles);
   const options: CodeViewOptions<undefined, undefined> = {
-    // Include the 5px of padding and divider space on either side of the file.
-    itemMetrics         : {
-      diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 10,
-      lineHeight      : 22,
-    },
+    itemMetrics         : { lineHeight: 22 },
     layout              : streamLayout,
     overflow            : "wrap",
     diffIndicators      : "classic",

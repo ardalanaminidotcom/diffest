@@ -1,7 +1,7 @@
 /* Applied inside each virtualized Pierre diff with a shared constructable stylesheet. */
 [data-diffs-header] {
   background: var(--ui-surface);
-  box-shadow: 0 -5px var(--ui-surface), inset 0 -1px var(--ui-divider);
+  box-shadow: inset 0 -1px var(--ui-divider);
   padding-inline: 8px 12px;
   min-height: 44px;
   font-size: 13.5px;

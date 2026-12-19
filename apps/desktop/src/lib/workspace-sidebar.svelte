@@ -83,6 +83,7 @@ onDestroy(() => sidebar.dismiss());
   #changed-files {
     width: var(--files-width);
     overflow: auto;
+    overscroll-behavior-y: none;
     border-left: 1px solid var(--ui-divider);
     background: var(--ui-surface);
   }
