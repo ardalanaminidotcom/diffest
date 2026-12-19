@@ -316,7 +316,7 @@ export { focusActions, focusProject };
             <span class="symbol" style:--symbol-color={color}>
               <Icon icon={symbol} class="block size-[17px]" aria-hidden="true" />
             </span>
-            <span class="min-w-0">
+            <span class={["min-w-0 leading-[22px]", detail && "pt-[3px]"]}>
               <strong class="block truncate">{project.name}</strong>
               {#if detail}<small class="block truncate text-[11px] text-muted">{detail}</small>{/if}
             </span>
@@ -363,9 +363,10 @@ export { focusActions, focusProject };
 
 <style>
   .project-row {
+    /* Center the menu and GitHub mark on the two text lines at 17px and 39px. */
     grid-template-columns: minmax(0, 1fr) var(--ui-control-height);
-    grid-template-rows: var(--ui-control-height) 17px;
-    padding: 1px 1px 3px 0;
+    grid-template-rows: var(--ui-control-height) 14px 7px;
+    padding-right: 1px;
   }
   .project-row:hover { background: color-mix(in srgb, var(--ui-foreground) 6%, transparent); }
   .project-row.selected { background: color-mix(in srgb, var(--ui-fill) 17%, transparent); }
@@ -377,7 +378,6 @@ export { focusActions, focusProject };
     align-items: center;
     gap: 10px;
     grid-area: 1 / 1 / -1 / 2;
-    margin: -1px 0 -3px;
     padding: 0 0 0 9px;
     background: transparent;
     border-color: transparent;
@@ -409,6 +409,7 @@ export { focusActions, focusProject };
   .project-row :global(.project-actions > button) {
     position: relative;
     isolation: isolate;
+    padding-top: 2px;
     border: 0;
     border-radius: 0;
     background: transparent;
@@ -417,7 +418,7 @@ export { focusActions, focusProject };
   .project-row :global(.project-actions > button)::before {
     content: "";
     position: absolute;
-    inset: 3px;
+    inset: 6px 3px 4px;
     z-index: -1;
     border-radius: 6px;
   }
@@ -431,6 +432,7 @@ export { focusActions, focusProject };
     background-color: color-mix(in srgb, var(--ui-foreground) 14%, transparent);
   }
   .project-row > :global(.github-indicator) { grid-area: 2 / 2; }
+  .project-row > :global(.github-indicator svg) { width: 14px; height: 14px; }
   @media (hover: hover) {
     .project-row:not(:hover, :focus-within, .selected) :global(.project-actions > button) { opacity: 0; }
   }
