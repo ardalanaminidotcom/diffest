@@ -412,7 +412,7 @@ export { focusActions, focusProject };
     border: 0;
     border-radius: 0;
     background: transparent;
-    outline-offset: -3px;
+    outline: none;
   }
   .project-row :global(.project-actions > button)::before {
     content: "";
@@ -420,6 +420,9 @@ export { focusActions, focusProject };
     inset: 3px;
     z-index: -1;
     border-radius: 6px;
+  }
+  .project-row :global(.project-actions > button:focus-visible)::before {
+    outline: 2px solid var(--ui-accent);
   }
   .project-row :global(.project-actions > button[aria-disabled="false"]:is(:hover, :focus-visible))::before {
     background-color: color-mix(in srgb, var(--ui-foreground) 9%, transparent);
