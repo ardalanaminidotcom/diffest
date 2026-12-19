@@ -3792,6 +3792,93 @@ it("keeps the picker search and cached PRs while manually reloading the list", a
   expect(githubCommands.mock.calls.filter(([command]) => command === "github_open_pull")).toHaveLength(1);
 });
 
+it("expands the pinned rename from a private fork and keeps the patch if context is missing", async () => {
+  const checkout = {
+    ...project,
+    githubRepository: { fullName: githubRepository.fullName },
+  };
+  const headRepository = {
+    ...otherGithubRepository,
+    fullName: "contributor/widgets",
+  };
+  const shaLength = 40;
+  const mergeBase = "1".repeat(shaLength);
+  const revision = {
+    base: "2".repeat(shaLength),
+    head: "3".repeat(shaLength),
+  };
+  const file = {
+    path        : "src/now.ts",
+    previousPath: "src/then.ts",
+    status      : "R",
+    patch       : "@@ -4,2 +4,2 @@\n  */\n-export const value = 1;\n+export const value = 2;",
+    additions   : 1,
+    deletions   : 1,
+  };
+  const before = "/*\n * expanded comment\n * unchanged\n */\nexport const value = 1;\n";
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [checkout];
+    if (command === "open_worktree") return revisions;
+    return null;
+  });
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repository") return githubRepository;
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull" && parameters.checkout === main.path) {
+      return {
+        ...githubReview,
+        revision,
+        headRepository,
+        mergeBase,
+        files: [
+          file,
+          {
+            ...file,
+            path        : "other.ts",
+            previousPath: null,
+            status      : "M",
+          },
+        ],
+        changedFiles: 2,
+      };
+    }
+    if (command === "github_read_file" && parameters.text) {
+      const { source } = parameters;
+      if (source.path === "other.ts") throw new Error("Missing blob");
+      if (parameters.checkout === main.path && source.mergeBase === mergeBase
+        && source.revision.head === revision.head && source.headRepository.id === headRepository.id) {
+        return {
+          before: {
+            path: source.previousPath,
+            text: source.previousPath === file.previousPath ? before : null,
+          },
+          after: {
+            path: source.path,
+            text: before.replace("1;", "2;"),
+          },
+        };
+      }
+    }
+    return null;
+  });
+
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow)).then(row => row.click());
+  await vi.waitFor(() => element(target, "#review-tab-pulls")).then(tab => tab.click());
+  await chooseGitHubPull(target, githubPull.number);
+  await vi.waitFor(() => element(target, "#pr-diff-tab")).then(tab => tab.click());
+  await vi.waitFor(() => {
+    const pane = diffPanes(element(target, "#file-review-0")).at(0);
+    if (!pane) throw new Error("Missing renamed file");
+    element(pane, "[data-expand-button]").click();
+  });
+  await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("expanded comment"));
+  expect(displayedPatch(target, "#file-review-1")).toContain("export const value = 2;");
+  expect(element(target, "#file-review-1").textContent).toContain("Full file context unavailable");
+  expect(element(target, "#file-review-0").textContent).not.toContain("unavailable");
+});
+
 it("opens grouped GitHub pull requests from a checkout and returns to its local review", async () => {
   const checkout = {
     ...project,
@@ -3874,6 +3961,55 @@ it("opens grouped GitHub pull requests from a checkout and returns to its local 
   expect(element(target, pullsTab).getAttribute("aria-selected")).toBe("true");
   expect(target.textContent).toContain(githubReview.description);
   expect(githubCommands.mock.calls.filter(([command]) => command === "github_open_pull")).toHaveLength(1);
+});
+
+it("asks which repository to review when a checkout has multiple distinct GitHub remotes", async () => {
+  const checkout = {
+    ...project,
+    githubRepository: { fullName: "fork/widgets" },
+    githubRemotes   : [
+      {
+        name    : "origin",
+        fullName: "fork/widgets",
+      },
+      {
+        name    : "mirror",
+        fullName: "FORK/Widgets",
+      },
+      {
+        name    : "upstream",
+        fullName: githubRepository.fullName,
+      },
+    ],
+  };
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [checkout];
+    if (command === "open_worktree") return revisions;
+    return null;
+  });
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repository" && parameters.fullName === githubRepository.fullName) return githubRepository;
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    return null;
+  });
+
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow)).then(row => row.click());
+  await vi.waitFor(() => element(target, "#review-tab-pulls")).then(tab => tab.click());
+  const dialog = await vi.waitFor(() => element(target, "dialog[open]"));
+  expect(dialog.textContent).toContain("fork/widgets");
+  expect(dialog.textContent).not.toContain("FORK/Widgets");
+  expect(githubCommands).not.toHaveBeenCalledWith("github_repository", expect.anything());
+  githubButton(dialog, githubRepository.fullName).click();
+  const pulls = await openPullPicker(target);
+  expect(pulls.textContent).toContain(githubPull.title);
+
+  const reopened = render();
+  await vi.waitFor(() => {
+    expect(element(reopened, "#pull-repository-picker").textContent).toContain(githubRepository.fullName);
+  });
+  expect(reopened.querySelector("dialog[open]")).toBeNull();
 });
 
 it("defaults a fork's PRs to its configured parent and remembers an explicit remote", async () => {

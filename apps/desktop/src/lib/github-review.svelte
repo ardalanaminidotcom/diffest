@@ -529,6 +529,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
   try {
     const response = await invoke<GitHubReview & Pick<GitHubPullUpdate, "syncError">>("github_open_pull", {
       ...scope,
+      checkout,
       number: next,
     });
     const { syncError: viewedError, ...opened } = response;

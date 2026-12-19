@@ -59,6 +59,7 @@ interface Properties {
   checkout: string;
   comparison: Comparison | null;
   github?: GitHubFileReview | undefined;
+  contextUnavailable?: boolean;
   binary: boolean;
   diffLayout: DiffLayout;
   imageLayoutOverride?: ImageLayout | undefined;
@@ -73,7 +74,8 @@ interface Properties {
 }
 
 const {
-  entry, position, host, slots, readPreview, checkout, comparison, github, binary, sizeChange, modes, busy,
+  entry, position, host, slots, readPreview, checkout, comparison, github, contextUnavailable,
+  binary, sizeChange, modes, busy,
   ontoggle, onreview, onstage, diffLayout, imageLayoutOverride, theme, onimagelayout,
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
@@ -188,6 +190,7 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
       </Button>
     {/if}
     {#if detailsError}<p class="m-0 text-removed-ink" role="alert">{detailsError}</p>{/if}
+    {#if contextUnavailable}<span class="text-muted" role="status">Full file context unavailable</span>{/if}
     {#if category === generatedCategory}{@render badge(generatedCategory)}{/if}
     {#if patch}{@render badge(patch.side === "staged" ? "Staged" : "Unstaged")}{/if}
     {#if file.status === "U"}{@render badge("Conflicted")}{/if}

@@ -55,9 +55,12 @@ fn git_with_index(
     git_with_storage(directory, args, paths, index, None).map(|(output, _)| output)
 }
 
-pub(crate) struct ReviewObjects {
-    pub directory: PathBuf,
-    pub alternate: String,
+pub(crate) enum ReviewObjects {
+    Snapshot {
+        directory: PathBuf,
+        alternate: String,
+    },
+    Pull,
 }
 
 pub(crate) fn git_with_objects(
@@ -164,10 +167,22 @@ fn run_git<T>(
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    if let Some(objects) = objects {
-        command
-            .env("GIT_OBJECT_DIRECTORY", &objects.directory)
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects.alternate);
+    match objects {
+        Some(ReviewObjects::Snapshot {
+            directory,
+            alternate,
+        }) => {
+            command
+                .env("GIT_OBJECT_DIRECTORY", directory)
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", alternate);
+        }
+        Some(ReviewObjects::Pull) => {
+            // Local replacements must never change the contents of a GitHub object.
+            command
+                .env("GIT_NO_REPLACE_OBJECTS", "1")
+                .env("GIT_NO_LAZY_FETCH", "1");
+        }
+        None => {}
     }
     #[cfg(windows)]
     {
@@ -377,6 +392,16 @@ fn noninteractive_fetch_options(checkout: &Path) -> Vec<&'static str> {
     options
 }
 
+pub(crate) fn has_pull_commit(checkout: &Path, sha: &str) -> bool {
+    git_with_objects(
+        checkout,
+        &["cat-file", "-t", sha],
+        &[],
+        Some(&ReviewObjects::Pull),
+    )
+    .is_ok_and(|kind| kind == b"commit\n")
+}
+
 pub(crate) fn fetch_pull_objects(
     checkout: &Path,
     remote: &str,
@@ -389,6 +414,8 @@ pub(crate) fn fetch_pull_objects(
         args.extend_from_slice(&[
             "fetch",
             "--no-tags",
+            "--no-prune",
+            "--no-prune-tags",
             "--no-write-fetch-head",
             "--no-recurse-submodules",
             "--no-auto-maintenance",
@@ -403,16 +430,21 @@ pub(crate) fn fetch_pull_objects(
             let missing: Vec<_> = commits
                 .iter()
                 .copied()
-                .filter(|commit| resolve_commit(checkout, commit).is_err())
+                .filter(|commit| !has_pull_commit(checkout, commit))
                 .collect();
             if !missing.is_empty() {
                 fetch(&missing)?;
             }
         }
         // A moved PR ref must never substitute for the pinned commits.
-        commits
+        if commits
             .iter()
-            .try_for_each(|commit| resolve_commit(checkout, commit).map(|_| ()))
+            .all(|commit| has_pull_commit(checkout, commit))
+        {
+            Ok(())
+        } else {
+            Err("The requested pull request commits are unavailable.".into())
+        }
     })
 }
 
@@ -852,7 +884,10 @@ pub(crate) fn snapshot_worktree(
 ) -> Result<String, String> {
     check_repository_filters(checkout)?;
     // Keep working-tree contents out of the project's object database and refs.
-    fs::create_dir_all(&objects.directory)
+    let ReviewObjects::Snapshot { directory, .. } = objects else {
+        return Err("Worktree snapshots require a separate object directory.".into());
+    };
+    fs::create_dir_all(directory)
         .map_err(|error| format!("Cannot store comparison objects: {error}"))?;
     let directory = worktree_directory(checkout)?;
     let scratch = tempfile::tempdir_in(&directory).map_err(index_error)?;

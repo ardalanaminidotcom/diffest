@@ -62,6 +62,7 @@ const {
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
 const imageLayouts = new SvelteMap<string, ImageLayout>();
+const missingContext = new SvelteMap<string, string>();
 const itemsById = new Map<string, VersionedItem>();
 const mounted = new Map<string, MountedFile>();
 const previews = new Map<string, FilePreview>();
@@ -228,11 +229,15 @@ async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
     const details = await readReviewFile(checkout, source, true);
     const latest = itemsById.get(id);
     const active = entries.get(id);
-    if (!details || !viewer || !latest || !active || latest.contextKey !== contextKey
+    if (!viewer || !latest || !active || latest.contextKey !== contextKey
       || current.contextKey !== contextKey || patches[active.index] !== current.data
       || latest.item.type !== "diff" || latest.item.fileDiff !== fileDiff) return;
-    const hydrated = hydrateReviewDiff(fileDiff, details);
-    if (!hydrated) return;
+    const hydrated = details && hydrateReviewDiff(fileDiff, details);
+    if (!hydrated) {
+      if (source.kind === "github") missingContext.set(id, current.contextKey);
+      return;
+    }
+    missingContext.delete(id);
     const next = {
       ...latest.item,
       fileDiff: hydrated,
@@ -244,7 +249,10 @@ async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
     // Keep the patch visible and allow retry on a later render.
     const latest = itemsById.get(id);
     if (latest?.contextKey === current.contextKey && latest.item.type === "diff"
-      && latest.item.fileDiff === fileDiff) latest.requestedContext = false;
+      && latest.item.fileDiff === fileDiff) {
+      latest.requestedContext = false;
+      if (source.kind === "github") missingContext.set(id, current.contextKey);
+    }
   }
 }
 
@@ -276,6 +284,9 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
         },
         get github() {
           return github;
+        },
+        get contextUnavailable() {
+          return missingContext.get(id) === contextKey;
         },
         get diffLayout() {
           return layout;

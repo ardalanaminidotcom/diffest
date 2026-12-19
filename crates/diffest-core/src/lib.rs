@@ -5,6 +5,7 @@ mod diff_layout;
 mod file_details;
 mod git;
 mod project_sources;
+mod pull_comparison;
 mod review_sessions;
 mod reviews;
 mod settings;
@@ -15,6 +16,7 @@ pub use comparison_reviews::{ComparisonUpdate, ReviewRetention, ReviewSelection}
 pub use diff_layout::DiffLayout;
 pub use file_details::{FileDetails, FileDetailsSource, FileRead, FileVersionDetails};
 pub use project_sources::{GitHubRemote, GitHubRepository};
+pub use pull_comparison::{PullComparison, PullFile};
 pub use review_sessions::{ReviewSession, ReviewTab, SavedReviewSessions};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
 pub use settings::GitFetchSettings;
@@ -499,48 +501,6 @@ impl Application {
         git::revisions(&checkout)
     }
 
-    pub fn prepare_pull_comparison(
-        &self,
-        checkout: &Path,
-        repository: &str,
-        number: u32,
-        [base, head]: [&str; 2],
-        merge_base: Option<&str>,
-        status: char,
-    ) -> Result<String, String> {
-        let checkout = self.require_registered_checkout(checkout, false)?;
-        let remote = project_sources::checkout_github_remotes(
-            &checkout,
-            &mut project_sources::SshAliases::default(),
-        )
-        .into_iter()
-        .find(|remote| remote.full_name.eq_ignore_ascii_case(repository))
-        .ok_or("The checkout has no remote for this pull request’s repository.")?;
-        if [base, head].into_iter().chain(merge_base).any(|sha| {
-            sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) {
-            return Err("The pull request revision is invalid.".into());
-        }
-        let before = (status != 'A').then_some(merge_base.unwrap_or(base));
-        let after = (status != 'D' || merge_base.is_none()).then_some(head);
-        let missing: Vec<_> = [before, after]
-            .into_iter()
-            .flatten()
-            .filter(|commit| git::resolve_commit(&checkout, commit).is_err())
-            .collect();
-        if !missing.is_empty() {
-            git::fetch_pull_objects(&checkout, &remote.name, number, &missing)?;
-        }
-        if status == 'A' {
-            // Added files only read the pinned head.
-            return Ok(base.to_owned());
-        }
-        match merge_base {
-            Some(start) => git::resolve_commit(&checkout, start),
-            None => git::merge_base(&checkout, base, head),
-        }
-    }
-
     pub fn switch_branch(&self, checkout: &Path, branch: &str) -> Result<Revisions, String> {
         let checkout = self.require_registered_checkout(checkout, false)?;
         git::switch_branch(&checkout, branch)?;
@@ -630,7 +590,7 @@ impl Application {
             .replace('"', "\\\"")
             .replace('\n', "\\n")
             .replace('\r', "\\r");
-        Ok(git::ReviewObjects {
+        Ok(git::ReviewObjects::Snapshot {
             directory,
             alternate: format!("\"{alternate}\""),
         })
