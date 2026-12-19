@@ -34,8 +34,39 @@ fn changed_lines(patch: &str) -> (u32, u32) {
 
 impl PullFile {
     pub fn needs_patch(&self) -> bool {
-        self.patch.is_empty() || changed_lines(&self.patch) != (self.additions, self.deletions)
+        changed_lines(&self.patch) != (self.additions, self.deletions)
     }
+
+    pub fn same_change(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.previous_path == other.previous_path
+            && self.status == other.status
+            && self.additions == other.additions
+            && self.deletions == other.deletions
+    }
+
+    fn from_git(file: ChangedFile) -> Self {
+        let (additions, deletions) = changed_lines(&file.patch);
+        // Keep the preview for a rename without text changes, including images.
+        let patch = if file.status == 'R' && additions == 0 && deletions == 0 {
+            String::new()
+        } else {
+            file.patch
+        };
+        Self {
+            path: file.path,
+            previous_path: file.previous_path,
+            status: file.status,
+            additions,
+            deletions,
+            patch,
+        }
+    }
+}
+
+pub enum PullRead {
+    Open { number: u32, commits: usize },
+    File { status: char },
 }
 
 pub struct PullComparison {
@@ -49,10 +80,9 @@ impl Application {
         &self,
         checkout: &Path,
         repository: &str,
-        fetch_pull: Option<u32>,
         [base, head]: [&str; 2],
         merge_base: Option<&str>,
-        status: char,
+        read: PullRead,
     ) -> Result<PullComparison, String> {
         let checkout = self.require_registered_checkout(checkout, false)?;
         let remote = project_sources::checkout_github_remotes(
@@ -69,34 +99,43 @@ impl Application {
         {
             return Err("The pull request revision is invalid.".into());
         }
-        let before = (status != 'A').then_some(merge_base.unwrap_or(base));
-        let after = (status != 'D' || merge_base.is_none()).then_some(head);
-        let missing: Vec<_> = [before, after]
-            .into_iter()
-            .flatten()
-            .filter(|commit| !git::has_pull_commit(&checkout, commit))
-            .collect();
-        if !missing.is_empty() {
-            let number = fetch_pull.ok_or("The pull request commits are not in the checkout.")?;
-            git::fetch_pull_objects(&checkout, &remote.name, number, &missing)?;
-        }
-        let start = match merge_base {
-            Some(start) => start.to_owned(),
-            None if status == 'A' => base.to_owned(),
-            None => {
-                let output = git::git_with_objects(
-                    &checkout,
-                    &["merge-base", "--all", base, head],
-                    &[],
-                    Some(&git::ReviewObjects::Pull),
-                )?;
-                let sha = String::from_utf8_lossy(&output);
-                if sha.lines().count() != 1 {
-                    return Err("The pull request has no unique comparison base.".into());
+        let mut start = merge_base.unwrap_or(base).to_owned();
+        match read {
+            PullRead::Open { number, commits } => {
+                let missing: Vec<_> = [start.as_str(), head]
+                    .into_iter()
+                    .filter(|commit| !git::has_pull_commit(&checkout, commit))
+                    .collect();
+                if !missing.is_empty() {
+                    git::fetch_pull_objects(&checkout, &remote.name, number, &missing)?;
                 }
-                sha.trim_end().to_owned()
+                if merge_base.is_none() {
+                    // An empty binary patch cannot tell whether the base absorbed
+                    // part of the PR. Verify the commit range as well as the files.
+                    let git = |args: &[&str]| {
+                        git::git_with_objects(&checkout, args, &[], Some(git::ObjectSource::Pull))
+                    };
+                    let count = git(&["rev-list", "--count", &format!("{base}..{head}")])?;
+                    if String::from_utf8_lossy(&count).trim_end() != commits.to_string() {
+                        return Err("The comparison does not include the reviewed commits.".into());
+                    }
+                    let output = git(&["merge-base", "--all", base, head])?;
+                    let sha = String::from_utf8_lossy(&output);
+                    if sha.lines().count() != 1 {
+                        return Err("The pull request has no unique comparison base.".into());
+                    }
+                    start = sha.trim_end().to_owned();
+                }
             }
-        };
+            PullRead::File { status } => {
+                if (status != 'A'
+                    && (merge_base.is_none() || !git::has_pull_commit(&checkout, &start)))
+                    || (status != 'D' && !git::has_pull_commit(&checkout, head))
+                {
+                    return Err("The pull request commits are not in the checkout.".into());
+                }
+            }
+        }
         Ok(PullComparison {
             checkout,
             start,
@@ -115,7 +154,7 @@ impl PullComparison {
             &self.checkout,
             &self.start,
             &self.head,
-            Some(&git::ReviewObjects::Pull),
+            Some(git::ObjectSource::Pull),
         )
     }
 
@@ -141,7 +180,7 @@ impl PullComparison {
         let mut recovered = Vec::new();
         let mut matched = 0;
         for file in local {
-            let (additions, deletions) = changed_lines(&file.patch);
+            let file = PullFile::from_git(file);
             let index = known.get(file.path.as_str()).copied();
             if let Some(index) = index {
                 let original = &files[index];
@@ -149,9 +188,7 @@ impl PullComparison {
                     .patch
                     .find("\n@@ ")
                     .map_or("", |start| &file.patch[start + 1..]);
-                if original.status != file.status
-                    || original.previous_path != file.previous_path
-                    || (original.additions, original.deletions) != (additions, deletions)
+                if !original.same_change(&file)
                     || !hunks.starts_with(original.patch.trim_end_matches('\n'))
                 {
                     return Err(mismatch.into());
@@ -161,17 +198,7 @@ impl PullComparison {
                     continue;
                 }
             }
-            recovered.push((
-                index,
-                PullFile {
-                    path: file.path,
-                    previous_path: file.previous_path,
-                    status: file.status,
-                    patch: file.patch,
-                    additions,
-                    deletions,
-                },
-            ));
+            recovered.push((index, file));
         }
         if matched != files.len() {
             return Err(mismatch.into());
@@ -198,7 +225,7 @@ impl PullComparison {
                 &self.checkout,
                 commit,
                 path.as_bytes(),
-                Some(&git::ReviewObjects::Pull),
+                Some(git::ObjectSource::Pull),
                 read,
             );
             if details.byte_size.is_none() && details.format != Some("Submodule") {

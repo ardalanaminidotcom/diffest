@@ -44,6 +44,7 @@ import ProjectAddDialog from "../lib/project-add-dialog.svelte";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
 import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
+import PullRepositoryPicker from "../lib/pull-repository-picker.svelte";
 import ReviewFileTree from "../lib/review-file-tree.svelte";
 import ReviewFilesHeader from "../lib/review-files-header.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
@@ -60,6 +61,7 @@ import {
   type ComparisonSession,
   type ComparisonUpdate,
   type DiffLayout,
+  type GitHubRemote,
   type Project,
   type Registration,
   type ReviewSelection,
@@ -180,12 +182,6 @@ const githubConnection = new GitHubConnection(() => {
 });
 
 const checkoutProjects = $derived(projects.filter(project => !isGitHubOnlyProject(project)));
-/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-interface GitHubRemote {
-  name: string;
-  fullName: string;
-}
-/* eslint-enable @stylistic/key-spacing */
 
 function githubRemotes(project: Project): GitHubRemote[] {
   if (project.githubRemotes?.length) return project.githubRemotes;
@@ -2191,14 +2187,10 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     onclose={() => { choosingPullRepository = null; }}
     class="m-auto box-border w-[27rem] max-w-[calc(100%-2rem)] rounded-lg border border-divider bg-field p-4 text-foreground shadow-lg backdrop:bg-black/30">
     <h2 id="pull-repository-title" class="m-0 mb-2 text-[1.1rem]">Choose a repository for pull requests</h2>
-    <div class="grid max-h-52 gap-1 overflow-auto">
-      {#each pullRepositories(project) as remote (remote.fullName)}
-        <Button variant="row" class="justify-start wrap-anywhere" title={remote.name} onclick={() => {
-          void run(() => showCheckoutPulls(project, remote.fullName));
-          choosingPullRepository = null;
-        }}>{remote.fullName}</Button>
-      {/each}
-    </div>
+    <PullRepositoryPicker repositories={pullRepositories(project)} disabled={busy} onselect={name => {
+      void run(() => showCheckoutPulls(project, name));
+      choosingPullRepository = null;
+    }} />
     <div class="mt-2 flex justify-end">
       <Button onclick={() => { choosingPullRepository = null; }}>Cancel</Button>
     </div>

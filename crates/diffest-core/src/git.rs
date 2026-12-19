@@ -55,11 +55,14 @@ fn git_with_index(
     git_with_storage(directory, args, paths, index, None).map(|(output, _)| output)
 }
 
-pub(crate) enum ReviewObjects {
-    Snapshot {
-        directory: PathBuf,
-        alternate: String,
-    },
+pub(crate) struct ReviewObjects {
+    pub directory: PathBuf,
+    pub alternate: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ObjectSource<'a> {
+    Snapshot(&'a ReviewObjects),
     Pull,
 }
 
@@ -67,7 +70,7 @@ pub(crate) fn git_with_objects(
     checkout: &Path,
     args: &[&str],
     paths: &[&OsStr],
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<Vec<u8>, String> {
     git_with_storage(checkout, args, paths, None, objects).map(|(output, _)| output)
 }
@@ -84,7 +87,7 @@ fn git_with_storage(
     args: &[&str],
     paths: &[&OsStr],
     index: Option<&Path>,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     let is_diff = args.starts_with(&["diff"]) || args.starts_with(&["--literal-pathspecs", "diff"]);
     let limit = if is_diff {
@@ -124,7 +127,7 @@ fn run_git<T>(
     args: &[&str],
     paths: &[&OsStr],
     index: Option<&Path>,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
     read: impl FnOnce(ChildStdout) -> Result<T, String>,
     failure_output: fn(&T) -> &[u8],
 ) -> Result<(T, Vec<u8>), String> {
@@ -168,15 +171,12 @@ fn run_git<T>(
         command.env("GIT_INDEX_FILE", index);
     }
     match objects {
-        Some(ReviewObjects::Snapshot {
-            directory,
-            alternate,
-        }) => {
+        Some(ObjectSource::Snapshot(objects)) => {
             command
-                .env("GIT_OBJECT_DIRECTORY", directory)
-                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", alternate);
+                .env("GIT_OBJECT_DIRECTORY", &objects.directory)
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects.alternate);
         }
-        Some(ReviewObjects::Pull) => {
+        Some(ObjectSource::Pull) => {
             // Local replacements must never change the contents of a GitHub object.
             command
                 .env("GIT_NO_REPLACE_OBJECTS", "1")
@@ -397,7 +397,7 @@ pub(crate) fn has_pull_commit(checkout: &Path, sha: &str) -> bool {
         checkout,
         &["cat-file", "-t", sha],
         &[],
-        Some(&ReviewObjects::Pull),
+        Some(ObjectSource::Pull),
     )
     .is_ok_and(|kind| kind == b"commit\n")
 }
@@ -793,7 +793,7 @@ pub(crate) fn resolve_commit(checkout: &Path, revision: &str) -> Result<String, 
 pub(crate) fn resolve_tree(
     checkout: &Path,
     revision: &str,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<String, String> {
     let output = git_with_objects(
         checkout,
@@ -835,7 +835,7 @@ pub(crate) fn compare_commits(
     checkout: &Path,
     start: &str,
     end: &str,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<Vec<ChangedFile>, String> {
     let mut args = vec!["diff", "--patch-with-raw", "-z", "--find-renames"];
     args.extend(PATCH_OPTIONS);
@@ -873,7 +873,7 @@ pub(crate) fn store_worktree_blob(
         checkout,
         &["hash-object", "-w", "--"],
         &[path],
-        Some(objects),
+        Some(ObjectSource::Snapshot(objects)),
     )?;
     Ok(String::from_utf8_lossy(&output).trim_end().into())
 }
@@ -884,10 +884,7 @@ pub(crate) fn snapshot_worktree(
 ) -> Result<String, String> {
     check_repository_filters(checkout)?;
     // Keep working-tree contents out of the project's object database and refs.
-    let ReviewObjects::Snapshot { directory, .. } = objects else {
-        return Err("Worktree snapshots require a separate object directory.".into());
-    };
-    fs::create_dir_all(directory)
+    fs::create_dir_all(&objects.directory)
         .map_err(|error| format!("Cannot store comparison objects: {error}"))?;
     let directory = worktree_directory(checkout)?;
     let scratch = tempfile::tempdir_in(&directory).map_err(index_error)?;
@@ -899,7 +896,7 @@ pub(crate) fn snapshot_worktree(
             &["-c", &hooks, "read-tree", "HEAD"],
             &[],
             Some(&candidate),
-            Some(objects),
+            Some(ObjectSource::Snapshot(objects)),
         )?;
     }
     git_with_storage(
@@ -907,14 +904,14 @@ pub(crate) fn snapshot_worktree(
         &["-c", &hooks, "add", "--all", "--"],
         &[],
         Some(&candidate),
-        Some(objects),
+        Some(ObjectSource::Snapshot(objects)),
     )?;
     let (tree, _) = git_with_storage(
         checkout,
         &["-c", &hooks, "write-tree"],
         &[],
         Some(&candidate),
-        Some(objects),
+        Some(ObjectSource::Snapshot(objects)),
     )?;
     Ok(String::from_utf8_lossy(&tree).trim_end().into())
 }

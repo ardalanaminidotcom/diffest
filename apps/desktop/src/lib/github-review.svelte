@@ -1,6 +1,6 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { DiffLayout } from "./revisions.js";
+import type { DiffLayout, GitHubRemote } from "./revisions.js";
 import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import externalLink from "@iconify-icons/lucide/external-link";
@@ -23,6 +23,7 @@ import {
 } from "./github.js";
 import MarkdownDocument from "./markdown-document.svelte";
 import { parseGitHubReviewPatch } from "./patch.js";
+import PullRepositoryPicker from "./pull-repository-picker.svelte";
 import ReviewFileTree from "./review-file-tree.svelte";
 import ReviewFilesHeader from "./review-files-header.svelte";
 import ReviewStream from "./review-stream.svelte";
@@ -35,10 +36,7 @@ interface Properties {
   account: GitHubAccount | null;
   connectionExpired: boolean;
   pullCatalogs: Map<string, GitHubPullCatalog>;
-  repositories: Array<{
-    name: string;
-    fullName: string;
-  }>;
+  repositories: GitHubRemote[];
   onrepository(name: string): void;
   onsettings(): void;
   active: boolean;
@@ -751,8 +749,7 @@ export async function refresh(): Promise<void> {
 {#snippet pullPicker()}
   {#if !reviewTabs}<h2 class="m-0 border-be border-divider pb-1 text-[0.9rem]">PRs</h2>{/if}
   {#if repositories.length > 1}
-    <Picker id="pull-repository-picker" label="Pull request repository" value={project.repository.fullName.toLowerCase()}
-      groups={[{ choices: repositories.map(remote => ({ value: remote.fullName.toLowerCase(), label: remote.fullName, hint: remote.name })) }]}
+    <PullRepositoryPicker {repositories} selected={project.repository.fullName}
       disabled={writing || loadingReview || needsPrivateAccess} onselect={onrepository} />
   {/if}
   <Picker id="pull-request-picker" label="Open pull requests" value={number?.toString() ?? ""} groups={pullGroups}

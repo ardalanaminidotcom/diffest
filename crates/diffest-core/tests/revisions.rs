@@ -1,6 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use diffest_core::{
     Application, ComparisonMode, FileDetailsSource, FileRead, PatchSide, ProjectVisibility,
+    PullRead,
 };
 use std::{
     fs,
@@ -30,6 +31,16 @@ fn init_project(directory: &Path) -> PathBuf {
     main.canonicalize().unwrap()
 }
 
+fn register_pull_checkout(directory: &Path, checkout: &Path, remote: &str) -> Application {
+    git(
+        checkout,
+        &["remote", "add", remote, "https://github.com/acme/widgets.git"],
+    );
+    let app = Application::new(directory.join("diffest.sqlite3"));
+    app.register_project(checkout).unwrap();
+    app
+}
+
 #[test]
 fn pull_comparison_uses_the_reviewed_baseline_and_original_renamed_blobs() {
     let temp = tempfile::tempdir().unwrap();
@@ -52,25 +63,17 @@ fn pull_comparison_uses_the_reviewed_baseline_and_original_renamed_blobs() {
     let base = git(&checkout, &["rev-parse", "HEAD"]);
     git(&checkout, &["replace", &head, &base]);
     fs::write(checkout.join("new.ts"), "unfinished edits\n").unwrap();
-    git(
-        &checkout,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/acme/widgets.git",
-        ],
-    );
-    let app = Application::new(temp.path().join("diffest.sqlite3"));
-    app.register_project(&checkout).unwrap();
+    let app = register_pull_checkout(temp.path(), &checkout, "origin");
     let comparison = app
         .prepare_pull_comparison(
             &checkout,
             "acme/widgets",
-            None,
             [&base, &head],
             Some(&baseline),
-            'R',
+            PullRead::Open {
+                number: 42,
+                commits: 1,
+            },
         )
         .unwrap();
     let files = comparison.files().unwrap();
@@ -124,41 +127,57 @@ fn pull_file_fallback_reads_the_pinned_comparison_without_switching_branches() {
     git(&checkout, &["commit", "-am", "Diverge from topic"]);
     let base = git(&checkout, &["rev-parse", "HEAD"]);
     fs::write(&path, "working edits\n").unwrap();
-    git(
-        &checkout,
-        &[
-            "remote",
-            "add",
-            "upstream",
-            "https://github.com/acme/widgets.git",
-        ],
+    let app = register_pull_checkout(temp.path(), &checkout, "upstream");
+    assert!(
+        app.prepare_pull_comparison(
+            &checkout,
+            "acme/widgets",
+            [&base, &head],
+            None,
+            PullRead::Open {
+                number: 42,
+                commits: 2
+            }
+        )
+        .is_err()
     );
-
-    let app = Application::new(temp.path().join("diffest.sqlite3"));
-    app.register_project(&checkout).unwrap();
-    let start = app
-        .prepare_pull_comparison(&checkout, "acme/widgets", None, [&base, &head], None, 'M')
+    let comparison = app
+        .prepare_pull_comparison(
+            &checkout,
+            "acme/widgets",
+            [&base, &head],
+            None,
+            PullRead::Open {
+                number: 42,
+                commits: 1,
+            },
+        )
         .unwrap();
-    assert_eq!(start.start(), ancestor);
+    assert_eq!(comparison.start(), ancestor);
     let missing = "0000000000000000000000000000000000000001";
     assert!(
-        app.prepare_pull_comparison(&checkout, "acme/widgets", None, [missing, &head], None, 'A')
-            .is_ok()
+        app.prepare_pull_comparison(
+            &checkout,
+            "acme/widgets",
+            [missing, &head],
+            None,
+            PullRead::File { status: 'A' }
+        )
+        .is_ok()
     );
     assert_eq!(
         app.prepare_pull_comparison(
             &checkout,
             "acme/widgets",
-            None,
             [&base, missing],
             Some(&ancestor),
-            'D'
+            PullRead::File { status: 'D' }
         )
         .unwrap()
         .start(),
         ancestor
     );
-    let details = start
+    let details = comparison
         .file_versions("notes.txt", None, 'M', FileRead::DiffText)
         .unwrap();
     assert_eq!(
@@ -2402,26 +2421,27 @@ fn pull_comparison_recovers_omissions_only_when_the_pr_matches() {
     let checkout = init_project(temp.path());
     fs::write(checkout.join("notes.txt"), "old\n").unwrap();
     fs::write(checkout.join("removed.txt"), "deleted\n").unwrap();
+    fs::write(checkout.join("old.png"), b"\x89PNG\0").unwrap();
     git(&checkout, &["add", "."]);
     git(&checkout, &["commit", "-m", "Shared baseline"]);
     let base = git(&checkout, &["rev-parse", "HEAD"]);
     fs::write(checkout.join("notes.txt"), "new\nmore\n").unwrap();
     git(&checkout, &["rm", "removed.txt"]);
+    git(&checkout, &["mv", "old.png", "new.png"]);
     git(&checkout, &["commit", "-am", "Edit and delete"]);
     let head = git(&checkout, &["rev-parse", "HEAD"]);
-    git(
-        &checkout,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/acme/widgets.git",
-        ],
-    );
-    let app = Application::new(temp.path().join("diffest.sqlite3"));
-    app.register_project(&checkout).unwrap();
+    let app = register_pull_checkout(temp.path(), &checkout, "origin");
     let comparison = app
-        .prepare_pull_comparison(&checkout, "acme/widgets", None, [&base, &head], None, 'M')
+        .prepare_pull_comparison(
+            &checkout,
+            "acme/widgets",
+            [&base, &head],
+            None,
+            PullRead::Open {
+                number: 42,
+                commits: 1,
+            },
+        )
         .unwrap();
     let mut files = vec![diffest_core::PullFile {
         path: "notes.txt".into(),
@@ -2431,14 +2451,23 @@ fn pull_comparison_recovers_omissions_only_when_the_pr_matches() {
         deletions: 1,
         patch: "@@ -1 +1,2 @@\n-wrong baseline\n+new".into(),
     }];
-    assert!(comparison.recover_files(&mut files, 2).is_err());
+    assert!(comparison.recover_files(&mut files, 3).is_err());
     assert_eq!(files.len(), 1);
     files[0].patch = "@@ -1 +1,2 @@\n-old\n+new".into();
-    comparison.recover_files(&mut files, 2).unwrap();
+    comparison.recover_files(&mut files, 3).unwrap();
     assert!(files[0].patch.contains("-old\n+new\n+more"));
-    assert_eq!(files[1].path, "removed.txt");
-    assert_eq!(files[1].status, 'D');
-    assert_eq!(files[1].deletions, 1);
+    let image = files.iter().find(|file| file.path == "new.png").unwrap();
+    assert_eq!(image.previous_path.as_deref(), Some("old.png"));
+    assert!(
+        image.patch.is_empty(),
+        "A pure rename must keep its preview"
+    );
+    let removed = files
+        .iter()
+        .find(|file| file.path == "removed.txt")
+        .unwrap();
+    assert_eq!(removed.status, 'D');
+    assert_eq!(removed.deletions, 1);
     let details = comparison
         .file_versions("removed.txt", None, 'D', FileRead::DiffText)
         .unwrap();
@@ -2526,10 +2555,12 @@ esac
         app.prepare_pull_comparison(
             &checkout,
             "acme/widgets",
-            Some(42),
             [&base, sha],
             Some(&base),
-            'M',
+            PullRead::Open {
+                number: 42,
+                commits: 1,
+            },
         )
     };
     let missing = "1111111111111111111111111111111111111111";

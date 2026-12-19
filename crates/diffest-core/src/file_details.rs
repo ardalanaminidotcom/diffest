@@ -144,9 +144,8 @@ impl Application {
                 let objects = snapshot
                     .as_ref()
                     .map(|snapshot| &snapshot.objects)
-                    .or_else(|| legacy.as_ref().filter(|objects| {
-                        matches!(objects, git::ReviewObjects::Snapshot { directory, .. } if directory.is_dir())
-                    }));
+                    .or_else(|| legacy.as_ref().filter(|objects| objects.directory.is_dir()))
+                    .map(git::ObjectSource::Snapshot);
                 Ok(FileDetails {
                     before: (status != 'A')
                         .then(|| tree_version(&checkout, &start, before_path, None, read)),
@@ -222,7 +221,7 @@ pub(crate) fn tree_version(
     checkout: &Path,
     revision: &str,
     path: &[u8],
-    objects: Option<&git::ReviewObjects>,
+    objects: Option<git::ObjectSource<'_>>,
     read: FileRead,
 ) -> FileVersionDetails {
     let entry = git::resolve_tree(checkout, revision, objects).and_then(|tree| {
@@ -253,7 +252,7 @@ fn object_version(
     path: &[u8],
     mode: &str,
     object_id: &str,
-    objects: Option<&git::ReviewObjects>,
+    objects: Option<git::ObjectSource<'_>>,
     read: FileRead,
 ) -> FileVersionDetails {
     if mode == GITLINK_MODE {
@@ -284,7 +283,7 @@ fn worktree_diff_version(
         // Let Git apply its built-in clean conversions and check the full postimage
         // hash. The temporary object store leaves the reviewed repository untouched.
         let scratch = tempfile::tempdir().ok()?;
-        let objects = git::ReviewObjects::Snapshot {
+        let objects = git::ReviewObjects {
             directory: scratch.path().to_owned(),
             alternate: String::new(),
         };
@@ -297,7 +296,7 @@ fn worktree_diff_version(
             path,
             &version.mode,
             &id,
-            Some(&objects),
+            Some(git::ObjectSource::Snapshot(&objects)),
             read,
         ))
     };

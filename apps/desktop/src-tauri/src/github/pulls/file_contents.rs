@@ -1,6 +1,6 @@
 use super::{API, GitHub, GitHubError, Repository, Result, Revision, checked, commit_id, send};
 use crate::image_viewer::{ImageViewers, show_image_viewer};
-use diffest_core::{Application, FileDetails, FileRead, FileVersionDetails};
+use diffest_core::{Application, FileDetails, FileRead, FileVersionDetails, PullRead};
 use reqwest::{Url, header::LOCATION};
 use serde::Deserialize;
 use serde_json::Value;
@@ -192,10 +192,11 @@ async fn file_details(
             let comparison = app.state::<Application>().prepare_pull_comparison(
                 &checkout,
                 &local.repository.full_name,
-                None,
                 [&local.revision.base, &local.revision.head],
                 local.merge_base.as_deref(),
-                local.status,
+                PullRead::File {
+                    status: local.status,
+                },
             )?;
             comparison.file_versions(
                 &local.path,

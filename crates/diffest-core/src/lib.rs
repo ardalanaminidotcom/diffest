@@ -16,7 +16,7 @@ pub use comparison_reviews::{ComparisonUpdate, ReviewRetention, ReviewSelection}
 pub use diff_layout::DiffLayout;
 pub use file_details::{FileDetails, FileDetailsSource, FileRead, FileVersionDetails};
 pub use project_sources::{GitHubRemote, GitHubRepository};
-pub use pull_comparison::{PullComparison, PullFile};
+pub use pull_comparison::{PullComparison, PullFile, PullRead};
 pub use review_sessions::{ReviewSession, ReviewTab, SavedReviewSessions};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
 pub use settings::GitFetchSettings;
@@ -555,7 +555,12 @@ impl Application {
             Some(objects) => git::snapshot_worktree(checkout, objects)?,
             None => end,
         };
-        let files = git::compare_commits(checkout, &start, &end, objects)?;
+        let files = git::compare_commits(
+            checkout,
+            &start,
+            &end,
+            objects.map(git::ObjectSource::Snapshot),
+        )?;
         Ok(Comparison {
             base_label: labels.0.into(),
             target_label: labels.1.into(),
@@ -590,7 +595,7 @@ impl Application {
             .replace('"', "\\\"")
             .replace('\n', "\\n")
             .replace('\r', "\\r");
-        Ok(git::ReviewObjects::Snapshot {
+        Ok(git::ReviewObjects {
             directory,
             alternate: format!("\"{alternate}\""),
         })
