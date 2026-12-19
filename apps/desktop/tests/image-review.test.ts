@@ -1,4 +1,4 @@
-/* eslint-disable no-undefined -- The mounted file has no worktree patch or category. */
+/* eslint-disable no-undefined -- The mounted image has no worktree patch, category, or document format. */
 import type { FileDetails } from "../src/lib/file-details.js";
 import type { ImageLayout } from "../src/lib/image-viewer.js";
 import type { DiffLayout } from "../src/lib/revisions.js";
@@ -47,13 +47,15 @@ function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
     target: host,
     props : {
       entry: {
-        id       : "0",
-        index    : 0,
+        id        : "0",
+        index     : 0,
         file,
-        patch    : undefined,
-        category : undefined,
-        reviewed : false,
-        collapsed: false,
+        patch     : undefined,
+        category  : undefined,
+        document  : undefined,
+        previewing: false,
+        reviewed  : false,
+        collapsed : false,
       },
       position   : "first",
       host,
@@ -81,6 +83,7 @@ function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
       sizeChange: null,
       modes     : "",
       busy      : false,
+      onpreview : vi.fn(),
       ontoggle  : vi.fn(),
       onreview  : vi.fn(),
       onstage   : vi.fn(),

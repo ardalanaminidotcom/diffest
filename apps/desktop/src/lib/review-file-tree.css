@@ -14,7 +14,7 @@
   --trees-git-renamed-color-override: var(--ui-muted);
   --trees-git-untracked-color-override: var(--ui-removed-ink);
   --trees-font-family-override: system-ui, sans-serif;
-  --trees-font-size-override: 12px;
+  --trees-font-size-override: 12.5px;
   --trees-padding-inline-override: 0px;
   --trees-item-margin-x-override: 8px;
   --trees-item-padding-x-override: 5px;
@@ -27,15 +27,33 @@
   box-sizing: border-box;
   border: 1px solid transparent;
   padding-inline-end: 26px;
-  font-weight: 650;
+  font-weight: 500;
 }
 
-[data-review-kind="category"] { background-color: var(--ui-group); font-weight: 700; }
+[data-review-kind="category"] { background-color: var(--ui-group); font-weight: 630; }
+[data-file-count]::after {
+  margin-inline-start: 6px;
+  content: attr(data-file-count);
+  color: var(--ui-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+:is([data-review-kind="category"], [data-review-kind="folder"], [data-review-kind="subcategory"])
+  :is([data-item-section="git"], [data-item-section="decoration"]) { display: none; }
+[data-review-kind="file"] [data-item-section="content"] > :first-child { color: var(--ui-foreground); }
+[data-item-selected] [data-item-section="content"] > :first-child { color: var(--ui-accent); }
 [data-review-kind="subcategory"] > [data-item-section="content"] { color: var(--ui-muted); }
 [data-type="item"]:hover { background-color: var(--ui-hover); }
-[data-type="item"][data-item-selected] { background-color: var(--ui-selection); border-color: var(--ui-selection-border); }
-[data-file-tree-virtualized-scroll] { --trees-scrollbar-thumb-current: var(--trees-scrollbar-thumb); }
-[data-item-section="spacing-item"] { opacity: 1; }
+[data-type="item"][data-item-selected] { background-color: var(--ui-selection); color: var(--ui-accent); font-weight: 630; }
+[data-file-tree-virtualized-scroll] {
+  --trees-scrollbar-thumb-current: var(--trees-scrollbar-thumb);
+  overscroll-behavior-y: none;
+}
+[data-item-section="spacing-item"] { opacity: 0.6; }
+[data-review-kind="folder"] > [data-item-section="icon"] { color: var(--ui-muted); }
+@media (prefers-reduced-motion: no-preference) {
+  [data-type="item"] { transition: background-color 140ms; }
+}
 [data-item-section="decoration"] { min-width: max-content; font: 10px ui-monospace, monospace; }
 [data-review-kind="file"] [data-item-section="decoration"] { margin-inline-start: 8px; }
 [data-item-section="decoration"] > span { display: flex; gap: 4px; }

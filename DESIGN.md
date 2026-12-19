@@ -1,17 +1,17 @@
 ---
 name: Diffest
-description: A compact desktop workspace for local Git review.
+description: Studio, the desktop workspace for Git and GitHub reviews.
 ---
 
 ## Overview
 
-Keep the review workspace organized around Projects on the left, the review toolbar above the diff, and Files on the right. Settings use the same controls and focus treatment as the workspace. The Files sidebar should make the group structure, current file, and review progress legible with a quick scan.
+Keep the review workspace organized around Projects on the left, the review toolbar above the diff, and Files on the right. Settings open in a centered sheet with the same controls and focus treatment as the workspace. The Files sidebar should make the group structure, current file, and review progress legible with a quick scan.
 
 ## Colors
 
 The semantic `--ui-*` properties in [app.css](apps/desktop/src/app.css) are the source for both themes. Light mode uses white and slate-tinted gray. Dark mode uses graphite panels with lighter slate group headers. The global Theme setting offers System, Light, and Dark. System follows changes to the device appearance.
 
-Use the accent for focus, active tabs, and review progress. Use the selection fill and border for the active project or file. Viewed checkboxes indicate file or group progress independently of selection. A dash marks a partially viewed group. Added and removed counts pair their colors with explicit signs.
+Use the accent for focus, active tabs, and review progress. Use a soft selection fill and stronger text for the active project or file. Viewed checkboxes indicate file or group progress independently of selection. A dash marks a partially viewed group. Added and removed counts pair their colors with explicit signs.
 
 ## Typography
 
@@ -19,11 +19,15 @@ Use the system sans-serif for interface labels and filenames. Reserve monospace 
 
 ## Layout
 
-Use a readable category band, an indented subcategory with a nesting guide, and distinct file rows. Reserve a consistent trailing area for change counts and review status. The default hierarchy compacts single-child filesystem folder chains and keeps the current category, subcategory, and folder visible while scrolling their files. Use Pierre’s Complete file icons and Git status badges with Diffest’s review colors. In the flat layout, show nested file directories without the trailing slash. A root file has one line, with staging status on that line when applicable. Folder, subcategory, and category checkboxes apply to every file in the group, including files in collapsed folders. The row tooltip exposes the full path and any previous name.
+Start with a 234px Projects sidebar and a 300px Files sidebar. Keep both independently resizable. Below 1000px, float Projects over the review. Hovering over a collapsed sidebar button temporarily reveals the panel. Keep the diff in place while the panel floats. A pin restores the docked view when space permits. Respect reduced motion for panel transitions and feedback.
+
+Use a stable colored symbol for each project. Only projects with a GitHub repository show the GitHub mark. Keep the local path on linked checkouts and show the full repository name for GitHub-only projects.
+
+Use a readable category band, an indented subcategory with a nesting guide, and distinct file rows. Reserve a consistent trailing area for change counts and review status. The default hierarchy compacts single-child filesystem folder chains and keeps the current category, subcategory, and folder visible while scrolling their files. Use Pierre’s Complete file icons and Git status badges with Diffest’s review colors. In the flat layout, show nested file directories without the trailing slash. A root file has one line, with staging status on that line when applicable. Folder, subcategory, and category checkboxes apply to matching files in the group, including files in collapsed folders. Search and the unreviewed filter narrow the tree. The stream and progress totals always cover the full review. The row tooltip exposes the full path and any previous name.
 
 ## Shapes
 
-Standard controls use a 32px minimum height and 5px corner radius. The segmented control uses that height for the whole group. Use square icon buttons for toolbar actions and give every icon-only control an accessible name.
+Standard controls use a 32px minimum height and 7px corner radius. The segmented control uses that height for the whole group. Use square icon buttons for toolbar actions and give every icon-only control an accessible name.
 
 ## Components
 

@@ -50,13 +50,13 @@ function saveInput(): void {
 }
 </script>
 
-<form class="mbs-5 mbe-6 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-5 gap-y-2 border-t border-divider pt-4 compact:grid-cols-1"
+<form class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-2 border-t border-divider py-4 compact:grid-cols-1"
   novalidate onsubmit={(event) => {
     event.preventDefault();
     saveInput();
   }}>
   <div>
-    <h2 class="m-0 text-[0.95rem]"><label for="git-fetch-interval">Git fetch interval</label></h2>
+    <h2 class="m-0 text-[1rem]"><label for="git-fetch-interval">Git fetch interval</label></h2>
     <p id="git-fetch-help" class="m-0 mbs-1 text-muted">Automatically fetch remote branches for the active project. Enter 0 to disable.</p>
     <p class="m-0 text-muted" role="status">
       {#if projectId !== null}{override === null ? "Using the global setting." : "Project override."}{/if}

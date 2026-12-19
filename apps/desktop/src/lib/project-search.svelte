@@ -1,6 +1,7 @@
 <script lang="ts">
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import search from "@iconify-icons/lucide/search";
+import GitHubIndicator from "./github-indicator.svelte";
 import { type Project, canOpenProject } from "./revisions.js";
 import Button from "./ui/button.svelte";
 
@@ -91,8 +92,8 @@ $effect(() => {
 
 <div class="relative min-w-0 flex-1" role="search" bind:this={root} onfocusout={dismiss}>
   <Icon icon={search} class="ui-icon pointer-events-none absolute start-2 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
-  <input class="ui-input w-full ps-7 font-normal placeholder:text-muted" type="search" aria-label="Search projects"
-    placeholder="Search projects…" aria-controls={expanded ? "project-search-results" : undefined} autocomplete="off"
+  <input class="ui-input w-full ps-[29px] font-normal placeholder:text-muted" type="search" aria-label="Search projects"
+    placeholder="Search projects" aria-controls={expanded ? "project-search-results" : undefined} autocomplete="off"
     {disabled} bind:this={field} bind:value={query} onfocus={() => { open = true; }}
     oninput={() => { open = true; }} onkeydown={navigate} />
   {#if expanded}
@@ -102,7 +103,10 @@ $effect(() => {
         <Button variant="row" class="block w-full px-1.5 focus-visible:-outline-offset-2"
           aria-current={project.id === activeProjectId ? "true" : undefined} title={path ?? project.name}
           disabled={!canOpenProject(project)} onkeydown={navigate} onclick={() => void choose(project)}>
-          <strong class="block truncate">{project.name}</strong>
+          <span class="flex items-center justify-between gap-1">
+            <strong class="truncate">{project.name}</strong>
+            <GitHubIndicator repository={project.githubRepository?.fullName} />
+          </span>
           {#if path}<small class="block text-[0.82rem] wrap-anywhere text-muted">{checkoutLabel(path)}</small>{/if}
         </Button>
       {:else}

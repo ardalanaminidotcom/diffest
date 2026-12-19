@@ -3,20 +3,16 @@
 import type { ImageLayout } from "./image-viewer.js";
 import type { ChangedFile, Comparison, DiffLayout, WorktreePatch } from "./revisions.js";
 import type { Theme } from "./theme.js";
-import {
-  type CodeViewItem,
-  type CodeViewOptions,
-  CodeView,
-  DEFAULT_CODE_VIEW_FILE_METRICS,
-} from "@pierre/diffs";
+import { type CodeViewItem, type CodeViewOptions, CodeView } from "@pierre/diffs";
 import { mount, onMount, tick, unmount } from "svelte";
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
 import {
   type FileDetailsSource, type FilePreview, type GitHubFileReview, fileDetailsSource, readReviewFile,
 } from "./file-details.js";
-import { type ReviewPatch, hydrateReviewDiff } from "./patch.js";
+import { type ReviewPatch, hydrateReviewDiff, previewItem } from "./patch.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
+import streamStyles from "./review-stream.css?raw";
 import { getReviewWorkerPool } from "./review-worker-pool.js";
 
 interface Properties {
@@ -44,6 +40,7 @@ interface VersionedItem {
   data: ReviewPatch;
   contextKey: string;
   requestedContext: boolean;
+  previewing: boolean;
 }
 
 interface MountedFile {
@@ -61,6 +58,7 @@ const {
   sizeChange, busy, onactivefile, onscroll, onreview, onstage,
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
+const documentPreviews = new SvelteSet<string>();
 const imageLayouts = new SvelteMap<string, ImageLayout>();
 const itemsById = new Map<string, VersionedItem>();
 const mounted = new Map<string, MountedFile>();
@@ -68,7 +66,10 @@ const previews = new Map<string, FilePreview>();
 let previewContext = "";
 let root: HTMLElement;
 let viewer: CodeView | null = null;
-let pendingFocus: string | null = null;
+let pendingFocus: {
+  id: string;
+  preview: boolean;
+} | null = null;
 let retainedFocus: HTMLElement | null = null;
 let jumpedFile: string | null = null;
 let jumpedFileOffset = 0;
@@ -77,9 +78,9 @@ let preserveViewedLayout = false;
 let activeFileSyncQueued = false;
 const activeFileViewportFraction = 0.2;
 const streamLayout = {
-  gap          : 0,
+  gap          : 10,
   paddingTop   : 0,
-  paddingBottom: 0,
+  paddingBottom: 10,
 };
 
 function fileId(index: number): string {
@@ -101,6 +102,8 @@ const entries = $derived.by(() => {
       file,
       patch,
       category,
+      document  : patches[index].document,
+      previewing: documentPreviews.has(id),
       reviewed,
       collapsed: category === null || (overrides.get(id) ?? collapseByDefault),
     });
@@ -133,7 +136,11 @@ function headerSlot(id: string, part: "prefix" | "metadata"): HTMLElement {
 
 function restoreFocus(): void {
   if (pendingFocus !== null) {
-    const button = mounted.get(pendingFocus)?.slots.prefix.querySelector<HTMLButtonElement>("[data-review-disclosure]");
+    const { id, preview } = pendingFocus;
+    const slots = mounted.get(id)?.slots;
+    const button = preview
+      ? slots?.metadata.querySelector<HTMLButtonElement>("[data-preview-toggle]")
+      : slots?.prefix.querySelector<HTMLButtonElement>("[data-review-disclosure]");
     if (!button?.isConnected) return;
     button.focus({ preventScroll: true });
     if (button.ownerDocument.activeElement === button) pendingFocus = null;
@@ -145,7 +152,7 @@ function restoreFocus(): void {
 
 const contextKey = $derived(JSON.stringify([checkout, comparison?.start, comparison?.end, github]));
 
-function readPreview(source: FileDetailsSource): FilePreview {
+function readPreview(source: FileDetailsSource, text = false): FilePreview {
   if (previewContext !== contextKey) {
     previews.clear();
     previewContext = contextKey;
@@ -156,7 +163,7 @@ function readPreview(source: FileDetailsSource): FilePreview {
   const cached = previews.get(key);
   if (cached) return cached;
 
-  const request = readReviewFile(checkout, source);
+  const request = readReviewFile(checkout, source, text);
   previews.set(key, request);
   void request.then(
     (details) => {
@@ -172,13 +179,14 @@ function readPreview(source: FileDetailsSource): FilePreview {
 }
 
 function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
-  const { id, index, collapsed } = entry;
+  const { id, index, collapsed, previewing } = entry;
   const data = patches[index];
   const previous = itemsById.get(id);
-  const sameFile = previous?.data === data && previous.contextKey === contextKey;
+  const sameFile = previous?.data === data && previous.contextKey === contextKey && previous.previewing === previewing;
   if (sameFile && previous.item.collapsed === collapsed) return previous.item;
 
-  const content = sameFile ? previous.item : data.item;
+  // Use the same empty, annotated file as image previews so CodeView measures the rendered document.
+  const content = sameFile ? previous.item : previewing ? previewItem(entry.file) : data.item;
   const identity = {
     id,
     collapsed,
@@ -204,6 +212,7 @@ function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
     item,
     data,
     contextKey,
+    previewing,
     requestedContext: sameFile && previous.requestedContext,
   });
   return item;
@@ -225,7 +234,7 @@ async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
   if (!source) return;
   current.requestedContext = true;
   try {
-    const details = await readReviewFile(checkout, source, true);
+    const details = await (entry.document ? readPreview(source, true) : readReviewFile(checkout, source, true));
     const latest = itemsById.get(id);
     const active = entries.get(id);
     if (!details || !viewer || !latest || !active || latest.contextKey !== contextKey
@@ -246,6 +255,17 @@ async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
     if (latest?.contextKey === current.contextKey && latest.item.type === "diff"
       && latest.item.fileDiff === fileDiff) latest.requestedContext = false;
   }
+}
+
+function scrollToFile(id: string, offset: number): void {
+  jumpedFile = id;
+  jumpedFileOffset = offset;
+  viewer?.scrollTo({
+    type  : "item",
+    id,
+    align : "start",
+    offset: -offset,
+  });
 }
 
 function mountControls(host: HTMLElement, initial: ReviewEntry): void {
@@ -301,6 +321,20 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
         get busy() {
           return busy;
         },
+        onpreview() {
+          pendingFocus = {
+            id,
+            preview: true,
+          };
+          onactivefile((entries.get(id) ?? initial).index);
+          if (documentPreviews.has(id)) documentPreviews.delete(id);
+          else documentPreviews.add(id);
+          overrides.set(id, false);
+          void tick().then(() => {
+            scrollToFile(id, 0);
+            restoreFocus();
+          });
+        },
         ontoggle() {
           overrides.set(id, !(entries.get(id) ?? initial).collapsed);
         },
@@ -348,19 +382,13 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
 }
 
 onMount(() => {
-  const binaryStyles = new globalThis.CSSStyleSheet();
-
-  // Pierre gives an empty file one row. Keep it measurable for virtualization.
-  binaryStyles.replaceSync(`
-    [data-code] { grid-template-columns: 0 minmax(0, 1fr); }
-    [data-gutter] { visibility: hidden; }
-    [data-line], [data-column-number] { height: 1px; visibility: hidden; }
-  `);
+  const fileStyles = new globalThis.CSSStyleSheet();
+  fileStyles.replaceSync(streamStyles);
   const options: CodeViewOptions<undefined, undefined> = {
-    // Include the 5px of padding and divider space on either side of the file.
-    itemMetrics         : { diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 10 },
+    itemMetrics         : { lineHeight: 22 },
     layout              : streamLayout,
     overflow            : "wrap",
+    diffIndicators      : "classic",
     stickyHeaders       : true,
     hunkSeparators      : "line-info",
     renderHeaderPrefix  : (file, { item }) => headerSlot(item.id, "prefix"),
@@ -371,7 +399,7 @@ onMount(() => {
 
       const directory = root.ownerDocument.createElement("bdi");
       const parentPath = path.slice(0, separator);
-      directory.className = "block truncate font-normal text-muted";
+      directory.className = "block truncate text-[12px] font-normal text-muted";
       directory.textContent = parentPath;
       directory.title = parentPath;
       return directory;
@@ -402,15 +430,12 @@ onMount(() => {
       if (phase === "mount") {
         const initial = entries.get(id);
         if (initial) {
-          if (shadow) {
-            const styles = shadow.adoptedStyleSheets.filter(sheet => sheet !== binaryStyles);
-            shadow.adoptedStyleSheets = patches[initial.index].binary ? [...styles, binaryStyles] : styles;
-          }
+          if (shadow && !shadow.adoptedStyleSheets.includes(fileStyles)) shadow.adoptedStyleSheets.push(fileStyles);
           mountControls(host, initial);
         }
       }
       void loadDiffContext(item);
-      if (pendingFocus === id || retainedFocus) void tick().then(restoreFocus);
+      if (pendingFocus?.id === id || retainedFocus) void tick().then(restoreFocus);
       if (hasScrolled && !activeFileSyncQueued) {
         activeFileSyncQueued = true;
 
@@ -463,6 +488,7 @@ onMount(() => {
         if (next.has(id)) continue;
         itemsById.delete(id);
         previews.delete(id);
+        documentPreviews.delete(id);
         overrides.delete(id);
       }
     });
@@ -476,17 +502,6 @@ onMount(() => {
     viewer = null;
   };
 });
-
-function scrollToFile(id: string, offset: number): void {
-  jumpedFile = id;
-  jumpedFileOffset = offset;
-  viewer?.scrollTo({
-    type  : "item",
-    id,
-    align : "start",
-    offset: -offset,
-  });
-}
 
 export function keepViewedLayout(): void {
   preserveViewedLayout = true;
@@ -516,10 +531,25 @@ export async function restorePosition(index: number, offset: number, collapsed: 
 
 export function jumpTo(index: number): void {
   const id = fileId(index);
-  pendingFocus = id;
+  pendingFocus = {
+    id,
+    preview: false,
+  };
   retainedFocus = null;
   scrollToFile(id, 0);
   restoreFocus();
+}
+
+export function fileShortcut(key: "j" | "k" | "v", selected: number): void {
+  if (busy) return;
+  if (key === "v") {
+    onreview(selected);
+    return;
+  }
+  const next = order[order.indexOf(selected) + (key === "j" ? 1 : -1)];
+  if (typeof next !== "number") return;
+  onactivefile(next);
+  jumpTo(next);
 }
 </script>
 
