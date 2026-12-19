@@ -60,11 +60,17 @@ pub(crate) struct ReviewObjects {
     pub alternate: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ObjectSource<'a> {
+    Snapshot(&'a ReviewObjects),
+    Pull,
+}
+
 pub(crate) fn git_with_objects(
     checkout: &Path,
     args: &[&str],
     paths: &[&OsStr],
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<Vec<u8>, String> {
     git_with_storage(checkout, args, paths, None, objects).map(|(output, _)| output)
 }
@@ -81,7 +87,7 @@ fn git_with_storage(
     args: &[&str],
     paths: &[&OsStr],
     index: Option<&Path>,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     let is_diff = args.starts_with(&["diff"]) || args.starts_with(&["--literal-pathspecs", "diff"]);
     let limit = if is_diff {
@@ -121,7 +127,7 @@ fn run_git<T>(
     args: &[&str],
     paths: &[&OsStr],
     index: Option<&Path>,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
     read: impl FnOnce(ChildStdout) -> Result<T, String>,
     failure_output: fn(&T) -> &[u8],
 ) -> Result<(T, Vec<u8>), String> {
@@ -164,10 +170,19 @@ fn run_git<T>(
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    if let Some(objects) = objects {
-        command
-            .env("GIT_OBJECT_DIRECTORY", &objects.directory)
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects.alternate);
+    match objects {
+        Some(ObjectSource::Snapshot(objects)) => {
+            command
+                .env("GIT_OBJECT_DIRECTORY", &objects.directory)
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects.alternate);
+        }
+        Some(ObjectSource::Pull) => {
+            // Local replacements must never change the contents of a GitHub object.
+            command
+                .env("GIT_NO_REPLACE_OBJECTS", "1")
+                .env("GIT_NO_LAZY_FETCH", "1");
+        }
+        None => {}
     }
     #[cfg(windows)]
     {
@@ -377,6 +392,16 @@ fn noninteractive_fetch_options(checkout: &Path) -> Vec<&'static str> {
     options
 }
 
+pub(crate) fn has_pull_commit(checkout: &Path, sha: &str) -> bool {
+    git_with_objects(
+        checkout,
+        &["cat-file", "-t", sha],
+        &[],
+        Some(ObjectSource::Pull),
+    )
+    .is_ok_and(|kind| kind == b"commit\n")
+}
+
 pub(crate) fn fetch_pull_objects(
     checkout: &Path,
     remote: &str,
@@ -389,6 +414,8 @@ pub(crate) fn fetch_pull_objects(
         args.extend_from_slice(&[
             "fetch",
             "--no-tags",
+            "--no-prune",
+            "--no-prune-tags",
             "--no-write-fetch-head",
             "--no-recurse-submodules",
             "--no-auto-maintenance",
@@ -403,16 +430,21 @@ pub(crate) fn fetch_pull_objects(
             let missing: Vec<_> = commits
                 .iter()
                 .copied()
-                .filter(|commit| resolve_commit(checkout, commit).is_err())
+                .filter(|commit| !has_pull_commit(checkout, commit))
                 .collect();
             if !missing.is_empty() {
                 fetch(&missing)?;
             }
         }
         // A moved PR ref must never substitute for the pinned commits.
-        commits
+        if commits
             .iter()
-            .try_for_each(|commit| resolve_commit(checkout, commit).map(|_| ()))
+            .all(|commit| has_pull_commit(checkout, commit))
+        {
+            Ok(())
+        } else {
+            Err("The requested pull request commits are unavailable.".into())
+        }
     })
 }
 
@@ -761,7 +793,7 @@ pub(crate) fn resolve_commit(checkout: &Path, revision: &str) -> Result<String, 
 pub(crate) fn resolve_tree(
     checkout: &Path,
     revision: &str,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<String, String> {
     let output = git_with_objects(
         checkout,
@@ -803,7 +835,7 @@ pub(crate) fn compare_commits(
     checkout: &Path,
     start: &str,
     end: &str,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<Vec<ChangedFile>, String> {
     let mut args = vec!["diff", "--patch-with-raw", "-z", "--find-renames"];
     args.extend(PATCH_OPTIONS);
@@ -841,7 +873,7 @@ pub(crate) fn store_worktree_blob(
         checkout,
         &["hash-object", "-w", "--"],
         &[path],
-        Some(objects),
+        Some(ObjectSource::Snapshot(objects)),
     )?;
     Ok(String::from_utf8_lossy(&output).trim_end().into())
 }
@@ -864,7 +896,7 @@ pub(crate) fn snapshot_worktree(
             &["-c", &hooks, "read-tree", "HEAD"],
             &[],
             Some(&candidate),
-            Some(objects),
+            Some(ObjectSource::Snapshot(objects)),
         )?;
     }
     git_with_storage(
@@ -872,14 +904,14 @@ pub(crate) fn snapshot_worktree(
         &["-c", &hooks, "add", "--all", "--"],
         &[],
         Some(&candidate),
-        Some(objects),
+        Some(ObjectSource::Snapshot(objects)),
     )?;
     let (tree, _) = git_with_storage(
         checkout,
         &["-c", &hooks, "write-tree"],
         &[],
         Some(&candidate),
-        Some(objects),
+        Some(ObjectSource::Snapshot(objects)),
     )?;
     Ok(String::from_utf8_lossy(&tree).trim_end().into())
 }

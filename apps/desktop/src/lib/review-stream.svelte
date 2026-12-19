@@ -62,6 +62,7 @@ const {
 }: Properties = $props();
 const overrides = new SvelteMap<string, boolean>();
 const imageLayouts = new SvelteMap<string, ImageLayout>();
+const missingContext = new SvelteMap<string, string>();
 const itemsById = new Map<string, VersionedItem>();
 const mounted = new Map<string, MountedFile>();
 const previews = new Map<string, FilePreview>();
@@ -223,29 +224,38 @@ async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
     github,
   });
   if (!source) return;
+
+  // A complete addition or deletion already contains the entire file.
+  if (source.kind === "github" && (source.status === "A" || source.status === "D")) return;
   current.requestedContext = true;
+  let hydrated = null;
+  let failed = false;
   try {
     const details = await readReviewFile(checkout, source, true);
-    const latest = itemsById.get(id);
-    const active = entries.get(id);
-    if (!details || !viewer || !latest || !active || latest.contextKey !== contextKey
-      || current.contextKey !== contextKey || patches[active.index] !== current.data
-      || latest.item.type !== "diff" || latest.item.fileDiff !== fileDiff) return;
-    const hydrated = hydrateReviewDiff(fileDiff, details);
-    if (!hydrated) return;
-    const next = {
-      ...latest.item,
-      fileDiff: hydrated,
-      version : (latest.item.version ?? 0) + 1,
-    };
-    latest.item = next;
-    viewer.updateItem(next);
+    if (current.contextKey !== contextKey) return;
+    hydrated = details && hydrateReviewDiff(fileDiff, details);
   } catch {
-    // Keep the patch visible and allow retry on a later render.
-    const latest = itemsById.get(id);
-    if (latest?.contextKey === current.contextKey && latest.item.type === "diff"
-      && latest.item.fileDiff === fileDiff) latest.requestedContext = false;
+    failed = true;
   }
+  const latest = itemsById.get(id);
+  const active = entries.get(id);
+  if (!viewer || !latest || !active || latest.contextKey !== contextKey
+    || current.contextKey !== contextKey || patches[active.index] !== current.data
+    || latest.item.type !== "diff" || latest.item.fileDiff !== fileDiff) return;
+  if (!hydrated) {
+    // Retry a failed read on the next render, but don't keep fetching a mismatched file.
+    if (failed) latest.requestedContext = false;
+    if (source.kind === "github") missingContext.set(id, current.contextKey);
+    return;
+  }
+  missingContext.delete(id);
+  const next = {
+    ...latest.item,
+    fileDiff: hydrated,
+    version : (latest.item.version ?? 0) + 1,
+  };
+  latest.item = next;
+  viewer.updateItem(next);
 }
 
 function mountControls(host: HTMLElement, initial: ReviewEntry): void {
@@ -276,6 +286,9 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
         },
         get github() {
           return github;
+        },
+        get contextUnavailable() {
+          return missingContext.get(id) === contextKey;
         },
         get diffLayout() {
           return layout;

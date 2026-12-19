@@ -196,6 +196,7 @@ export type {
   ComparisonSession,
   ComparisonUpdate,
   DiffLayout,
+  GitHubRemote,
   Project,
   Registration,
   ReviewRetention,

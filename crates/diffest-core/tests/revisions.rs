@@ -1,5 +1,8 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use diffest_core::{Application, ComparisonMode, FileDetailsSource, PatchSide, ProjectVisibility};
+use diffest_core::{
+    Application, ComparisonMode, FileDetailsSource, FileRead, PatchSide, ProjectVisibility,
+    PullRead,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -28,6 +31,79 @@ fn init_project(directory: &Path) -> PathBuf {
     main.canonicalize().unwrap()
 }
 
+fn register_pull_checkout(directory: &Path, checkout: &Path, remote: &str) -> Application {
+    git(
+        checkout,
+        &["remote", "add", remote, "https://github.com/acme/widgets.git"],
+    );
+    let app = Application::new(directory.join("diffest.sqlite3"));
+    app.register_project(checkout).unwrap();
+    app
+}
+
+#[test]
+fn pull_comparison_uses_the_reviewed_baseline_and_original_renamed_blobs() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    let original = "const prefix = 1;\nconst value = 'old';\nconst suffix = 2;\n";
+    let edited = original.replace("old", "new");
+    fs::write(checkout.join("old.ts"), original).unwrap();
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "-m", "Shared baseline"]);
+    let baseline = git(&checkout, &["rev-parse", "HEAD"]);
+    git(&checkout, &["switch", "-c", "topic"]);
+    git(&checkout, &["mv", "old.ts", "new.ts"]);
+    fs::write(checkout.join("new.ts"), &edited).unwrap();
+    git(&checkout, &["commit", "-am", "Rename and edit"]);
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    git(&checkout, &["switch", "main"]);
+    git(&checkout, &["merge", "--ff-only", "topic"]);
+    fs::write(checkout.join("new.ts"), "base moved past the change\n").unwrap();
+    git(&checkout, &["commit", "-am", "Move base"]);
+    let base = git(&checkout, &["rev-parse", "HEAD"]);
+    git(&checkout, &["replace", &head, &base]);
+    fs::write(checkout.join("new.ts"), "unfinished edits\n").unwrap();
+    let app = register_pull_checkout(temp.path(), &checkout, "origin");
+    let comparison = app
+        .prepare_pull_comparison(
+            &checkout,
+            "acme/widgets",
+            [&base, &head],
+            Some(&baseline),
+            PullRead::Open {
+                number: 42,
+                commits: 1,
+            },
+        )
+        .unwrap();
+    let files = comparison.files().unwrap();
+    assert_eq!(files.len(), 1);
+    let file = &files[0];
+    assert_eq!(file.status, 'R');
+    assert_eq!(file.previous_path.as_deref(), Some("old.ts"));
+    assert_eq!(file.path, "new.ts");
+    assert!(file.patch.contains("+const value = 'new';"));
+    let versions = comparison
+        .file_versions(
+            &file.path,
+            file.previous_path.as_deref(),
+            file.status,
+            FileRead::DiffText,
+        )
+        .unwrap();
+    let before = versions.before.unwrap();
+    let after = versions.after.unwrap();
+    assert_eq!(before.path, "old.ts");
+    assert_eq!(before.text.as_deref(), Some(original));
+    assert_eq!(after.path, "new.ts");
+    assert_eq!(after.text, Some(edited));
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), "main");
+    assert_eq!(
+        fs::read_to_string(checkout.join("new.ts")).unwrap(),
+        "unfinished edits\n"
+    );
+}
+
 #[test]
 fn pull_file_fallback_reads_the_pinned_comparison_without_switching_branches() {
     let temp = tempfile::tempdir().unwrap();
@@ -42,45 +118,76 @@ fn pull_file_fallback_reads_the_pinned_comparison_without_switching_branches() {
     git(&checkout, &["commit", "-am", "Pull request head"]);
     let head = git(&checkout, &["rev-parse", "HEAD"]);
     fs::write(&path, "advanced head\n").unwrap();
-    git(&checkout, &["commit", "-am", "Advance topic after opening the PR"]);
+    git(
+        &checkout,
+        &["commit", "-am", "Advance topic after opening the PR"],
+    );
     git(&checkout, &["switch", "main"]);
     fs::write(&path, "base branch tip\n").unwrap();
     git(&checkout, &["commit", "-am", "Diverge from topic"]);
     let base = git(&checkout, &["rev-parse", "HEAD"]);
     fs::write(&path, "working edits\n").unwrap();
-    git(&checkout, &["remote", "add", "upstream", "https://github.com/acme/widgets.git"]);
-
-    let app = Application::new(temp.path().join("diffest.sqlite3"));
-    app.register_project(&checkout).unwrap();
-    let start = app
-        .prepare_pull_comparison(&checkout, "acme/widgets", 42, [&base, &head], None, 'M')
-        .unwrap();
-    assert_eq!(start, ancestor);
-    let missing = "0000000000000000000000000000000000000001";
-    assert!(app
-        .prepare_pull_comparison(&checkout, "acme/widgets", 42, [missing, &head], None, 'A')
-        .is_ok());
-    assert_eq!(
-        app.prepare_pull_comparison(&checkout, "acme/widgets", 42, [&base, missing], Some(&ancestor), 'D')
-            .unwrap(),
-        ancestor
-    );
-    let details = app
-        .file_details_with_text(
+    let app = register_pull_checkout(temp.path(), &checkout, "upstream");
+    assert!(
+        app.prepare_pull_comparison(
             &checkout,
-            FileDetailsSource::Comparison {
-                start,
-                end: head,
-                path: "notes.txt".to_owned(),
-                previous_path: None,
-                path_bytes: None,
-                previous_path_bytes: None,
-                status: 'M',
+            "acme/widgets",
+            [&base, &head],
+            None,
+            PullRead::Open {
+                number: 42,
+                commits: 2
+            }
+        )
+        .is_err()
+    );
+    let comparison = app
+        .prepare_pull_comparison(
+            &checkout,
+            "acme/widgets",
+            [&base, &head],
+            None,
+            PullRead::Open {
+                number: 42,
+                commits: 1,
             },
         )
         .unwrap();
-    assert_eq!(details.before.unwrap().text.as_deref(), Some("merge base\n"));
-    assert_eq!(details.after.unwrap().text.as_deref(), Some("pinned head\n"));
+    assert_eq!(comparison.start(), ancestor);
+    let missing = "0000000000000000000000000000000000000001";
+    assert!(
+        app.prepare_pull_comparison(
+            &checkout,
+            "acme/widgets",
+            [missing, &head],
+            None,
+            PullRead::File { status: 'A' }
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        app.prepare_pull_comparison(
+            &checkout,
+            "acme/widgets",
+            [&base, missing],
+            Some(&ancestor),
+            PullRead::File { status: 'D' }
+        )
+        .unwrap()
+        .start(),
+        ancestor
+    );
+    let details = comparison
+        .file_versions("notes.txt", None, 'M', FileRead::DiffText)
+        .unwrap();
+    assert_eq!(
+        details.before.unwrap().text.as_deref(),
+        Some("merge base\n")
+    );
+    assert_eq!(
+        details.after.unwrap().text.as_deref(),
+        Some("pinned head\n")
+    );
     assert_eq!(git(&checkout, &["branch", "--show-current"]), "main");
     assert_eq!(fs::read_to_string(path).unwrap(), "working edits\n");
 }
@@ -2306,4 +2413,172 @@ fn settings_migrate_once_and_use_manual_json_edits_after_restart() {
     reopened.settings().save_theme(&version, Theme::System).unwrap();
     assert_eq!(read_json(&global_dir)["theme"], "system");
     assert_eq!(read_json(&global_dir)["customKey"], "manual");
+}
+
+#[test]
+fn pull_comparison_recovers_omissions_only_when_the_pr_matches() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    fs::write(checkout.join("notes.txt"), "old\n").unwrap();
+    fs::write(checkout.join("removed.txt"), "deleted\n").unwrap();
+    fs::write(checkout.join("old.png"), b"\x89PNG\0").unwrap();
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "-m", "Shared baseline"]);
+    let base = git(&checkout, &["rev-parse", "HEAD"]);
+    fs::write(checkout.join("notes.txt"), "new\nmore\n").unwrap();
+    git(&checkout, &["rm", "removed.txt"]);
+    git(&checkout, &["mv", "old.png", "new.png"]);
+    git(&checkout, &["commit", "-am", "Edit and delete"]);
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    let app = register_pull_checkout(temp.path(), &checkout, "origin");
+    let comparison = app
+        .prepare_pull_comparison(
+            &checkout,
+            "acme/widgets",
+            [&base, &head],
+            None,
+            PullRead::Open {
+                number: 42,
+                commits: 1,
+            },
+        )
+        .unwrap();
+    let mut files = vec![diffest_core::PullFile {
+        path: "notes.txt".into(),
+        previous_path: None,
+        status: 'M',
+        additions: 2,
+        deletions: 1,
+        patch: "@@ -1 +1,2 @@\n-wrong baseline\n+new".into(),
+    }];
+    assert!(comparison.recover_files(&mut files, 3).is_err());
+    assert_eq!(files.len(), 1);
+    files[0].patch = "@@ -1 +1,2 @@\n-old\n+new".into();
+    comparison.recover_files(&mut files, 3).unwrap();
+    assert!(files[0].patch.contains("-old\n+new\n+more"));
+    let image = files.iter().find(|file| file.path == "new.png").unwrap();
+    assert_eq!(image.previous_path.as_deref(), Some("old.png"));
+    assert!(
+        image.patch.is_empty(),
+        "A pure rename must keep its preview"
+    );
+    let removed = files
+        .iter()
+        .find(|file| file.path == "removed.txt")
+        .unwrap();
+    assert_eq!(removed.status, 'D');
+    assert_eq!(removed.deletions, 1);
+    let details = comparison
+        .file_versions("removed.txt", None, 'D', FileRead::DiffText)
+        .unwrap();
+    assert_eq!(details.before.unwrap().text.as_deref(), Some("deleted\n"));
+    assert!(details.after.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn fetches_a_fork_head_from_the_linked_upstream_without_following_a_moved_pr_ref() {
+    use std::{env, os::unix::fs::PermissionsExt};
+
+    const FIXTURE: &str = "DIFFEST_TEST_PULL_UPSTREAM";
+    let Some(root) = env::var_os(FIXTURE) else {
+        // Keep the mock SSH transport private to this process.
+        let temp = tempfile::tempdir().unwrap();
+        let ssh = temp.path().join("ssh");
+        fs::write(&ssh, r#"#!/bin/sh
+case "$*" in
+    *"git-upload-pack 'acme/widgets.git'") exec git upload-pack "$DIFFEST_TEST_PULL_UPSTREAM/project" ;;
+    *) exit 1 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "fetches_a_fork_head_from_the_linked_upstream_without_following_a_moved_pr_ref",
+                "--nocapture",
+            ])
+            .env(FIXTURE, temp.path())
+            .env("GIT_SSH", ssh)
+            .env_remove("GIT_SSH_COMMAND")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let root = PathBuf::from(root);
+    let upstream = init_project(&root);
+    fs::write(upstream.join("notes.txt"), "shared\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&root, &["clone", "--no-local", "project", "fork"]);
+    let checkout = root.join("fork");
+    git(
+        &checkout,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:fork/widgets.git",
+        ],
+    );
+    git(
+        &checkout,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "git@github.com:acme/widgets.git",
+        ],
+    );
+    git(&checkout, &["switch", "-c", "local-work"]);
+    fs::write(checkout.join("notes.txt"), "draft\n").unwrap();
+    git(&checkout, &["add", "."]);
+    fs::write(checkout.join("notes.txt"), "unfinished\n").unwrap();
+    fs::write(checkout.join(".git/FETCH_HEAD"), "preserve\n").unwrap();
+    let refs = git(&checkout, &["show-ref"]);
+
+    git(&upstream, &["switch", "--detach"]);
+    fs::write(upstream.join("notes.txt"), "from fork\n").unwrap();
+    git(&upstream, &["commit", "-am", "Contributor head"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["update-ref", "refs/pull/42/head", &head]);
+    git(&upstream, &["switch", "main"]);
+    let app = Application::new(root.join("diffest.sqlite3"));
+    app.register_project(&checkout).unwrap();
+    let open = |sha: &str| {
+        app.prepare_pull_comparison(
+            &checkout,
+            "acme/widgets",
+            [&base, sha],
+            Some(&base),
+            PullRead::Open {
+                number: 42,
+                commits: 1,
+            },
+        )
+    };
+    let missing = "1111111111111111111111111111111111111111";
+    assert!(open(missing).is_err());
+    let comparison = open(&head).unwrap();
+    let versions = comparison
+        .file_versions("notes.txt", None, 'M', FileRead::DiffText)
+        .unwrap();
+    assert_eq!(versions.after.unwrap().text.as_deref(), Some("from fork\n"));
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), "local-work");
+    assert_eq!(git(&checkout, &["show-ref"]), refs);
+    assert_eq!(git(&checkout, &["show", ":notes.txt"]), "draft");
+    assert_eq!(
+        fs::read_to_string(checkout.join("notes.txt")).unwrap(),
+        "unfinished\n"
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join(".git/FETCH_HEAD")).unwrap(),
+        "preserve\n"
+    );
 }
