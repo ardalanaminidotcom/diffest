@@ -14,6 +14,7 @@ import { type ReviewPatch, hydrateReviewDiff, previewItem } from "./patch.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
 import streamStyles from "./review-stream.css?raw";
 import { getReviewWorkerPool } from "./review-worker-pool.js";
+import { windowChrome } from "./window-chrome.js";
 
 interface Properties {
   files: ChangedFile[];
@@ -285,6 +286,12 @@ function scrollToFile(id: string, offset: number): void {
   });
 }
 
+// Use logical scroll coordinates so a physical scroll page isn't mistaken for the end of the review.
+function maximumScrollTop(view: CodeView): number {
+  const contentHeight = view.getItemTopOffset() + view.getScrollHeight() + streamLayout.paddingBottom;
+  return Math.max(0, contentHeight - view.getHeight());
+}
+
 // WebKit can paint a wheel step before CodeView repositions its virtualized rows,
 // moving the nested sticky header for one frame. Commit both in the same frame.
 function syncWheelScroll(view: CodeView): () => void {
@@ -293,7 +300,11 @@ function syncWheelScroll(view: CodeView): () => void {
 
   function applyScroll(): void {
     frame = null;
-    const pixels = Math.trunc(delta);
+    const top = view.getScrollTop();
+    const target = top + delta;
+
+    // Let CodeView clamp overshoots without carrying a fraction into the reverse gesture.
+    const pixels = target > 0 && target < maximumScrollTop(view) ? Math.trunc(delta) : delta;
     delta -= pixels;
     const first = order[0];
     if (!pixels || first == null) return;
@@ -304,7 +315,7 @@ function syncWheelScroll(view: CodeView): () => void {
       type  : "item",
       id    : fileId(first),
       align : "start",
-      offset: -(view.getScrollTop() + pixels),
+      offset: -(top + pixels),
     });
     view.render(true);
   }
@@ -412,11 +423,7 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
   const lastIndex = order.at(-1);
   if (lastIndex == null) return;
 
-  const height = view.getHeight();
-
-  // Use logical scroll coordinates so a physical scroll page isn't mistaken for the end of the review.
-  const contentHeight = view.getItemTopOffset() + view.getScrollHeight() + streamLayout.paddingBottom;
-  const maximum = Math.max(0, contentHeight - height);
+  const maximum = maximumScrollTop(view);
   const jumpTop = jumpedFile === null ? null : view.getTopForItem(jumpedFile);
 
   // Preserve a clicked file even when the jump is clamped at the end of the review.
@@ -430,7 +437,7 @@ function trackActiveFile(scrollTop: number, view: CodeView): void {
   }
 
   // Use CodeView's logical positions so offscreen files and sticky headers don't affect the lookup.
-  const viewportOffset = height * activeFileViewportFraction;
+  const viewportOffset = view.getHeight() * activeFileViewportFraction;
   const marker = scrollTop + viewportOffset;
   let low = 0;
   let high = order.length;
@@ -513,8 +520,9 @@ onMount(() => {
   const view = new CodeView(options, getReviewWorkerPool());
   viewer = view;
   view.setup(root);
-  const chrome = (globalThis as typeof globalThis & { diffestWindowChrome?: string; }).diffestWindowChrome;
-  const stopWheel = chrome && chrome !== "windows" ? syncWheelScroll(view) : null;
+  const chrome = windowChrome();
+  const webkit = chrome === "macos" || chrome === "gnome" || chrome === "linux";
+  const stopWheel = webkit ? syncWheelScroll(view) : null;
   const unsubscribe = view.subscribeToScroll((scrollTop) => {
     hasScrolled = true;
     trackActiveFile(scrollTop, view);

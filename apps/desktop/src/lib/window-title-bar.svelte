@@ -9,8 +9,7 @@ import x from "@iconify-icons/lucide/x";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type Snippet, onMount } from "svelte";
 import Button from "./ui/button.svelte";
-
-type Chrome = "macos" | "windows" | "gnome" | "linux";
+import { windowChrome } from "./window-chrome.js";
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 interface Properties {
@@ -20,7 +19,7 @@ interface Properties {
 /* eslint-enable @stylistic/key-spacing */
 
 const { projects, files }: Properties = $props();
-const chrome = (globalThis as typeof globalThis & { diffestWindowChrome?: Chrome; }).diffestWindowChrome;
+const chrome = windowChrome();
 const controls = chrome && chrome !== "macos";
 let maximized = $state(false);
 const maximizeAction = $derived(maximized ? "Restore window" : "Maximize window");

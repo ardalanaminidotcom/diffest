@@ -3347,7 +3347,7 @@ it("applies WebKit wheel movement in one diff frame, including small steps up fr
   viewportHeight = shortViewport;
   const target = await openPatchReview(["a.txt", "b.txt", "after.txt"]);
   const stream = element(target, "[aria-label='File diffs']");
-  function handled(deltaY: number, options: WheelEventInit = {}): boolean {
+  function dispatchWheel(deltaY: number, options: WheelEventInit = {}): boolean {
     const event = new WheelEvent("wheel", {
       bubbles   : true,
       cancelable: true,
@@ -3361,22 +3361,22 @@ it("applies WebKit wheel movement in one diff frame, including small steps up fr
     stream.dispatchEvent(event);
     return event.defaultPrevented;
   }
-  const beyondEnd = 10_000;
-  expect(handled(beyondEnd)).toBe(true);
+  const beyondEnd = 10_000.5;
+  expect(dispatchWheel(beyondEnd)).toBe(true);
   await nextFrame();
   const bottom = stream.scrollTop;
   expect(bottom).toBeGreaterThan(0);
 
   const halfPixel = -0.5;
-  expect(handled(halfPixel)).toBe(true);
-  expect(handled(halfPixel)).toBe(true);
+  expect(dispatchWheel(halfPixel)).toBe(true);
+  expect(dispatchWheel(halfPixel)).toBe(true);
   expect(stream.scrollTop).toBe(bottom);
   await nextFrame();
   expect(stream.scrollTop).toBe(bottom - 1);
-  expect(handled(-1, { ctrlKey: true })).toBe(false);
-  expect(handled(-1, { shiftKey: true })).toBe(false);
-  expect(handled(-1, { deltaX: 2 })).toBe(false);
-  expect(handled(-1, { deltaMode: WheelEvent.DOM_DELTA_LINE })).toBe(false);
+  expect(dispatchWheel(-1, { ctrlKey: true })).toBe(false);
+  expect(dispatchWheel(-1, { shiftKey: true })).toBe(false);
+  expect(dispatchWheel(-1, { deltaX: 2 })).toBe(false);
+  expect(dispatchWheel(-1, { deltaMode: WheelEvent.DOM_DELTA_LINE })).toBe(false);
   await nextFrame();
   expect(stream.scrollTop).toBe(bottom - 1);
 });
