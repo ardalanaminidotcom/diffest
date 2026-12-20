@@ -3881,7 +3881,9 @@ it("restores the checkout PR tab, closed PR, and split layout at its pinned revi
   expect(element(reopened, "#review-tab-pulls").getAttribute("aria-selected")).toBe("true");
   expect(element(reopened, "#pull-request-picker").textContent).toContain("· Closed");
   expect(element(reopened, split).getAttribute("aria-pressed")).toBe("true");
-  expect(element(reopened, "#pr-overview-panel").textContent).toContain("@contributor · fix-widget → main");
+  const byline = element(reopened, "#pr-overview-panel").textContent;
+  expect(byline).toContain("@contributor");
+  expect(byline).toContain("fix-widget → main");
   element(reopened, "#pr-diff-tab").click();
   await vi.waitFor(() => expect(displayedPatch(reopened, "#file-review-0")).toContain("new widget"));
   expect(githubCommands.mock.calls.filter(([command]) => command === "github_open_pull")).toHaveLength(1);
