@@ -27,6 +27,8 @@ In **Settings → GitHub**, choose **Connect GitHub** and enter the device code 
 
 Existing Diffest users reconnect once after the OAuth migration. Saved projects, review positions, and locally queued viewed marks still use the same GitHub identities and repository IDs. In Projects, choose **Add Project → Add a GitHub repository**. Search by owner or repository name, or paste a repository or pull request URL. Confirm the selection to save the repository in Projects and open its pull requests without cloning. Open a small PR, mark a file viewed in Diffest, and confirm the change in GitHub. Unmark it in GitHub, then focus Diffest and check that progress updates. Push to the test PR and confirm the original diff stays visible until you choose **Refresh**.
 
+To check hot reload in a development build, save a small markup edit in `src/lib/github-review.svelte` while **Refresh** is visible. After Vite reloads the review, choose **Refresh**. The button should read **Refreshing…** and stay disabled while the request runs, then disappear when the new diff loads. Repeat from both **Overview** and **Diff**.
+
 ## Build and test
 
 Run these commands from the repository root.

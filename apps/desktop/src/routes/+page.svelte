@@ -35,7 +35,7 @@ import {
   removeOtherAccountSnapshots, removeProjectSnapshots, saveCheckoutPulls,
   savePullLayout, savedCheckoutPulls, savedPullLayout,
 } from "../lib/github-review-session.js";
-import GitHubReview from "../lib/github-review.svelte";
+import GitHubReview, { type PullRefreshStatus } from "../lib/github-review.svelte";
 import {
   type GitHubAccount, type GitHubProject, type GitHubPullCatalog, type GitHubRepository,
   githubError, githubPublicRepositoryMissing,
@@ -157,7 +157,7 @@ let activeProjectId = $state<number | null>(null);
 let githubProject = $state.raw<GitHubProject | null>(null);
 let checkoutPullReview = $state.raw<GitHubProject | null>(null);
 let pullReview = $state<ReturnType<typeof GitHubReview>>();
-const pullRefreshStatus = $derived(pullReview?.refreshStatus());
+let pullRefreshStatus = $state<PullRefreshStatus>(null);
 const mountedGitHubProject = $derived(githubProject ?? checkoutPullReview);
 const selectedProjectId = $derived(githubProject?.projectId ?? activeProjectId);
 const viewingCheckoutPulls = $derived(githubProject !== null && githubProject.projectId === activeProjectId);
@@ -2002,12 +2002,13 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {#if githubProject}
         <div class="ms-auto flex items-center gap-[0.45rem]">
           {#if pullRefreshStatus}
-            <span class="sr-only" role="status">New changes available</span>
+            {@const refreshing = pullRefreshStatus === "refreshing"}
+            <span class="sr-only" role="status">{refreshing ? "Refreshing review…" : "New changes available"}</span>
             <Button id="github-refresh-review" class="review-refresh inline-flex shrink-0 items-center gap-1.5"
-              title="Refresh review" disabled={busy || pullRefreshStatus === "refreshing"} aria-busy={pullRefreshStatus === "refreshing"}
+              title="Refresh review" disabled={busy || refreshing} aria-busy={refreshing}
               onclick={event => void refreshPullReview(event.currentTarget)}>
-              <Icon icon={rotateCw} class="ui-icon" aria-hidden="true" />
-              {pullRefreshStatus === "refreshing" ? "Refreshing…" : "Refresh"}
+              <Icon icon={rotateCw} class={["ui-icon", refreshing && "motion-safe:animate-spin"]} aria-hidden="true" />
+              {refreshing ? "Refreshing…" : "Refresh"}
             </Button>
           {/if}
           <DiffLayoutControl value={pullLayout} label="Diff layout" disabled={busy} onselect={next => {
@@ -2146,6 +2147,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           checkout={opened === checkoutPullReview ? activeCheckout || mainCheckout || "" : ""}
           repositories={opened === checkoutPullReview && activeProject ? pullRepositories(activeProject) : []}
           connectionExpired={githubConnection.expired} onsettings={() => openSettings("github")}
+          onrefreshstatus={status => { pullRefreshStatus = status; }}
           onrepository={name => {
             const project = activeProject;
             if (project) void run(() => showCheckoutPulls(project, name));

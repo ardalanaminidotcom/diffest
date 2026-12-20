@@ -1346,16 +1346,20 @@ const updatedGithubReview = {
   })),
 };
 
-async function openRefreshedPull(repository = githubRepository): Promise<{
-  target : HTMLElement;
+async function beginPullRefresh(repository = githubRepository): Promise<{
+  target: HTMLElement;
   updates: ReturnType<typeof vi.fn>;
+  pending: PromiseWithResolvers<GitHubReview>;
 }> {
   revisionCommands.mockResolvedValue([]);
+  const pending = Promise.withResolvers<GitHubReview>();
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   onTestFinished(() => {
+    pending.resolve(updatedGithubReview);
     vi.useRealTimers();
   });
-  let current = githubReview;
+  const opens = vi.fn().mockResolvedValue(updatedGithubReview);
+  opens.mockResolvedValueOnce(githubReview).mockReturnValueOnce(pending.promise);
   const updates = vi.fn().mockResolvedValueOnce({
     revision: secondRevision,
     viewed  : null,
@@ -1364,8 +1368,18 @@ async function openRefreshedPull(repository = githubRepository): Promise<{
   githubCommands.mockImplementation(async (command, parameters) => {
     if (command === "github_session") return githubAccount;
     if (command === "github_repositories") return [repository];
-    if (command === "github_pulls") return pullCatalog([githubPull]);
-    if (command === "github_open_pull") return current;
+    if (command === "github_pulls") return pullCatalog([githubPull, anotherPull]);
+    if (command === "github_open_pull") {
+      if (parameters.number === anotherPull.number) {
+        return {
+          ...githubReview,
+          ...anotherPull,
+          id         : "PR_2",
+          description: "Second pull request",
+        };
+      }
+      return opens();
+    }
     if (command === "github_viewed") return updates(parameters);
     return null;
   });
@@ -1377,12 +1391,56 @@ async function openRefreshedPull(repository = githubRepository): Promise<{
   diff.click();
   await vi.waitFor(() => expect(displayedPatch(target)).toContain("new widget"));
 
-  current = updatedGithubReview;
   globalThis.dispatchEvent(new Event("focus"));
   const refresh = await vi.waitFor(() => element(target, refreshSelector));
+  refresh.focus();
+  refresh.click();
+  flushSync();
+  expect(refresh.textContent.trim()).toBe("Refreshing…");
+  expect(refresh.getAttribute("aria-busy")).toBe("true");
+  expect(refresh).toHaveProperty("disabled", true);
+  expect(target.textContent).not.toContain("New changes available");
+  return {
+    target,
+    updates,
+    pending,
+  };
+}
+
+it("shows refresh progress only for the active pull request", async () => {
+  const { target, pending } = await beginPullRefresh();
+  await chooseGitHubPull(target, anotherPull.number);
+  await vi.waitFor(() => expect(target.textContent).toContain("Second pull request"));
+  expect(target.querySelector(refreshSelector)).toBeNull();
+  pending.resolve(updatedGithubReview);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(target.textContent).toContain("Second pull request");
+  expect(target.querySelector(refreshSelector)).toBeNull();
+});
+
+it("allows retry after a failed PR refresh without losing the original diff", async () => {
+  const { target, pending } = await beginPullRefresh();
+  pending.reject(new Error("Could not load the changes"));
+  await vi.waitFor(() => expect(element(target, "[role=alert]").textContent).toContain("Could not load the changes"));
+  expect(displayedPatch(target)).toContain("new widget");
+  const refresh = element(target, refreshSelector);
+  expect(refresh.textContent.trim()).toBe("Refresh");
+  expect(refresh).toHaveProperty("disabled", false);
   refresh.click();
   await vi.waitFor(() => expect(displayedPatch(target)).toContain("newer widget"));
   expect(target.querySelector(refreshSelector)).toBeNull();
+  expect(target.textContent).not.toContain("Could not load the changes");
+});
+
+async function openRefreshedPull(repository = githubRepository): Promise<{
+  target: HTMLElement;
+  updates: ReturnType<typeof vi.fn>;
+}> {
+  const { target, updates, pending } = await beginPullRefresh(repository);
+  pending.resolve(updatedGithubReview);
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("newer widget"));
+  expect(target.querySelector(refreshSelector)).toBeNull();
+  expect(document.activeElement).toBe(element(target, "[aria-label='Window title bar'] [aria-controls=changed-files]"));
   return {
     target,
     updates,

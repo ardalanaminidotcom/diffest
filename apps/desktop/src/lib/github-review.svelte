@@ -1,3 +1,7 @@
+<script module lang="ts">
+export type PullRefreshStatus = "available" | "refreshing" | null;
+</script>
+
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { DiffLayout } from "./revisions.js";
@@ -43,6 +47,7 @@ interface Properties {
     fullName: string;
   }>;
   onrepository(name: string): void;
+  onrefreshstatus(status: PullRefreshStatus): void;
   onsettings(): void;
   active: boolean;
   sidebar: Sidebar;
@@ -68,7 +73,7 @@ interface ReviewScrollPosition {
 const {
   project, account, connectionExpired, pullCatalogs, repositories, onrepository, onsettings, active, sidebar, visible,
   filesWidth, fileSidebarLayout, mainCheckout, checkout, categoryVersion, layout, theme,
-  resize, reviewTabs, onexpired,
+  resize, reviewTabs, onrefreshstatus, onexpired,
 }: Properties = $props();
 
 let number = $state<number | null>(null);
@@ -99,7 +104,6 @@ const panels = ["overview", "diff"] as const;
 let panel = $state<(typeof panels)[number]>("overview");
 let openedDiff = $state(false);
 let overview = $state.raw<GitHubPullOverview | null>(null);
-let refreshing = $state(false);
 let panelTabs = $state<HTMLDivElement>();
 const currentOverview = $derived(overview ?? review);
 const repositoryOwner = $derived(project.repository.fullName.split("/")[0]);
@@ -749,23 +753,19 @@ onMount(() => {
   };
 });
 
+// Track the live review here so a hot reload replaces the toolbar's subscription too.
+$effect(() => {
+  if (!active || !review || !outdated) onrefreshstatus(null);
+  else onrefreshstatus(loadingReview ? "refreshing" : "available");
+});
+
 export function fileShortcut(key: "j" | "k" | "v"): void {
   if (panel === "diff") stream?.fileShortcut(key, selected);
 }
 
-export function refreshStatus(): "available" | "refreshing" | null {
-  if (refreshing) return "refreshing";
-  return outdated && review ? "available" : null;
-}
-
 export async function refresh(): Promise<void> {
   if (!outdated || !review || loadingReview || writing) return;
-  refreshing = true;
-  try {
-    await openPull(review.number);
-  } finally {
-    refreshing = false;
-  }
+  await openPull(review.number);
 }
 </script>
 
