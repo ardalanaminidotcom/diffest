@@ -47,7 +47,9 @@ const tabs = {
   emoji  : "Emoji",
   letters: "Letters",
 } as const;
-const tab = $derived(draft && draft.kind !== "file" && draft.kind !== "image" ? draft.kind : "project");
+const previews = new Map<string, Choice>();
+const custom = $derived(draft?.kind === "file" || draft?.kind === "image" ? null : draft);
+const tab = $derived(custom?.kind ?? "project");
 const selectedPath = $derived(draft?.kind === "file" ? draft.path : null);
 const missingFile = $derived(selectedPath && !options.some(item => item.path === selectedPath));
 const missing = $derived(draft?.kind === "image" ? draft.src === unreadable : Boolean(missingFile));
@@ -65,12 +67,9 @@ $effect(() => {
 
 function selectTab(name: string): void {
   if (tab === name) return;
-  if (name === "project") {
-    draft = saved?.kind === "file" || saved?.kind === "image" ? saved : null;
-    return;
-  }
-  if (saved?.kind === name) {
-    draft = saved;
+  previews.set(tab, draft);
+  if (name === "project" || previews.has(name)) {
+    draft = previews.get(name) ?? null;
     return;
   }
   if (name === "emoji") {
@@ -100,6 +99,12 @@ async function load(): Promise<void> {
     files = result.files;
     selected = result.selected;
     saved = result.choice;
+    if (saved && "color" in saved && !Object.hasOwn(colors, saved.color)) {
+      saved = {
+        ...saved,
+        color: "Blue",
+      };
+    }
     draft = saved;
   } catch (error) {
     message = String(error);
@@ -123,7 +128,10 @@ async function chooseImage(): Promise<void> {
         src : file.src,
       };
     } else {
-      picked = file.path === selected?.path || files.some(item => item.path === file.path) ? null : file;
+      const index = files.findIndex(item => item.path === file.path);
+      if (index !== -1) files = files.with(index, file);
+      else if (file.path === selected?.path) selected = file;
+      else picked = file;
       draft = {
         kind: "file",
         path: file.path,
@@ -158,6 +166,7 @@ function close(): void {
   if (saving) return;
   draft = saved;
   picked = null;
+  previews.clear();
   message = "";
   dialog?.close();
   onedit(false);
@@ -198,7 +207,7 @@ async function save(): Promise<void> {
     {#if choice?.kind === "emoji"}
       <span class="text-[21px] leading-none">{validIcon(choice) ? choice.emoji : "·"}</span>
     {:else if choice?.kind === "lucide" || choice?.kind === "letters"}
-      <span class="paint grid size-full place-items-center rounded-[inherit]" style:--paint={colors[choice.color as keyof typeof colors]}>
+      <span class="paint grid size-full place-items-center rounded-[inherit]" style:--paint={colors[choice.color]}>
         {#if choice.kind === "letters"}
           <strong>{choice.text || "·"}</strong>
         {:else if catalog[choice.name]}
@@ -252,8 +261,8 @@ async function save(): Promise<void> {
             <Button variant="segment" aria-pressed={tab === name} onclick={() => selectTab(name)}>{label}</Button>
           {/each}
         </div>
-        {#if draft && draft.kind !== "file" && draft.kind !== "image"}
-          <ProjectIconLibrary {catalog} choice={draft} onselect={next => { draft = next; }} />
+        {#if custom}
+          <ProjectIconLibrary {catalog} choice={custom} onselect={next => { draft = next; }} />
         {:else}
           <Button variant="row" class="source" aria-pressed={!draft} onclick={() => { draft = null; }}>
             {@render mark(null)}
@@ -298,7 +307,7 @@ async function save(): Promise<void> {
       <footer class="flex items-center justify-end gap-2 border-bs border-divider px-[15px] py-3">
         {#if draft}
           <Button variant="text" class="me-auto inline-flex items-center gap-1 text-[12px] no-underline" disabled={saving}
-            onclick={() => { draft = null; }}><Icon icon={rotateCcw} class="size-[13px]" />Automatic</Button>
+            onclick={() => { previews.set(tab, draft); draft = null; }}><Icon icon={rotateCcw} class="size-[13px]" />Automatic</Button>
         {/if}
         <Button disabled={saving} onclick={close}>Cancel</Button>
         <Button variant="primary" disabled={saving || loading || missing || !validIcon(draft)} onclick={() => void save()}>Done</Button>

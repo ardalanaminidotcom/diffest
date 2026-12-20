@@ -313,13 +313,13 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
 <style>
   /* Pierre scopes the Complete palette to its tree. Match its tokens in the diff header. */
   [data-icon-token="default"],
-  [data-icon-token="text"] { color: light-dark(#84848a, #adadb1); }
+  [data-icon-token="text"] { color: var(--ui-file-neutral); }
   [data-icon-token="npm"],
   [data-icon-token="postcss"],
   [data-icon-token="ruby"],
   [data-icon-token="svelte"],
-  [data-icon-token="yml"] { color: light-dark(#d52c36, #ff6762); }
-  [data-icon-token="git"] { color: light-dark(#ff8c5b, #d5512f); }
+  [data-icon-token="yml"] { color: var(--ui-file-red); }
+  [data-icon-token="git"] { color: var(--ui-file-git); }
   [data-icon-token="claude"],
   [data-icon-token="html"],
   [data-icon-token="json"],
@@ -327,21 +327,21 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
   [data-icon-token="svg"],
   [data-icon-token="swift"],
   [data-icon-token="zig"],
-  [data-icon-token="zip"] { color: light-dark(#d47628, #ffa359); }
+  [data-icon-token="zip"] { color: var(--ui-file-orange); }
   [data-icon-token="babel"],
   [data-icon-token="browserslist"],
-  [data-icon-token="javascript"] { color: light-dark(#d5a910, #ffd452); }
+  [data-icon-token="javascript"] { color: var(--ui-file-yellow); }
   [data-icon-token="bash"],
   [data-icon-token="markdown"],
   [data-icon-token="svgo"],
-  [data-icon-token="vue"] { color: light-dark(#199f43, #5ecc71); }
+  [data-icon-token="vue"] { color: var(--ui-file-green); }
   [data-icon-token="mcp"],
   [data-icon-token="prettier"],
-  [data-icon-token="table"] { color: light-dark(#17a5af, #64d1db); }
+  [data-icon-token="table"] { color: var(--ui-file-teal); }
   [data-icon-token="go"],
   [data-icon-token="oxc"],
   [data-icon-token="react"],
-  [data-icon-token="tailwind"] { color: light-dark(#1ca1c7, #68cdf2); }
+  [data-icon-token="tailwind"] { color: var(--ui-file-cyan); }
   [data-icon-token="biome"],
   [data-icon-token="c"],
   [data-icon-token="cpp"],
@@ -349,17 +349,17 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
   [data-icon-token="python"],
   [data-icon-token="typescript"],
   [data-icon-token="vscode"],
-  [data-icon-token="webpack"] { color: light-dark(#1a85d4, #69b1ff); }
+  [data-icon-token="webpack"] { color: var(--ui-file-blue); }
   [data-icon-token="bootstrap"],
   [data-icon-token="css"],
   [data-icon-token="eslint"],
   [data-icon-token="terraform"],
-  [data-icon-token="wasm"] { color: light-dark(#693acf, #9d6afb); }
+  [data-icon-token="wasm"] { color: var(--ui-file-violet); }
   [data-icon-token="astro"],
   [data-icon-token="database"],
-  [data-icon-token="vite"] { color: light-dark(#a631be, #d568ea); }
+  [data-icon-token="vite"] { color: var(--ui-file-purple); }
   [data-icon-token="graphql"],
   [data-icon-token="image"],
-  [data-icon-token="sass"] { color: light-dark(#d32a61, #ff678d); }
-  [data-icon-token="bun"] { color: light-dark(#594c5b, #79697b); }
+  [data-icon-token="sass"] { color: var(--ui-file-pink); }
+  [data-icon-token="bun"] { color: var(--ui-file-bun); }
 </style>

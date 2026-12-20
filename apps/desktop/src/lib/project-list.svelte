@@ -374,7 +374,7 @@ export { focusActions, focusProject };
   .project-row {
     /* Center the menu and GitHub mark on the two text lines at 17px and 39px. */
     grid-template-columns: minmax(0, 1fr) var(--ui-control-height);
-    grid-template-rows: var(--ui-control-height) 14px 7px;
+    grid-template-rows: 28px 25px;
     padding-right: 1px;
   }
   .project-row:hover { background: color-mix(in srgb, var(--ui-foreground) 6%, transparent); }
@@ -421,12 +421,14 @@ export { focusActions, focusProject };
   }
   .project-row:hover :global(.project-grip) { opacity: 1; }
   .project-row :global(.project-grip:is(:hover, :focus-visible, :active)) { opacity: 1; background: var(--ui-hover); }
-  .project-row :global(.project-actions) { grid-area: 1 / 2; align-self: center; }
-  /* Inset the highlight without shrinking the 32px hit target. */
+  .project-row :global(.project-actions) { display: grid; grid-area: 1 / 2; }
+  /* Keep the actions and repository hit areas separate within the two-line row. */
   .project-row :global(.project-actions > button) {
     position: relative;
     isolation: isolate;
-    padding-top: 2px;
+    min-height: 0;
+    height: 28px;
+    padding-top: 6px;
     border: 0;
     border-radius: 0;
     background: transparent;
@@ -435,7 +437,7 @@ export { focusActions, focusProject };
   .project-row :global(.project-actions > button)::before {
     content: "";
     position: absolute;
-    inset: 6px 3px 4px;
+    inset: 6px 3px 1px;
     z-index: -1;
     border-radius: 6px;
   }
@@ -452,10 +454,22 @@ export { focusActions, focusProject };
     position: relative;
     grid-area: 2 / 2;
     place-self: center;
-    width: 26px;
-    height: 22px;
+    width: 32px;
+    height: 25px;
     min-height: 0;
+    padding-bottom: 3px;
+    border: 0;
+    background: transparent;
+    isolation: isolate;
+    outline-offset: -2px;
+  }
+  .project-row :global(.repository-link:hover)::before {
+    content: "";
+    position: absolute;
+    inset: 2px 3px 3px;
+    z-index: -1;
     border-radius: 6px;
+    background: color-mix(in srgb, var(--ui-foreground) 9%, transparent);
   }
   .project-row :global(.repository-link:hover .github-indicator) { color: var(--ui-accent); }
   .project-row :global(.github-indicator) { pointer-events: none; }

@@ -849,6 +849,19 @@ fn project_icons_keep_local_copies_and_symbol_choices_per_project() {
     );
 }
 
+#[test]
+fn project_icons_ignore_a_folder_that_replaced_the_checkout() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let id = app.register_project(&checkout).unwrap().project.id;
+    fs::rename(&checkout, temp.path().join("moved")).unwrap();
+    fs::create_dir(&checkout).unwrap();
+    fs::write(checkout.join("favicon.svg"), "<svg/>").unwrap();
+    assert!(app.project_icon_root(id).unwrap().is_none());
+    assert!(app.project_icons(id).unwrap().files.is_empty());
+}
+
 #[cfg(unix)]
 #[test]
 fn project_icons_skip_links_outside_the_checkout() {

@@ -15,6 +15,9 @@ const colors = {
   Rose  : "#c54a71",
 };
 
+type IconColor = keyof typeof colors;
+const colorNames = Object.keys(colors).filter((name): name is IconColor => Object.hasOwn(colors, name));
+
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 interface IconFile {
   path: string;
@@ -25,13 +28,13 @@ interface IconFile {
 interface LucideIcon {
   kind: "lucide";
   name: string;
-  color: string;
+  color: IconColor;
 }
 
 interface LettersIcon {
   kind: "letters";
   text: string;
-  color: string;
+  color: IconColor;
 }
 
 interface EmojiIcon {
@@ -76,4 +79,14 @@ function validIcon(choice: Choice): boolean {
   return true;
 }
 
-export { type Catalog, type Choice, type CustomIcon, type IconFile, type ProjectIcons, colors, loadCatalog, validIcon };
+export {
+  type Catalog,
+  type Choice,
+  type CustomIcon,
+  type IconFile,
+  type ProjectIcons,
+  colorNames,
+  colors,
+  loadCatalog,
+  validIcon,
+};

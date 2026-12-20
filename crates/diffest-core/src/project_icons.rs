@@ -1,4 +1,4 @@
-use crate::{Application, file_details::image_format};
+use crate::{Application, file_details::image_format, git};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -141,25 +141,31 @@ fn detect(root: &Path) -> Vec<IconFile> {
 
 impl Application {
     fn icon_settings(&self, id: i64) -> Result<(Option<PathBuf>, Option<ProjectIcon>), String> {
-        let (path, saved) = self
+        let (common, checkout, saved) = self
             .connect()?
             .query_row(
-                "SELECT main_checkout, choice FROM projects
-             LEFT JOIN project_sidebar ON project_sidebar.project_id = projects.id
-             LEFT JOIN project_icons ON project_icons.project_id = projects.id
-             WHERE projects.id = ?1 AND NOT COALESCE(removed, 0)",
+                "SELECT common_directory, main_checkout, choice FROM projects
+                 LEFT JOIN project_sidebar ON project_sidebar.project_id = projects.id
+                 LEFT JOIN project_icons ON project_icons.project_id = projects.id
+                 WHERE projects.id = ?1 AND NOT COALESCE(removed, 0)",
                 [id],
                 |row| {
                     Ok((
                         PathBuf::from(row.get::<_, String>(0)?),
-                        row.get::<_, Option<String>>(1)?,
+                        PathBuf::from(row.get::<_, String>(1)?),
+                        row.get::<_, Option<String>>(2)?,
                     ))
                 },
             )
             .map_err(|error| format!("Cannot read project icon: {error}"))?;
-        // GitHub-only projects have an opaque identifier instead of a checkout.
-        let root = (path.is_absolute() && path.canonicalize().as_ref().ok() == Some(&path))
-            .then_some(path);
+        // A saved path may now belong to another folder. Use the same main checkout as the sidebar.
+        let root = if common.is_absolute() {
+            git::worktrees(&common, &checkout)
+                .ok()
+                .and_then(|(main, _)| main)
+        } else {
+            None
+        };
         let choice = saved.and_then(|json| serde_json::from_str(&json).ok());
         Ok((root, choice))
     }

@@ -2859,6 +2859,42 @@ it("opens the GitHub mark in the browser without selecting the project", async (
   expect(target.querySelector(".project-open[aria-current]")).toBeNull();
 });
 
+async function openProjectIconPicker(target: HTMLElement, button: HTMLElement): Promise<HTMLElement> {
+  button.click();
+  return vi.waitFor(() => element(target, "dialog[open]"));
+}
+
+it("uses the current image when choosing a detected path again", async () => {
+  const path = "public/favicon.png";
+  const updated = "data:image/png;base64,AAAB";
+  projectIcons.mockImplementation(async (command) => {
+    if (command === "choose_project_icon") {
+      return {
+        path,
+        src: updated,
+      };
+    }
+    return {
+      choice: null,
+      files : [
+        {
+          path,
+          src: "data:image/png;base64,AAAA",
+        },
+      ],
+    };
+  });
+  revisionCommands.mockResolvedValueOnce([project]);
+  const target = render();
+  const button = await vi.waitFor(() => element(target, "button[aria-label='Change icon for demo']"));
+  const picker = await openProjectIconPicker(target, button);
+  githubButton(picker, "Choose image…").click();
+  await vi.waitFor(() => expect(element(button, "img").getAttribute("src")).toBe(updated));
+  githubButton(picker, "Done").click();
+  await vi.waitFor(() => expect(target.querySelector("dialog")).toBeNull());
+  expect(element(button, "img").getAttribute("src")).toBe(updated);
+});
+
 it("uses a detected project icon on a separate control without opening the project", async () => {
   const file = {
     path: "public/favicon.png",
@@ -2900,8 +2936,7 @@ it("previews a project file, saves it across relaunch, and returns to automatic 
   const source = (target: HTMLElement): string | null => element(target, `${ trigger } img`).getAttribute("src");
   const target = render();
   await vi.waitFor(() => expect(source(target)).toBe(files[0].src));
-  element(target, trigger).click();
-  let picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  let picker = await openProjectIconPicker(target, element(target, trigger));
   element(picker, "button[title='public/logo.svg']").click();
   flushSync();
   expect(source(target)).toBe(files[1].src);
@@ -2914,8 +2949,7 @@ it("previews a project file, saves it across relaunch, and returns to automatic 
   await vi.waitFor(() => expect(target.querySelector("dialog")).toBeNull());
   const reopened = render();
   await vi.waitFor(() => expect(source(reopened)).toBe(files[1].src));
-  element(reopened, trigger).click();
-  picker = await vi.waitFor(() => element(reopened, "dialog[open]"));
+  picker = await openProjectIconPicker(reopened, element(reopened, trigger));
   githubButton(picker, "Automatic").click();
   githubButton(picker, "Done").click();
   await vi.waitFor(() => expect(source(reopened)).toBe(files[0].src));
@@ -2938,8 +2972,7 @@ it("follows a manually selected image inside the checkout and keeps failed saves
   revisionCommands.mockResolvedValueOnce([project]);
   const target = render();
   const button = await vi.waitFor(() => element(target, "button[aria-label='Change icon for demo']"));
-  button.click();
-  const picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  const picker = await openProjectIconPicker(target, button);
   githubButton(picker, "Choose image…").click();
   await vi.waitFor(() => expect(element(button, "img").getAttribute("src")).toBe(file.src));
   githubButton(picker, "Done").click();
@@ -2986,8 +3019,7 @@ it("rejects an unreadable copy and saves a replacement image for a GitHub-only p
   const broken = await vi.waitFor(() => element(button, "img"));
   expect(invoke).not.toHaveBeenCalledWith("load_markdown_image", expect.anything());
   broken.dispatchEvent(new Event("error"));
-  button.click();
-  const picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  const picker = await openProjectIconPicker(target, button);
   expect(githubButton(picker, "Done").disabled).toBe(true);
   githubButton(picker, "Choose image…").click();
   await vi.waitFor(() => expect(githubButton(picker, "Done").disabled).toBe(false));
@@ -3015,8 +3047,7 @@ it("keeps a colored Lucide icon on a pinned project across reordering", async ()
   ]);
   const target = render();
   const button = await vi.waitFor(() => element(target, "button[aria-label='Change icon for demo']"));
-  button.click();
-  const picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  const picker = await openProjectIconPicker(target, button);
   githubButton(picker, "Lucide").click();
   flushSync();
   fillField(picker, "Search Lucide icons", "rocket");
@@ -3024,12 +3055,17 @@ it("keeps a colored Lucide icon on a pinned project across reordering", async ()
   rocket.click();
   element(picker, "button[title='Teal']").click();
   flushSync();
+  githubButton(picker, "Emoji").click();
+  flushSync();
+  githubButton(picker, "Lucide").click();
+  flushSync();
+  expect(element(picker, "button[title='rocket']").getAttribute("aria-pressed")).toBe("true");
+  expect(element(picker, "button[title='Teal']").getAttribute("aria-pressed")).toBe("true");
   githubButton(picker, "Done").click();
   await vi.waitFor(() => expect(target.querySelector("dialog")).toBeNull());
   projectAction(target, "demo", "down");
   await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["website", "demo"]));
-  button.click();
-  const reopened = await vi.waitFor(() => element(target, "dialog[open]"));
+  const reopened = await openProjectIconPicker(target, button);
   expect(element(reopened, "button[title='Teal']").getAttribute("aria-pressed")).toBe("true");
   expect(element(reopened, "button[title='rocket']").getAttribute("aria-pressed")).toBe("true");
 });
@@ -3038,18 +3074,23 @@ it("saves initials and can cancel an emoji preview without changing them", async
   revisionCommands.mockResolvedValueOnce([project]);
   const target = render();
   const button = await vi.waitFor(() => element(target, "button[aria-label='Change icon for demo']"));
-  button.click();
-  const picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  const picker = await openProjectIconPicker(target, button);
   githubButton(picker, "Letters").click();
   flushSync();
   fillField(picker, "Letters", "DF");
   githubButton(picker, "Done").click();
   await vi.waitFor(() => expect(target.querySelector("dialog")).toBeNull());
   expect(button.textContent.trim()).toBe("DF");
-  button.click();
-  const reopened = await vi.waitFor(() => element(target, "dialog[open]"));
+  const reopened = await openProjectIconPicker(target, button);
   githubButton(reopened, "Emoji").click();
   flushSync();
+  const rocket = githubButton(reopened, "🚀");
+  rocket.focus();
+  pressFocusedKey("ArrowDown");
+  expect(document.activeElement).toBe(githubButton(reopened, "🤖"));
+  pressFocusedKey("ArrowRight");
+  expect(document.activeElement).toBe(githubButton(reopened, "🧪"));
+  expect(reopened.querySelectorAll("[aria-label=Emoji] button[tabindex='0']")).toHaveLength(1);
   githubButton(reopened, "🧩").click();
   flushSync();
   expect(button.textContent.trim()).toBe("🧩");

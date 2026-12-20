@@ -57,6 +57,20 @@
     --ui-removed-number: #ffdbdf;
     --ui-toggle: #e7e9ee;
     --ui-check-border: #9da9be;
+    /* Pierre Complete file colors are scoped to the tree's shadow root. */
+    --ui-file-neutral: light-dark(#84848a, #adadb1);
+    --ui-file-red: light-dark(#d52c36, #ff6762);
+    --ui-file-git: light-dark(#ff8c5b, #d5512f);
+    --ui-file-orange: light-dark(#d47628, #ffa359);
+    --ui-file-yellow: light-dark(#d5a910, #ffd452);
+    --ui-file-green: light-dark(#199f43, #5ecc71);
+    --ui-file-teal: light-dark(#17a5af, #64d1db);
+    --ui-file-cyan: light-dark(#1ca1c7, #68cdf2);
+    --ui-file-blue: light-dark(#1a85d4, #69b1ff);
+    --ui-file-violet: light-dark(#693acf, #9d6afb);
+    --ui-file-purple: light-dark(#a631be, #d568ea);
+    --ui-file-pink: light-dark(#d32a61, #ff678d);
+    --ui-file-bun: light-dark(#594c5b, #79697b);
     --ui-symbol-ink: #fff;
     --ui-symbol-shadow: inset 0 1px 1px #fff2, 0 1px 2px #1d294323;
     --ui-projects-cap: #f0f3f8;
