@@ -1348,19 +1348,19 @@ const updatedGithubReview = {
 
 async function beginPullRefresh(repository = githubRepository): Promise<{
   target: HTMLElement;
-  updates: ReturnType<typeof vi.fn>;
-  pending: PromiseWithResolvers<GitHubReview>;
+  checks: ReturnType<typeof vi.fn>;
+  reload: PromiseWithResolvers<GitHubReview>;
 }> {
   revisionCommands.mockResolvedValue([]);
-  const pending = Promise.withResolvers<GitHubReview>();
+  const reload = Promise.withResolvers<GitHubReview>();
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   onTestFinished(() => {
-    pending.resolve(updatedGithubReview);
+    reload.resolve(updatedGithubReview);
     vi.useRealTimers();
   });
   const opens = vi.fn().mockResolvedValue(updatedGithubReview);
-  opens.mockResolvedValueOnce(githubReview).mockReturnValueOnce(pending.promise);
-  const updates = vi.fn().mockResolvedValueOnce({
+  opens.mockResolvedValueOnce(githubReview).mockReturnValueOnce(reload.promise);
+  const checks = vi.fn().mockResolvedValueOnce({
     revision: secondRevision,
     viewed  : null,
     overview: updatedGithubReview,
@@ -1380,7 +1380,7 @@ async function beginPullRefresh(repository = githubRepository): Promise<{
       }
       return opens();
     }
-    if (command === "github_viewed") return updates(parameters);
+    if (command === "github_viewed") return checks(parameters);
     return null;
   });
 
@@ -1402,48 +1402,51 @@ async function beginPullRefresh(repository = githubRepository): Promise<{
   expect(target.textContent).not.toContain("New changes available");
   return {
     target,
-    updates,
-    pending,
+    checks,
+    reload,
   };
 }
 
+async function expectRefreshedPull(target: HTMLElement): Promise<void> {
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("newer widget"));
+  expect(target.querySelector(refreshSelector)).toBeNull();
+}
+
 it("shows refresh progress only for the active pull request", async () => {
-  const { target, pending } = await beginPullRefresh();
+  const { target, reload } = await beginPullRefresh();
   await chooseGitHubPull(target, anotherPull.number);
   await vi.waitFor(() => expect(target.textContent).toContain("Second pull request"));
   expect(target.querySelector(refreshSelector)).toBeNull();
-  pending.resolve(updatedGithubReview);
+  reload.resolve(updatedGithubReview);
   await vi.advanceTimersByTimeAsync(0);
   expect(target.textContent).toContain("Second pull request");
   expect(target.querySelector(refreshSelector)).toBeNull();
 });
 
 it("allows retry after a failed PR refresh without losing the original diff", async () => {
-  const { target, pending } = await beginPullRefresh();
-  pending.reject(new Error("Could not load the changes"));
+  const { target, reload } = await beginPullRefresh();
+  reload.reject(new Error("Could not load the changes"));
   await vi.waitFor(() => expect(element(target, "[role=alert]").textContent).toContain("Could not load the changes"));
   expect(displayedPatch(target)).toContain("new widget");
   const refresh = element(target, refreshSelector);
   expect(refresh.textContent.trim()).toBe("Refresh");
   expect(refresh).toHaveProperty("disabled", false);
   refresh.click();
-  await vi.waitFor(() => expect(displayedPatch(target)).toContain("newer widget"));
-  expect(target.querySelector(refreshSelector)).toBeNull();
+  await expectRefreshedPull(target);
   expect(target.textContent).not.toContain("Could not load the changes");
 });
 
 async function openRefreshedPull(repository = githubRepository): Promise<{
   target: HTMLElement;
-  updates: ReturnType<typeof vi.fn>;
+  checks: ReturnType<typeof vi.fn>;
 }> {
-  const { target, updates, pending } = await beginPullRefresh(repository);
-  pending.resolve(updatedGithubReview);
-  await vi.waitFor(() => expect(displayedPatch(target)).toContain("newer widget"));
-  expect(target.querySelector(refreshSelector)).toBeNull();
+  const { target, checks, reload } = await beginPullRefresh(repository);
+  reload.resolve(updatedGithubReview);
+  await expectRefreshedPull(target);
   expect(document.activeElement).toBe(element(target, "[aria-label='Window title bar'] [aria-controls=changed-files]"));
   return {
     target,
-    updates,
+    checks,
   };
 }
 
@@ -1455,8 +1458,8 @@ const previousPullUpdate = {
 };
 
 it("confirms a return to the previous PR revision before showing Refresh again", async () => {
-  const { target, updates } = await openRefreshedPull();
-  updates.mockResolvedValueOnce(previousPullUpdate).mockResolvedValue({
+  const { target, checks } = await openRefreshedPull();
+  checks.mockResolvedValueOnce(previousPullUpdate).mockResolvedValue({
     revision: secondRevision,
     viewed  : ["docs.txt"],
     overview: updatedGithubReview,
@@ -1467,21 +1470,21 @@ it("confirms a return to the previous PR revision before showing Refresh again",
   expect(displayedPatch(target)).toContain("newer widget");
 
   // A real force-push back to the original commit still needs a refresh.
-  updates.mockResolvedValue(previousPullUpdate);
+  checks.mockResolvedValue(previousPullUpdate);
   await vi.advanceTimersByTimeAsync(syncInterval);
   expect(element(target, refreshSelector).textContent.trim()).toBe("Refresh");
   expect(displayedPatch(target)).toContain("newer widget");
 });
 
 it("keeps Refresh hidden when a stale public PR check also reports session expiry", async () => {
-  const { target, updates } = await openRefreshedPull(publicGithubRepository);
+  const { target, checks } = await openRefreshedPull(publicGithubRepository);
   const signedOut = {
     revision       : secondRevision,
     revisionChecked: true,
     viewed         : null,
     overview       : updatedGithubReview,
   };
-  updates.mockResolvedValueOnce({
+  checks.mockResolvedValueOnce({
     ...previousPullUpdate,
     sessionExpired: true,
   }).mockResolvedValue(signedOut);
@@ -1489,7 +1492,7 @@ it("keeps Refresh hidden when a stale public PR check also reports session expir
   expect(target.textContent).toContain("Reconnect GitHub");
   expect(target.querySelector(refreshSelector)).toBeNull();
   expect(displayedPatch(target)).toContain("newer widget");
-  expect(updates).toHaveBeenLastCalledWith(expect.objectContaining({
+  expect(checks).toHaveBeenLastCalledWith(expect.objectContaining({
     accountId  : null,
     checkPublic: true,
   }));
