@@ -192,13 +192,13 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): {
         if ((element.ariaControlsElements?.[0] ?? null) !== diff) element.ariaControlsElements = diff ? [diff] : null;
       }
       const annotation = element.querySelector<HTMLElement>("[data-item-section='decoration'] [title]")?.title;
-      const status = fileCount === null
+      const defaultSummary = fileCount === null
         ? element.querySelector<HTMLElement>("[data-item-section='git'] [title]")?.title
         : `${ fileCount } changed file${ fileCount === 1 ? "" : "s" }`;
-      const change = typeof index === "number" && files[index]?.status === "T" ? "Type changed" : status;
+      const rowSummary = typeof index === "number" && files[index]?.status === "T" ? "Type changed" : defaultSummary;
       const filePath = typeof index === "number" && title !== row.name ? title : "";
       const stage = showStaging(row) ? "" : staging;
-      const description = [filePath, change, stage, annotation].filter(Boolean).join(", ");
+      const description = [filePath, rowSummary, stage, annotation].filter(Boolean).join(", ");
       element.setAttribute("aria-description", description);
 
       const bounds = element.getBoundingClientRect();
