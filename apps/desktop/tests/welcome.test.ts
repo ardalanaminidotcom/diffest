@@ -299,6 +299,12 @@ beforeEach(() => {
   });
 });
 
+async function nextFrame(): Promise<number> {
+  return new Promise((resolve) => {
+    globalThis.requestAnimationFrame(resolve);
+  });
+}
+
 function render(): HTMLDivElement {
   const target = document.createElement("div");
   document.body.append(target);
@@ -769,9 +775,7 @@ it("reuses a PR image when scrolling away and back without a checkout", async ()
   await openGitHubRepository(target);
   await chooseGitHubPull(target, githubPull.number);
   const diffTab = await vi.waitFor(() => element(target, "#pr-diff-tab"));
-  await new Promise((resolve) => {
-    globalThis.requestAnimationFrame(resolve);
-  });
+  await nextFrame();
   expect(githubCommands.mock.calls.map(([command]) => command)).not.toContain("github_read_file");
   diffTab.click();
   const imageFileSelector = "#file-review-0";
@@ -3333,6 +3337,49 @@ async function openPatchReview(paths: string[], reviewed: string[] = [], updated
   await vi.waitFor(() => element(target, "#file-review-0"));
   return target;
 }
+
+it("applies WebKit wheel movement in one diff frame, including small steps up from the bottom", async () => {
+  vi.stubGlobal("diffestWindowChrome", "macos");
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const shortViewport = 110;
+  viewportHeight = shortViewport;
+  const target = await openPatchReview(["a.txt", "b.txt", "after.txt"]);
+  const stream = element(target, "[aria-label='File diffs']");
+  function handled(deltaY: number, options: WheelEventInit = {}): boolean {
+    const event = new WheelEvent("wheel", {
+      bubbles   : true,
+      cancelable: true,
+      deltaY,
+      ...options,
+    });
+
+    // Happy DOM's WheelEvent omits modifier keys.
+    Object.defineProperty(event, "ctrlKey", { value: options.ctrlKey });
+    Object.defineProperty(event, "shiftKey", { value: options.shiftKey });
+    stream.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+  const beyondEnd = 10_000;
+  expect(handled(beyondEnd)).toBe(true);
+  await nextFrame();
+  const bottom = stream.scrollTop;
+  expect(bottom).toBeGreaterThan(0);
+
+  const halfPixel = -0.5;
+  expect(handled(halfPixel)).toBe(true);
+  expect(handled(halfPixel)).toBe(true);
+  expect(stream.scrollTop).toBe(bottom);
+  await nextFrame();
+  expect(stream.scrollTop).toBe(bottom - 1);
+  expect(handled(-1, { ctrlKey: true })).toBe(false);
+  expect(handled(-1, { shiftKey: true })).toBe(false);
+  expect(handled(-1, { deltaX: 2 })).toBe(false);
+  expect(handled(-1, { deltaMode: WheelEvent.DOM_DELTA_LINE })).toBe(false);
+  await nextFrame();
+  expect(stream.scrollTop).toBe(bottom - 1);
+});
 
 it("previews full Markdown and SVG files inline and returns to their diffs", async () => {
   const markdown = "# Full heading\n\n**new**\n";

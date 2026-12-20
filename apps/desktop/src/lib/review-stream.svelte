@@ -285,6 +285,46 @@ function scrollToFile(id: string, offset: number): void {
   });
 }
 
+// WebKit can paint a wheel step before CodeView repositions its virtualized rows,
+// moving the nested sticky header for one frame. Commit both in the same frame.
+function syncWheelScroll(view: CodeView): () => void {
+  let delta = 0;
+  let frame: number | null = null;
+
+  function applyScroll(): void {
+    frame = null;
+    const pixels = Math.trunc(delta);
+    delta -= pixels;
+    const first = order[0];
+    if (!pixels || first == null) return;
+
+    // The first file starts at zero. Position targets subtract the sticky header
+    // height, which would swallow small steps away from the bottom.
+    view.scrollTo({
+      type  : "item",
+      id    : fileId(first),
+      align : "start",
+      offset: -(view.getScrollTop() + pixels),
+    });
+    view.render(true);
+  }
+
+  function wheel(event: WheelEvent): void {
+    if (event.defaultPrevented || !event.cancelable || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+      || event.deltaMode !== globalThis.WheelEvent.DOM_DELTA_PIXEL
+      || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+    event.preventDefault();
+    delta += event.deltaY;
+    frame ??= globalThis.requestAnimationFrame(applyScroll);
+  }
+
+  root.addEventListener("wheel", wheel, { passive: false });
+  return () => {
+    root.removeEventListener("wheel", wheel);
+    if (frame !== null) globalThis.cancelAnimationFrame(frame);
+  };
+}
+
 function mountControls(host: HTMLElement, initial: ReviewEntry): void {
   const { id } = initial;
   const slots = slotsFor(id);
@@ -473,6 +513,8 @@ onMount(() => {
   const view = new CodeView(options, getReviewWorkerPool());
   viewer = view;
   view.setup(root);
+  const chrome = (globalThis as typeof globalThis & { diffestWindowChrome?: string; }).diffestWindowChrome;
+  const stopWheel = chrome && chrome !== "windows" ? syncWheelScroll(view) : null;
   const unsubscribe = view.subscribeToScroll((scrollTop) => {
     hasScrolled = true;
     trackActiveFile(scrollTop, view);
@@ -520,6 +562,7 @@ onMount(() => {
 
   return () => {
     stop();
+    stopWheel?.();
     unsubscribe();
     view.cleanUp();
     previews.clear();

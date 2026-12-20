@@ -46,6 +46,7 @@ Open a review with a long diff and enough files to scroll through several catego
 
 1. In **Files**, keep the first category pinned and scroll the next category up and down a few rows below the pointer. Its background should stay steady. Move the pointer onto the category to check the hover highlight.
 2. In the diff, scroll in short bursts with the pointer over the code. **Copy file path** should stay visible in the pinned header. Use it after scrolling and check that it copies the displayed file’s project-relative path.
+3. Near the end of a long file, scroll up slowly and then quickly. The pinned filename, change counts, and copy icon should stay level until the previous file takes over. Check that the first small scroll up from the end of the review moves the diff.
 
 ### App icon
 
