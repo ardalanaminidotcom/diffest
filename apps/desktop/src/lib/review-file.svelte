@@ -31,8 +31,11 @@ import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import check from "@iconify-icons/lucide/check";
 import chevronRight from "@iconify-icons/lucide/chevron-right";
+import code from "@iconify-icons/lucide/code";
 import copy from "@iconify-icons/lucide/copy";
 import externalLink from "@iconify-icons/lucide/external-link";
+import eye from "@iconify-icons/lucide/eye";
+import plus from "@iconify-icons/lucide/plus";
 import { createFileTreeIconResolver } from "@pierre/trees";
 import { generatedCategory } from "./category-settings.js";
 import DocumentPreview from "./document-preview.svelte";
@@ -60,6 +63,8 @@ import ViewedCheckbox from "./ui/viewed-checkbox.svelte";
 interface Properties {
   entry: ReviewEntry;
   position: "first" | "middle" | "last";
+  headerLayout: "standard" | "compact" | "stacked";
+  inlineImageTools: boolean;
   host: HTMLElement;
   slots: ReviewSlots;
   readPreview(source: FileDetailsSource, text?: boolean): FilePreview;
@@ -81,8 +86,9 @@ interface Properties {
 }
 
 const {
-  entry, position, host, slots, readPreview, checkout, comparison, github, binary, sizeChange, modes, busy,
-  onpreview, ontoggle, onreview, onstage, diffLayout, imageLayoutOverride, theme, onimagelayout,
+  entry, position, headerLayout, inlineImageTools, host, slots, readPreview, checkout, comparison, github, binary,
+  sizeChange, modes, busy, onpreview, ontoggle, onreview, onstage, diffLayout, imageLayoutOverride,
+  theme, onimagelayout,
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
 const name = $derived(fileName(file.path));
@@ -124,6 +130,7 @@ const imageLayout = $derived(imageLayoutOverride ?? defaultImageLayout(diffLayou
 const imageSide = $derived(availableImageSide(details, selectedSide));
 const imagePair = $derived(details !== null && hasImagePair(details));
 const canExpand = $derived(!!details?.[imageSide]?.preview);
+const compactActions = $derived(headerLayout === "compact" && Boolean(entry.document));
 const delta = $derived(binary ? (details && fileSizeChange(details)) ?? sizeChange : null);
 
 $effect(() => {
@@ -131,6 +138,7 @@ $effect(() => {
   host.setAttribute("role", "group");
   host.setAttribute("aria-label", file.path);
   host.dataset.reviewPosition = position;
+  host.dataset.headerLayout = headerLayout;
   host.toggleAttribute("data-inline-preview", binary || entry.previewing);
 });
 
@@ -200,9 +208,24 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
 }
 </script>
 
+{#snippet imageTools()}
+  {#if imagePair}
+    <Picker id={"image-layout-" + index} label="Image layout" value={imageLayout} groups={imageLayoutChoices} portalMenu
+      onselect={value => onimagelayout(value as ImageLayout)} />
+  {/if}
+  {#if canExpand}
+    <Button variant="primary" class="inline-flex items-center gap-1.5" title="Open in a separate window"
+      aria-label="Expand image viewer" disabled={openingViewer}
+      onclick={() => { void openImage(imagePair ? imageLayout : "focus", imageSide); }}>
+      <Icon icon={externalLink} class="ui-icon" aria-hidden="true" />
+      Expand
+    </Button>
+  {/if}
+{/snippet}
+
 <!-- Keep the Svelte event root in the CodeView item, which owns the three light-DOM slots. -->
 <div hidden>
-  <div class="flex items-center gap-1" use:portal={slots.prefix}>
+  <div class={["flex items-center", headerLayout === "compact" ? "gap-[2px]" : "gap-1"]} use:portal={slots.prefix}>
     <h2 class="m-0">
       <Button variant="quiet" class="group aria-expanded:border-transparent aria-expanded:bg-transparent hover:bg-hover"
         data-review-disclosure aria-expanded={!collapsed} onclick={ontoggle}>
@@ -212,30 +235,25 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     </h2>
     <ViewedCheckbox label={`Reviewed: ${ name }`} checked={reviewed} disabled={busy}
       title={reviewed ? "Clear review mark" : "Mark as reviewed"} onchange={() => onreview(index)} />
-    <svg class="ms-2 size-[17px] shrink-0 text-accent" viewBox="0 0 16 16" aria-hidden="true">
+    <svg class={["size-[17px] shrink-0 text-accent", headerLayout === "compact" ? "ms-[3px]" : "ms-2"]} viewBox="0 0 16 16" aria-hidden="true">
       <use href={`#${ fileIcon.name }`}></use>
     </svg>
   </div>
 
-  <div class="flex flex-wrap items-center gap-2 text-foreground" use:portal={slots.metadata}>
+  <div class={["flex flex-wrap items-center justify-end text-foreground",
+    headerLayout === "compact" ? "gap-[4px] [&>button:not(.copy-path)]:px-[5px]" : "gap-2"]} use:portal={slots.metadata}>
     {#if delta !== null}<FileSizeChange {delta} />{/if}
     {#snippet badge(text: string)}
       <span class="rounded-[5px] border border-divider px-[0.38rem] py-[0.15rem] text-[0.75rem]">{text}</span>
     {/snippet}
     {#if entry.document && source}
-      <Button class="text-[12px]" data-preview-toggle onclick={onpreview}>{entry.previewing ? "Source" : "Preview"}</Button>
-    {/if}
-    {#if imagePair}
-      <Picker id={"image-layout-" + index} label="Image layout" value={imageLayout} groups={imageLayoutChoices} portalMenu
-        onselect={value => onimagelayout(value as ImageLayout)} />
-    {/if}
-    {#if canExpand}
-      <Button variant="primary" class="inline-flex items-center gap-1.5" title="Open in a separate window" aria-label="Expand image viewer" disabled={openingViewer}
-        onclick={() => { void openImage(imagePair ? imageLayout : "focus", imageSide); }}>
-        <Icon icon={externalLink} class="ui-icon" aria-hidden="true" />
-        Expand
+      {@const action = entry.previewing ? "Source" : "Preview"}
+      <Button variant={compactActions ? "icon" : "default"} class="text-[12px]" title={action} data-preview-toggle onclick={onpreview}>
+        {#if compactActions}<Icon icon={entry.previewing ? code : eye} class="ui-icon" aria-hidden="true" />{/if}
+        <span class:sr-only={compactActions}>{action}</span>
       </Button>
     {/if}
+    {#if inlineImageTools}{@render imageTools()}{/if}
     {#if detailsError}<p class="m-0 text-removed-ink" role="alert">{detailsError}</p>{/if}
     {#if category === generatedCategory}{@render badge(generatedCategory)}{/if}
     {#if patch}
@@ -246,8 +264,11 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     {#if file.status === "U"}{@render badge("Conflicted")}{/if}
     {#if patch?.side === "unstaged"}
       {@const unstaged = patch}
-      <Button class="text-[0.85rem] whitespace-nowrap" onclick={() => onstage(unstaged)}
-        disabled={busy || !unstaged.reviewed || unstaged.status === "U"}>Stage file</Button>
+      <Button variant={compactActions ? "icon" : "default"} class="text-[0.85rem] whitespace-nowrap" title="Stage file"
+        onclick={() => onstage(unstaged)} disabled={busy || !unstaged.reviewed || unstaged.status === "U"}>
+        {#if compactActions}<Icon icon={plus} class="ui-icon" aria-hidden="true" />{/if}
+        <span class:sr-only={compactActions}>Stage file</span>
+      </Button>
     {/if}
     <Button variant="quiet" class="copy-path text-muted" title={copyMessage || "Copy file path"}
       aria-label="Copy file path" onclick={copyPath}>
@@ -266,6 +287,11 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
           <p class="p-3 text-muted" role="status">Loading preview…</p>
         {/if}
       {:else if binary && details}
+        {#if !inlineImageTools && canExpand}
+          <div class="flex items-center justify-end gap-2 px-3 pt-3">
+            {@render imageTools()}
+          </div>
+        {/if}
         <FilePreviews {details} layout={imageLayout} side={imageSide} bind:reveal onside={side => { selectedSide = side; }}
           onopen={(next, side) => { void openImage(next, side); }} />
         {#if viewerError}<p class="m-0 px-3 pb-3 text-removed-ink" role="alert">{viewerError}</p>{/if}

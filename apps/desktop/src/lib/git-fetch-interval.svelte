@@ -66,19 +66,17 @@ function saveInput(): void {
     </p>
     {#if error}<p id="git-fetch-error" class="m-0 mbs-1 wrap-anywhere text-removed-ink" role="alert">{error}</p>{/if}
   </div>
-  <div class="grid justify-items-start gap-1.5">
-    <div class="flex flex-wrap items-center gap-[0.35rem]">
-      <input id="git-fetch-interval" type="number" class="ui-input inline-20" min="0" max={maxFetchSeconds} step="1"
-        bind:value={seconds} readonly={saving || disabled} required aria-invalid={!!error && !valid}
-        aria-describedby={error ? "git-fetch-help git-fetch-error" : "git-fetch-help"}
-        oninput={() => {
-          edited = true;
-          error = "";
-        }} onblur={saveInput} />
-      <span class="text-muted">seconds</span>
-    </div>
+  <div class="settings-interval">
+    <input id="git-fetch-interval" type="number" class="ui-input inline-20" min="0" max={maxFetchSeconds} step="1"
+      bind:value={seconds} readonly={saving || disabled} required aria-invalid={!!error && !valid}
+      aria-describedby={error ? "git-fetch-help git-fetch-error" : "git-fetch-help"}
+      oninput={() => {
+        edited = true;
+        error = "";
+      }} onblur={saveInput} />
+    <span class="text-muted">seconds</span>
     {#if override !== null}
-      <Button disabled={saving || disabled} onclick={() => save(null)}>Use global setting</Button>
+      <Button class="col-span-full justify-self-start" disabled={saving || disabled} onclick={() => save(null)}>Use global setting</Button>
     {/if}
   </div>
 </form>

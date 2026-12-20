@@ -65,7 +65,7 @@ async function toggleSearch(): Promise<void> {
       </span>
     {/if}
     {#if count}
-      <div class="-me-1 flex gap-0.5 text-muted [--ui-icon-size:15px]">
+      <div class="flex gap-[4px] text-muted [--ui-icon-size:15px]">
         <Button variant="quiet" title="Search files" aria-label="Search files" aria-expanded={searching}
           bind:element={searchButton} onclick={toggleSearch}><Icon icon={search} class="ui-icon" aria-hidden="true" /></Button>
         <Button variant="quiet" aria-label="Unreviewed only" title={unreviewed ? "Show all files" : "Show unreviewed files"}
@@ -87,7 +87,7 @@ async function toggleSearch(): Promise<void> {
       [&::-moz-progress-bar]:bg-(--ui-fill)"
       aria-label="Review progress" value={reviewed} max={count}></progress>
     {#if searching}
-      <input class="ui-input mt-2 w-full" type="search" bind:this={searchField} bind:value={query}
+      <input class="ui-input mt-[11px] w-full" type="search" bind:this={searchField} bind:value={query}
         aria-label="Filter by file path" placeholder="Filter by file path" onkeydown={event => {
           if (event.key !== "Escape" || event.isComposing) return;
           event.preventDefault();
@@ -95,7 +95,7 @@ async function toggleSearch(): Promise<void> {
         }} />
     {/if}
     {#if unreviewed}
-      <Button variant="quiet" class="mt-2 inline-flex w-auto items-center gap-1 bg-selection px-2 text-[12px] text-accent"
+      <Button variant="quiet" class="mt-[9px] flex w-fit items-center justify-center gap-1 bg-selection px-[9px] text-[12px] text-accent"
         onclick={() => { unreviewed = false; }}>Unreviewed only <Icon icon={x} class="size-3" aria-hidden="true" /></Button>
     {/if}
   {/if}

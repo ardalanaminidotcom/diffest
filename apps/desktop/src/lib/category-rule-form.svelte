@@ -323,7 +323,7 @@ function submit(event: SubmitEvent): void {
 </script>
 
 {#snippet actions(id: string, label: string, choices: Choice[], select: (action: string) => void)}
-  <div class="category-actions">
+  <div class="category-actions flex-none">
     <Picker {id} {label} value="" groups={[{ choices }]} minMenuWidth={152} iconOnly actionMenu onselect={select}>
       {#snippet icon()}<Icon icon={ellipsis} class="ui-icon" aria-hidden="true" />{/snippet}
     </Picker>
@@ -380,7 +380,7 @@ function submit(event: SubmitEvent): void {
 
 {#snippet patterns(positions: number[], flat: boolean)}
   {#if positions.length}
-    <ol class="my-1 grid list-none gap-0.5 p-0" aria-label={flat ? "Rules in match order" : "Patterns"}>
+    <ol class={["my-1 grid grid-cols-1 list-none p-0", flat ? "gap-[4px]" : "gap-0.5"]} aria-label={flat ? "Rules in match order" : "Patterns"}>
       {#each positions as index, offset (rules[index])}
         {@const rule = rules[index]}
         <li class={["pattern-row", dropTarget?.index === index && (dropTarget.after ? "drop-after" : "drop-before")]}
@@ -417,17 +417,17 @@ function submit(event: SubmitEvent): void {
               <Icon icon={gripVertical} class="ui-icon" aria-hidden="true" />
             </Button>
           {/if}
-          <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
             {#if flat}<span class="min-w-5 text-end text-muted tabular-nums">{offset + 1}</span>{/if}
             {#if draft}
-              <input class="ui-input pattern-input min-w-32 flex-1 font-mono" name="glob" data-pattern={index}
+              <input class="ui-input min-w-[min(8rem,100%)] flex-1 font-mono" name="glob" data-pattern={index}
                 aria-label={`Pattern ${ index + 1 } for ${ rule.subcategory ?? rule.category }`} spellcheck="false"
                 placeholder="e.g. **/*.md" bind:value={rule.glob} />
             {:else}
               <code class="wrap-anywhere">{rule.glob}</code>
             {/if}
             {#if flat}
-              <span class="ms-auto text-muted wrap-anywhere">{rule.category}{rule.subcategory ? ` / ${ rule.subcategory }` : ""}</span>
+              <span class="ms-auto w-[70px] ps-[4px] pe-[6px] text-muted wrap-anywhere">{rule.category}{rule.subcategory ? ` / ${ rule.subcategory }` : ""}</span>
             {/if}
           </div>
           {#if draft}
@@ -487,9 +487,9 @@ function submit(event: SubmitEvent): void {
   {/if}
   <p class="sr-only" role="status">{announcement}</p>
   <fieldset class="m-0 min-w-0 border-0 p-0" disabled={saving}>
-    <div class="mbe-2 flex gap-1" role="group" aria-label="File category views">
-      <Button variant="row" aria-pressed={view === "groups"} onclick={() => { view = "groups"; endGroupAction(); }}>Categories</Button>
-      <Button variant="row" aria-pressed={view === "order"} onclick={() => { view = "order"; endGroupAction(); }}>Match order</Button>
+    <div class="ui-segmented mbe-[10px]" role="group" aria-label="File category views">
+      <Button variant="segment" aria-pressed={view === "groups"} onclick={() => { view = "groups"; endGroupAction(); }}>Categories</Button>
+      <Button variant="segment" aria-pressed={view === "order"} onclick={() => { view = "order"; endGroupAction(); }}>Match order</Button>
     </div>
     {#if view === "order"}
       <p class="mbs-0 mbe-2 text-muted">The first matching pattern wins. Unmatched files go to Source.</p>
@@ -509,7 +509,8 @@ function submit(event: SubmitEvent): void {
               "flex min-w-0 items-center rounded-(--ui-control-radius) motion-safe:transition-[background-color,box-shadow]",
               open ? "bg-selection inset-ring inset-ring-selection-border" : "bg-toolbar hover:bg-hover",
             ]}>
-              <Button variant="row" class="flex min-w-0 flex-1 items-center gap-2 border-transparent bg-transparent pe-[11px]" aria-label={category}
+              <Button variant="row" class={["flex min-w-0 flex-1 items-center gap-2 border-transparent bg-transparent pe-[11px]",
+                draft && "only:pe-[43px]"]} aria-label={category}
                 aria-describedby={protectedGroup(group) ? `${ metadata }-built-in ${ metadata }-count` : `${ metadata }-count`}
                 aria-expanded={open} data-category-toggle={category} onclick={() => toggle(category)}>
                 <Icon icon={open ? chevronDown : chevronRight} class="ui-icon" aria-hidden="true" />
@@ -580,18 +581,9 @@ function submit(event: SubmitEvent): void {
     border-radius: var(--ui-control-radius);
   }
 
-  .pattern-row > div {
-    flex: 1;
-  }
-
   .pattern-row:focus-within,
   .pattern-row:hover {
     background: var(--ui-hover);
-  }
-
-  .pattern-input:not(:focus, :hover) {
-    border-color: transparent;
-    background: transparent;
   }
 
   .pattern-row :global(.grip) {
@@ -615,6 +607,7 @@ function submit(event: SubmitEvent): void {
   .category-actions :global(.ui-button-icon) {
     border-color: transparent;
     background: transparent;
+    box-shadow: none;
     color: var(--ui-muted);
   }
 

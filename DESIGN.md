@@ -21,7 +21,11 @@ Use the system sans-serif for interface labels and filenames. Reserve monospace 
 
 Start with a 234px Projects sidebar and a 300px Files sidebar. Keep both independently resizable. Below 1000px, float Projects over the review. Hovering over a collapsed sidebar button temporarily reveals the panel. Keep the diff in place while the panel floats. A pin restores the docked view when space permits. Respect reduced motion for panel transitions and feedback.
 
-Use a stable colored symbol for each project. Only projects with a GitHub repository show the GitHub mark. Keep the local path on linked checkouts and show the full repository name for GitHub-only projects.
+Use a stable colored symbol for each project. Hide the symbol when the Projects sidebar is narrower than 192px to give names and paths room. Only projects with a GitHub repository show the GitHub mark. Keep the local path on linked checkouts and show the full repository name for GitHub-only projects.
+
+Keep the review modes in one row and highlight the selected mode with the selection fill. In Range, place the down arrow between the Target and Source labels so both branch pickers get the full remaining width. Clicking it swaps the branches. Center the file icon, grouped change counts, Git status and checkbox on the same line in both file layouts.
+
+Use a 44px diff header. Tighten the gaps below 460px of available diff width. Below 350px, move counts and actions to a second row and use a 76px header. Keep the virtualized viewer’s header measurements in sync with those heights.
 
 Use a readable category band, an indented subcategory with a nesting guide, and distinct file rows. Reserve a consistent trailing area for change counts and review status. The default hierarchy compacts single-child filesystem folder chains and keeps the current category, subcategory, and folder visible while scrolling their files. Use Pierre’s Complete file icons and Git status badges with Diffest’s review colors. In the flat layout, show nested file directories without the trailing slash. A root file has one line, with staging status on that line when applicable. Folder, subcategory, and category checkboxes apply to matching files in the group, including files in collapsed folders. Search and the unreviewed filter narrow the tree. The stream and progress totals always cover the full review. The row tooltip exposes the full path and any previous name.
 

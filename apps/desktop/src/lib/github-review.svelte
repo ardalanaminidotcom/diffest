@@ -805,11 +805,12 @@ export async function refresh(): Promise<void> {
   "has-[[data-resizing]]:transition-none",
   !sidebar.docked ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_var(--files-width)]",
 ]} style:--files-width={`${ filesWidth }px`}>
-  <div class="flex min-h-0 min-w-0 flex-col" data-pr-center>
+  <div class="@container/pull flex min-h-0 min-w-0 flex-col" data-pr-center>
     {#if review && currentOverview}
       {@const open = currentOverview.state === "open" && !currentOverview.draft}
-      <header class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-be border-divider px-4 py-[9px]">
-        <p class="m-0 flex items-center gap-2">
+      <header class="box-border flex min-h-[44px] shrink-0 flex-wrap items-center gap-[8px] border-be border-divider px-[16px] py-[5.5px]
+        @max-[465px]/pull:grid @max-[465px]/pull:grid-cols-[1fr_auto] @max-[465px]/pull:py-[10px]">
+        <p class="m-0 flex flex-wrap items-center gap-2">
           <Icon icon={gitPullRequest} class={["ui-icon", open ? "text-added-ink" : "text-muted"]} aria-hidden="true" />
           <strong>PR #{review.number}</strong>
           <span class={["rounded-full px-2 py-0.5 text-[11px] font-semibold", open ? "bg-added text-added-ink" : "bg-group text-muted"]}>
@@ -817,7 +818,7 @@ export async function refresh(): Promise<void> {
               : currentOverview.draft ? "Draft" : "Open"}
           </span>
         </p>
-        <div class="ui-segmented" bind:this={panelTabs} role="tablist" aria-label="Pull request">
+        <div class="ui-segmented @max-[465px]/pull:col-span-full" bind:this={panelTabs} role="tablist" aria-label="Pull request">
           {#each panels as tab, index (tab)}
             <Button variant="segment" id={`pr-${ tab }-tab`} role="tab" aria-controls={`pr-${ tab }-panel`}
               aria-selected={panel === tab} tabindex={panel === tab ? 0 : -1}
@@ -826,7 +827,8 @@ export async function refresh(): Promise<void> {
             </Button>
           {/each}
         </div>
-        <a class="ms-auto inline-flex items-center gap-1.5 rounded-md p-2 text-[12px] font-medium text-foreground no-underline hover:bg-hover"
+        <a class="col-start-2 row-start-1 ms-auto inline-flex min-h-[32px] items-center gap-[4px] rounded-md px-[6px]
+          text-[12px] font-medium text-foreground no-underline hover:bg-hover @max-[465px]/pull:px-0"
           href={reviewUrl}
           onclick={event => {
             event.preventDefault();
@@ -836,13 +838,19 @@ export async function refresh(): Promise<void> {
       </header>
       <div id="pr-overview-panel" role="tabpanel" aria-labelledby="pr-overview-tab" tabindex="0"
         hidden={panel !== "overview"} class="min-h-0 overflow-auto overscroll-contain focus-visible:-outline-offset-2">
-        <article class="mx-auto max-w-[53rem] px-[clamp(20px,5vw,68px)] py-8">
+        <article class="mx-auto max-w-[53rem] px-[clamp(20px,5vw,68px)] py-8 @max-[465px]/pull:px-[24px] @max-[465px]/pull:py-[22px]">
           <h2 class="m-0 text-[24px] leading-tight tracking-tight wrap-anywhere">{currentOverview.title}</h2>
-          <p class="mb-6 mt-4 text-[12.5px] leading-loose wrap-anywhere text-muted [&_code]:rounded [&_code]:bg-group [&_code]:px-1.5 [&_code]:py-1">
-            <span class="me-1.5 inline-grid size-6 place-items-center rounded-full bg-selection font-bold text-accent" aria-hidden="true">
-              {currentOverview.author.slice(0, 1).toUpperCase()}
+          <p class="mt-[12px] mb-[20px] flex flex-wrap items-center gap-[7px] text-[12.5px] leading-[20px] wrap-anywhere text-muted">
+            <span class="flex items-center gap-[6px]">
+              <span class="grid size-[20px] shrink-0 place-items-center rounded-full bg-selection text-[11.5px] font-bold text-accent" aria-hidden="true">
+                {currentOverview.author.slice(0, 1).toUpperCase()}
+              </span>
+              <strong>@{currentOverview.author}</strong>
             </span>
-            <strong>@{currentOverview.author}</strong> · <code>{headBranchLabel}</code> → <code>{currentOverview.baseBranch}</code>
+            <span class="flex max-w-full flex-wrap items-center gap-x-[6px] gap-y-[4px] @max-[465px]/pull:w-full
+              [&_code]:rounded [&_code]:bg-group [&_code]:px-[5px] [&_code]:py-px">
+              <code>{headBranchLabel}</code> <span class="inline-flex items-center gap-[5px]">→ <code>{currentOverview.baseBranch}</code></span>
+            </span>
           </p>
           {#if description}
             <MarkdownDocument source={description} baseUrl={reviewUrl} resolveImage={resolveOverviewImage}
@@ -923,12 +931,12 @@ export async function refresh(): Promise<void> {
   <WorkspaceSidebar {sidebar}>
     {@render reviewTabs?.()}
     {#if reviewTabs}
-      <div id="review-panel-pulls" class="grid shrink-0 gap-2 border-be border-divider p-4"
+      <div id="review-panel-pulls" class="grid shrink-0 gap-2 border-be border-divider px-[16px] py-4"
         role="tabpanel" tabindex="0" aria-labelledby="review-tab-pulls">
         {@render pullPicker()}
       </div>
     {:else}
-      <section class="grid shrink-0 gap-2 border-be border-divider p-4" aria-label="Pull requests">
+      <section class="grid shrink-0 gap-2 border-be border-divider px-[16px] py-4" aria-label="Pull requests">
         {@render pullPicker()}
       </section>
     {/if}

@@ -160,7 +160,7 @@
   }
 
   @media (hover: hover) {
-    .review-file:not(:hover, :focus-within) .copy-path { opacity: 0; }
+    .review-file:not(:hover, :focus-within, [data-header-layout="stacked"]) .copy-path { opacity: 0; }
   }
 
   .file-stream diffs-container {
@@ -187,7 +187,7 @@
   }
 
   .workspace-sidebar-header {
-    @apply min-h-(--ui-toolbar-height) shrink-0 ps-4 pe-2.5;
+    @apply min-h-(--ui-toolbar-height) shrink-0 ps-[13px] pe-[10px];
   }
 
   .workspace-sidebar-header .ui-input {
@@ -197,6 +197,13 @@
 
   .workspace-sidebar-footer {
     @apply min-h-[51px] shrink-0 border-bs ps-5;
+  }
+
+  #projects .workspace-sidebar-footer { padding-inline: 19px 10px; }
+  @container sidebar (width < 191px) {
+    .workspace-sidebar-header { padding-inline-start: 9px; gap: 3px; }
+    #projects .workspace-sidebar-footer { padding-inline-start: 12px; gap: 2px; }
+    .workspace-sidebar-footer small { display: block; margin-inline: 0; font-size: 10px; line-height: 14px; }
   }
 
   .ui-button,
@@ -267,18 +274,16 @@
   }
 
   .ui-button-tab {
-    @apply rounded-none border-b-2 px-0 font-medium whitespace-nowrap text-muted;
+    @apply border-0 px-0 font-medium whitespace-nowrap text-muted;
   }
 
   .ui-button-tab[aria-selected="true"] {
-    @apply border-b-accent font-[650] text-accent;
+    @apply bg-selection font-[650] text-accent;
   }
 
   .ui-button-text {
     @apply min-h-0 p-0 text-accent underline underline-offset-2;
   }
-
-  .ui-button-tab:hover { border-start-start-radius: 6px; border-start-end-radius: 6px; }
 
   .ui-segmented {
     @apply relative isolate box-border inline-grid shrink-0 grid-cols-2 rounded-[8px] p-[3px];
@@ -336,6 +341,10 @@
 
   .ui-input:disabled {
     @apply opacity-[0.58];
+  }
+
+  .settings-interval {
+    @apply grid grid-cols-[65px_49px] items-center gap-[5px];
   }
 
   .ui-checkbox-control {

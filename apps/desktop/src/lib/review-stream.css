@@ -10,8 +10,39 @@
 
 [data-header-content] { min-width: 0; }
 [data-change-icon] { display: none; }
-[data-metadata] { font-size: 12px; }
+[data-metadata] {
+  font-size: 12px;
+  /* Let long paths truncate before the file actions wrap. */
+  flex: none;
+  max-width: calc(100% - 130px);
+}
 [data-column-number] { font-size: 12px; }
+
+:host([data-header-layout="compact"]) [data-diffs-header] {
+  padding-inline: 4px 6px;
+  gap: 4px;
+}
+:host([data-header-layout="compact"]) [data-header-content] { gap: 5px; }
+:host([data-header-layout="compact"]) [data-metadata] { gap: 5px; }
+
+:host([data-header-layout="stacked"]) [data-diffs-header] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  gap: 0;
+  min-height: 76px;
+  padding: 4px 8px;
+  line-height: 20px;
+}
+:host([data-header-layout="stacked"]) [data-header-content] { min-height: 34px; }
+:host([data-header-layout="stacked"]) [data-metadata] {
+  max-width: none;
+  min-height: 34px;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-inline-start: 9px;
+}
+:host([data-header-layout="stacked"]) [data-metadata] > span:last-of-type { margin-inline-end: auto; }
 
 /* Studio supplies the finished line colors. Pierre's default mix would tint them twice. */
 [data-line-type="change-addition"], [data-line-type="change-deletion"] {

@@ -1023,6 +1023,30 @@ it("keeps a newly connected account when a previous account's add fails late", a
   expect(dialog.textContent).not.toContain("Open GitHub Settings");
 });
 
+it("reloads authorized repositories without losing the search or opening the selected project", async () => {
+  revisionCommands.mockResolvedValue([]);
+  let repositories = [githubRepository];
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return repositories;
+    return null;
+  });
+  const target = render();
+  await browseGitHub(target);
+  const dialog = element(target, "dialog");
+  expect(dialog.textContent).toContain("Authorized repositories");
+  fillField(dialog, "Search repositories or paste a GitHub URL", "acme/");
+  element(dialog, "[aria-label='Authorized repositories'] input").click();
+  repositories = [githubRepository, otherGithubRepository];
+  githubButton(dialog, "Reload repositories").click();
+  await vi.waitFor(() => {
+    const catalog = element(target, "[aria-label='Authorized repositories']");
+    expect(catalog.textContent).toContain(otherGithubRepository.fullName);
+  });
+  expect(dialog.querySelector<HTMLInputElement>("input[type=search]")?.value).toBe("acme/");
+  expect(dialog.querySelector<HTMLInputElement>("input[type=radio]:checked")?.value).toBe(String(githubRepository.id));
+});
+
 it("searches authorized repositories and opens a pull request from its GitHub URL", async () => {
   revisionCommands.mockResolvedValue([]);
   const publicMissing = "GitHub could not find a public repository at this address.";

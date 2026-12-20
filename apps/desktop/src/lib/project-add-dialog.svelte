@@ -160,14 +160,22 @@ async function clone(event: SubmitEvent): Promise<void> {
 
 <dialog bind:this={dialog} aria-labelledby="add-project-title" aria-busy={pending || loading} onclose={onclose}
   oncancel={event => { if (pending || choosingFolder) event.preventDefault(); }}
-  class="m-auto box-border w-[27rem] max-w-[calc(100%-2rem)] rounded-2xl border border-divider bg-surface p-6 text-foreground backdrop:bg-black/25 backdrop:backdrop-blur-sm">
+  class={["m-auto box-border max-w-[calc(100%-2rem)] rounded-2xl border border-divider bg-surface p-6 text-foreground backdrop:bg-black/25 backdrop:backdrop-blur-sm",
+    mode === "github" ? "w-[398px]" : "w-[27rem]"]}>
   <h2 id="add-project-title" class="m-0 mb-4 text-[1.3rem]">{mode === "github" ? "Add a GitHub repository" : "Clone a Git repository"}</h2>
   {#if mode === "github"}
-      <form id="add-project-form" class="grid gap-2" onsubmit={event => void addRepository(event)}>
+      <form id="add-project-form" class="grid grid-cols-1 gap-[10px]" onsubmit={event => void addRepository(event)}>
         <label class="grid gap-1">Search repositories or paste a GitHub URL
           <input class="ui-input w-full" type="search" placeholder="owner/repository" disabled={pending}
             bind:value={query} oninput={() => { selectedId = null; error = ""; }} />
         </label>
+        {#if account}
+          {@const current = account}
+          <div class="mt-[2px] flex flex-wrap items-center justify-between gap-1">
+            <strong class="text-[12px]">Authorized repositories</strong>
+            <Button variant="text" disabled={loading || pending} onclick={() => void loadRepositories(current)}>Reload repositories</Button>
+          </div>
+        {/if}
         {#if loading}
           <p class="m-0 text-muted" role="status">Loading GitHub repositories…</p>
         {:else if matches.length}
@@ -177,7 +185,7 @@ async function clone(event: SubmitEvent): Promise<void> {
               {@const checkout = existing?.mainCheckout ?? existing?.worktrees[0]?.path}
               <li>
                 <label class={[
-                  "ui-button ui-button-row block w-full truncate focus-within:outline-2 focus-within:outline-accent",
+                  "ui-button ui-button-row block w-full truncate focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent",
                   selected?.id === repository.id ? "border-selection-border bg-selection text-accent" : "hover:bg-hover",
                   pending ? "opacity-60" : "cursor-pointer",
                 ]} title={repository.fullName}>
@@ -219,13 +227,8 @@ async function clone(event: SubmitEvent): Promise<void> {
     </form>
   {/if}
   {#if error}<p class="m-0 mt-2 wrap-anywhere text-removed-ink" role="alert">{error}</p>{/if}
-  <footer class="mt-3 flex flex-wrap justify-end gap-2 border-bs border-divider pt-2">
-    {#if mode === "github" && error && offerPrivateAccess}
-      <Button variant="text" class="me-auto" disabled={pending} onclick={onsettings}>Open GitHub Settings</Button>
-    {:else if mode === "github" && account}
-      {@const current = account}
-      <Button variant="text" class="me-auto" disabled={loading || pending} onclick={() => void loadRepositories(current)}>Reload repositories</Button>
-    {:else if mode === "github"}
+  <footer class="mt-[12px] flex flex-wrap justify-end gap-[8px] border-bs border-divider pt-[12px]">
+    {#if mode === "github" && (!account || (error && offerPrivateAccess))}
       <Button variant="text" class="me-auto" disabled={pending} onclick={onsettings}>Open GitHub Settings</Button>
     {/if}
     <Button disabled={pending || choosingFolder} onclick={onclose}>Cancel</Button>

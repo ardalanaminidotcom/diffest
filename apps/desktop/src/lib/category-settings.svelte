@@ -238,7 +238,7 @@ async function changeFileSidebarLayout(layout: FileSidebarLayout): Promise<void>
   }
 }
 
-const navButton = "flex items-center gap-1.5 py-1.5 font-[600]";
+const navButton = "flex items-center gap-[8px] py-1.5 font-[600]";
 const scopeGroups = $derived.by(() => {
   const groups: ChoiceGroup[] = [
     {
@@ -274,6 +274,7 @@ const scopeGroups = $derived.by(() => {
 });
 const setting = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-2 "
   + "border-bs border-divider py-4 compact:grid-cols-1";
+const layoutSetting = `${ setting } [&>.ui-segmented]:w-[168px]`;
 const description = "m-0 mbs-1 text-muted";
 const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
 const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark", "Dark", moon]] as const;
@@ -294,8 +295,8 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
 <main class="fixed inset-0 z-5 m-auto grid h-[min(580px,100dvh-88px)] w-[min(840px,100vw-32px)] grid-cols-[min(188px,25vw)_minmax(0,1fr)]
   grid-rows-[minmax(0,1fr)] overflow-clip rounded-2xl border border-divider bg-canvas shadow-(--ui-shadow)" aria-label="Settings">
   <aside class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] bg-[image:var(--ui-projects)]" aria-label="Settings sidebar">
-    <strong class="px-6 pt-7 pb-5 text-[17px] tracking-tight">Settings</strong>
-    <nav class="grid content-start gap-1 overflow-auto overscroll-none px-3 compact:px-1" aria-label="Settings sections">
+    <strong class="flex h-[72px] items-center px-6 text-[17px] tracking-tight">Settings</strong>
+    <nav class="grid content-start gap-1 overflow-auto overscroll-none px-[12px] compact:px-1" aria-label="Settings sections">
       <Button variant="row" class={navButton} bind:element={generalButton} aria-current={showGeneral ? "page" : undefined}
         disabled={saving} onclick={() => section = "general"}>
         <Icon icon={slidersHorizontal} class="ui-icon" aria-hidden="true" />
@@ -364,7 +365,7 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
             </div>
           {/if}
           {#if checkout === null && currentSettings}
-            <div class={setting}>
+            <div class={layoutSetting}>
               <div>
                 <h2 class="m-0 text-[1rem]">Default diff layout</h2>
                 <p class={description}>New reviews use this layout.</p>
@@ -372,7 +373,7 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
               <DiffLayoutControl value={currentSettings.defaultDiffLayout ?? "unified"} label="Default diff layout"
                 disabled={saving || !tier?.version} onselect={changeLayout} />
             </div>
-            <div class={setting}>
+            <div class={layoutSetting}>
               <h2 class="m-0 text-[1rem]">Files sidebar layout</h2>
               <div class="ui-segmented" role="group" aria-label="Files sidebar layout">
                 <Button variant="segment" aria-pressed={(currentSettings.fileSidebarLayout ?? "hierarchy") === "hierarchy"}
@@ -395,7 +396,7 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
                 {/if}
                 {#if retentionError}<p id="retention-error" class={description} role="alert">{retentionError}</p>{/if}
               </div>
-              <div class="flex flex-wrap items-center gap-[0.35rem]">
+              <div class="settings-interval">
                 <input id="review-retention-days" class="ui-input inline-20" type="number" min="1" max={maxRetentionDays} step="1"
                   bind:value={retentionDays} aria-label="Review inactivity limit in days" required disabled={saving}
                   readonly={retentionWrite !== null || !tier?.version} aria-invalid={!!retentionError && !validDays}
@@ -404,7 +405,7 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
                   onblur={saveRetention} />
                 <span class="text-muted">days</span>
                 {#if checkout !== null && retention.overrideDays !== null}
-                  <Button disabled={saving || retentionWrite !== null || !tier?.version}
+                  <Button class="col-span-full justify-self-start" disabled={saving || retentionWrite !== null || !tier?.version}
                     onclick={useGlobalRetention}>Use global setting</Button>
                 {/if}
               </div>

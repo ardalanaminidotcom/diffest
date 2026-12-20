@@ -52,10 +52,11 @@ function moveTab(event: KeyboardEvent, index: number): void {
 }
 </script>
 
-<div class="mx-[11px] grid shrink-0 border-be border-divider pt-[5px]"
-  class:grid-cols-4={supportsPulls} class:grid-cols-3={!supportsPulls} role="tablist" aria-label="Review mode" bind:this={tabList}>
+<div class="mx-[9px] flex shrink-0 gap-[2px] py-[6px] @max-[259px]/sidebar:mx-[5px] @max-[259px]/sidebar:gap-0"
+  role="tablist" aria-label="Review mode" bind:this={tabList}>
   {#each shown as item, index (item.id)}
-    <Button variant="tab" class="min-h-[39px] text-center text-[12px] compact:text-[0.76rem]"
+    <Button variant="tab" class="min-w-max flex-1 text-[12px] leading-[16px]
+      @max-[259px]/sidebar:flex-auto @max-[259px]/sidebar:text-[11.5px] @max-[259px]/sidebar:tracking-[-0.02em]"
       id={`review-tab-${ item.id }`} role="tab" aria-controls={`review-panel-${ item.id }`}
       aria-selected={mode === item.id} tabindex={mode === item.id ? 0 : -1} aria-disabled={busy}
       onclick={() => { if (!busy) onselect(item.id); }} onkeydown={event => moveTab(event, index)}>

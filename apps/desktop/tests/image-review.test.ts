@@ -31,7 +31,7 @@ const images: FileDetails = {
   },
 };
 
-function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
+function render(diffLayout: DiffLayout, details = images, inlineImageTools = true): HTMLDivElement {
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockResolvedValue(null);
   const host = document.createElement("div");
@@ -57,12 +57,14 @@ function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
         reviewed  : false,
         collapsed : false,
       },
-      position   : "first",
+      position    : "first",
+      headerLayout: "standard",
+      inlineImageTools,
       host,
       slots,
-      readPreview: () => details,
-      checkout   : "/checkout",
-      comparison : {
+      readPreview : () => details,
+      checkout    : "/checkout",
+      comparison  : {
         baseLabel  : "main",
         targetLabel: "head",
         mode       : "between",
@@ -114,8 +116,8 @@ function clickButton(review: HTMLElement, label: string): void {
   flushSync();
 }
 
-it("opens the selected layout and divider position in a separate viewer", async () => {
-  const review = render("split");
+it.each([true, false])("opens the selected layout and divider position with inline tools %s", async (inline) => {
+  const review = render("split", images, inline);
   await expect.poll(() => review.querySelector("button[aria-label='Image layout']")).not.toBeNull();
   clickButton(review, "Image layout");
   const swipe = document.querySelector<HTMLButtonElement>("#image-layout-0-options button[value='swipe']");

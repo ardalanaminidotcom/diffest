@@ -68,6 +68,7 @@ onDestroy(() => sidebar.dismiss());
 
 <style>
   aside {
+    container: sidebar / inline-size;
     box-sizing: border-box;
     display: flex;
     flex: none;

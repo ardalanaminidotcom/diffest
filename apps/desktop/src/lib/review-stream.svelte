@@ -65,6 +65,23 @@ const mounted = new Map<string, MountedFile>();
 const previews = new Map<string, FilePreview>();
 let previewContext = "";
 let root: HTMLElement;
+
+// CodeView uses the header height to position sticky headers and virtualized files.
+const standardHeaderWidth = 460;
+const compactHeaderWidth = 350;
+const imageToolsWidth = 600;
+const singleRowHeight = 44;
+const stackedHeight = 76;
+let paneWidth = $state(0);
+const headerLayout = $derived.by(() => {
+  if (!paneWidth || paneWidth >= standardHeaderWidth) return "standard";
+  return paneWidth < compactHeaderWidth ? "stacked" : "compact";
+});
+const inlineImageTools = $derived(!paneWidth || paneWidth >= imageToolsWidth);
+const itemMetrics = $derived({
+  lineHeight      : 22,
+  diffHeaderHeight: headerLayout === "stacked" ? stackedHeight : singleRowHeight,
+});
 let viewer: CodeView | null = null;
 let pendingFocus: {
   id: string;
@@ -285,6 +302,12 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
           if (index === order[0]) return "first";
           return index === order.at(-1) ? "last" : "middle";
         },
+        get headerLayout() {
+          return headerLayout;
+        },
+        get inlineImageTools() {
+          return inlineImageTools;
+        },
         host,
         slots,
         readPreview,
@@ -385,7 +408,7 @@ onMount(() => {
   const fileStyles = new globalThis.CSSStyleSheet();
   fileStyles.replaceSync(streamStyles);
   const options: CodeViewOptions<undefined, undefined> = {
-    itemMetrics         : { lineHeight: 22 },
+    itemMetrics,
     layout              : streamLayout,
     overflow            : "wrap",
     diffIndicators      : "classic",
@@ -467,6 +490,7 @@ onMount(() => {
       }
       view.setOptions({
         ...options,
+        itemMetrics,
         diffStyle: layout,
         themeType: theme,
       });
@@ -556,4 +580,4 @@ export function fileShortcut(key: "j" | "k" | "v", selected: number): void {
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling of the file stream.) -->
 <section class="file-stream min-h-0 min-w-0 overflow-auto overscroll-none [scrollbar-gutter:stable] focus-visible:-outline-offset-2
   [--diffs-font-family:var(--font-diff)] [&_[slot=header-filename-suffix]]:min-w-0
-  [&_[slot=header-filename-suffix]]:flex-[1_1_0px]" aria-label="File diffs" tabindex="0" bind:this={root}></section>
+  [&_[slot=header-filename-suffix]]:flex-[1_1_0px]" aria-label="File diffs" tabindex="0" bind:this={root} bind:clientWidth={paneWidth}></section>

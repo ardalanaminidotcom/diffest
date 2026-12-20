@@ -395,6 +395,12 @@ export { focusActions, focusProject };
     box-shadow: var(--ui-symbol-shadow);
   }
 
+  @container sidebar (width < 191px) {
+    .symbol { display: none; }
+    .project-row :global(.project-open) { padding-left: 4px; }
+    .project-list h2 { padding-left: 9px; }
+  }
+
   .project-row :global(.project-grip) {
     position: absolute;
     z-index: 1;
