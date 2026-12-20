@@ -28,7 +28,9 @@
 
 [data-type="item"] {
   box-sizing: border-box;
+  /* Leave 2px between adjacent highlights while keeping the full row clickable. */
   border: 1px solid transparent;
+  background-clip: padding-box;
   padding-inline-end: 26px;
   font-weight: 500;
 }
