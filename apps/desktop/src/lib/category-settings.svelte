@@ -16,13 +16,12 @@ import slidersHorizontal from "@iconify-icons/lucide/sliders-horizontal";
 import sun from "@iconify-icons/lucide/sun";
 import x from "@iconify-icons/lucide/x";
 import { invoke } from "@tauri-apps/api/core";
-import { type Snippet, onMount, untrack } from "svelte";
+import { type Snippet, onMount, tick, untrack } from "svelte";
 import CategoryRuleForm from "./category-rule-form.svelte";
 import GitFetchInterval from "./git-fetch-interval.svelte";
 import Button from "./ui/button.svelte";
 import DiffLayoutControl from "./ui/diff-layout-control.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
-import WorkspaceBrand from "./workspace-brand.svelte";
 
 interface Properties {
   projects: Project[];
@@ -58,6 +57,8 @@ const validDays = $derived(typeof retentionDays === "number" && Number.isInteger
   && retentionDays >= 1 && retentionDays <= maxRetentionDays);
 let pendingRead = 0;
 let saving = $state(false);
+let closing = $state(false);
+let sheet: HTMLElement;
 let generalButton: HTMLButtonElement | undefined = $state();
 let scopePicker: HTMLButtonElement | undefined = $state();
 const currentSettings = $derived(canConfigureReview && loadedCheckout === checkout ? settings : null);
@@ -195,6 +196,14 @@ async function afterSettingsSave(action: () => void): Promise<void> {
   action();
 }
 
+async function dismiss(): Promise<void> {
+  if (closing) return;
+  closing = true;
+  await tick();
+  await Promise.allSettled(sheet.getAnimations().map(animation => animation.finished));
+  onback();
+}
+
 async function changeTheme(theme: Theme): Promise<void> {
   const version = tier?.version;
   if (saving || retentionWrite || !version || theme === currentSettings?.theme) return;
@@ -288,12 +297,13 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
   if (globalThis.document.querySelector("dialog[open]") || saving || event.defaultPrevented || event.key !== "Escape") return;
 
   if (event.target instanceof HTMLInputElement) event.target.blur();
-  void afterSettingsSave(onback);
+  void afterSettingsSave(dismiss);
 }} />
 
-<div class="fixed inset-0 z-5 bg-black/20 backdrop-blur-[4px]" aria-hidden="true"></div>
+<div class="backdrop fixed inset-0 z-5 bg-black/20 backdrop-blur-[4px]" class:closing aria-hidden="true"></div>
 <main class="fixed inset-0 z-5 m-auto grid h-[min(580px,100dvh-88px)] w-[min(840px,100vw-32px)] grid-cols-[min(188px,25vw)_minmax(0,1fr)]
-  grid-rows-[minmax(0,1fr)] overflow-clip rounded-2xl border border-divider bg-canvas shadow-(--ui-shadow)" aria-label="Settings">
+  grid-rows-[minmax(0,1fr)] overflow-clip rounded-2xl border border-divider bg-canvas shadow-(--ui-shadow)" aria-label="Settings"
+  bind:this={sheet} inert={closing}>
   <aside class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] bg-[image:var(--ui-projects)]" aria-label="Settings sidebar">
     <strong class="flex h-[72px] items-center px-6 text-[17px] tracking-tight">Settings</strong>
     <nav class="grid content-start gap-1 overflow-auto overscroll-none px-[12px] compact:px-1" aria-label="Settings sections">
@@ -315,11 +325,12 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
         </Button>
       {/if}
     </nav>
-    <footer class="workspace-sidebar-footer">
-      <WorkspaceBrand />
-      <Button variant="quiet" aria-label="Back to Review" title="Back to Review"
-        disabled={saving} onclick={() => afterSettingsSave(onback)}>
-        <Icon icon={arrowLeft} class="ui-icon" aria-hidden="true" />
+    <footer class="min-w-0 p-[12px] compact:px-1">
+      <Button class="group flex w-full items-center justify-center gap-[8px] border-transparent font-semibold shadow-(--ui-raised)
+        enabled:active:bg-foreground/11 compact:gap-[6px] compact:text-[12px]" disabled={saving} onclick={() => afterSettingsSave(dismiss)}>
+        <Icon icon={arrowLeft} class="ui-icon motion-safe:transition-transform ease-sidebar motion-safe:group-hover:-translate-x-[1.5px]"
+          aria-hidden="true" />
+        Return to review
       </Button>
     </footer>
   </aside>
@@ -341,7 +352,7 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
           {/snippet}
         </Picker>
       {/if}
-      <Button variant="quiet" aria-label="Close settings" title="Close settings" disabled={saving} onclick={() => afterSettingsSave(onback)}>
+      <Button variant="quiet" aria-label="Close settings" title="Close settings" disabled={saving} onclick={() => afterSettingsSave(dismiss)}>
         <Icon icon={x} class="ui-icon" aria-hidden="true" />
       </Button>
     </header>
@@ -464,7 +475,12 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
 
 <style>
   @media (prefers-reduced-motion: no-preference) {
+    .backdrop { animation: fade 180ms ease-out; }
+    .backdrop.closing { animation: none; opacity: 0; transition: opacity 150ms ease-in; }
     main { animation: enter 200ms var(--ease-sidebar); }
+    main[inert] { animation: leave 150ms ease-in both; }
+    @keyframes fade { from { opacity: 0; } }
     @keyframes enter { from { opacity: 0; translate: 0 6px; } }
+    @keyframes leave { to { opacity: 0; translate: 0 5px; } }
   }
 </style>

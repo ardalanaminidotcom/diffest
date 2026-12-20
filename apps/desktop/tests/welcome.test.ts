@@ -951,7 +951,7 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
     expect(githubCommands).toHaveBeenCalledWith("github_begin_sign_in", { privateRepositories: true });
   });
   await vi.waitFor(() => expect(element(settings, "[aria-label='GitHub device code']").textContent).toBe("ABCD-1234"));
-  element(settings, "button[aria-label='Back to Review']").click();
+  githubButton(settings, "Return to review").click();
   await vi.waitFor(() => expect(settings.isConnected).toBe(false));
   authorize.resolve(null);
   await browseGitHub(target);
@@ -967,7 +967,7 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
   githubButton(accountSettings, "Switch account").click();
   await vi.waitFor(() => expect(accountSettings.textContent).toContain("@work-reviewer"));
   expect(projects.querySelector("#project-open-110")).toBeNull();
-  element(accountSettings, "button[aria-label='Back to Review']").click();
+  githubButton(accountSettings, "Return to review").click();
   await vi.waitFor(() => expect(accountSettings.isConnected).toBe(false));
   await browseGitHub(target);
   const catalog = element(target, "[aria-label='Authorized repositories']");
@@ -979,7 +979,7 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
   githubButton(signOutSettings, "Sign out").click();
   await vi.waitFor(() => expect(githubButton(signOutSettings, "Connect GitHub")).toBeTruthy());
   expect(signOutSettings.textContent).not.toContain("@work-reviewer");
-  element(signOutSettings, "button[aria-label='Back to Review']").click();
+  githubButton(signOutSettings, "Return to review").click();
   await vi.waitFor(() => expect(signOutSettings.isConnected).toBe(false));
   await chooseAddProject(target, "github");
   githubButton(element(target, "dialog"), "Open GitHub Settings").click();
@@ -1017,7 +1017,7 @@ it("keeps a newly connected account when a previous account's add fails late", a
   await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
   githubButton(settings, "Switch account").click();
   await vi.waitFor(() => element(settings, "[aria-label='GitHub device code']"));
-  element(settings, "button[aria-label='Back to Review']").click();
+  githubButton(settings, "Return to review").click();
   await vi.waitFor(() => expect(settings.isConnected).toBe(false));
   await browseGitHub(target);
 
@@ -3889,7 +3889,7 @@ it("reviews a continuous file stream in sidebar order and jumps to a collapsed f
   await vi.waitFor(() => expect(element(target, flat).getAttribute("aria-pressed")).toBe("false"));
   element(target, flat).click();
   await vi.waitFor(() => expect(element(target, flat).getAttribute("aria-pressed")).toBe("true"));
-  element(target, "button[aria-label='Back to Review']").click();
+  githubButton(target, "Return to review").click();
   await vi.waitFor(() => {
     const nestedFile = sidebarRow(target, "[title='a/nested/one.txt']");
     expect(nestedFile.querySelector("[data-review-directory]")?.getAttribute("data-review-directory"))
@@ -4119,7 +4119,7 @@ it("explains required private access and opens the saved repository after author
   const settings = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
   githubButton(settings, "Enable private repository access").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("Public and private repositories"));
-  element(settings, "button[aria-label='Back to Review']").click();
+  githubButton(settings, "Return to review").click();
   await chooseGitHubPull(target, githubPull.number);
   await vi.waitFor(() => expect(target.textContent).toContain(githubReview.description));
 });
@@ -4206,7 +4206,7 @@ it("keeps the OAuth session when an older public PR load reports expiration afte
   githubButton(settings, "Enable private repository access").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("Public and private repositories"));
   expect(githubCommands).toHaveBeenCalledWith("github_begin_sign_in", { privateRepositories: true });
-  element(settings, "button[aria-label='Back to Review']").click();
+  githubButton(settings, "Return to review").click();
 
   opening.resolve({
     ...githubReview,
@@ -4268,7 +4268,7 @@ it("opens a public checkout while signed out and syncs local marks after connect
   githubButton(settings, "Connect GitHub").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
   expect(githubCommands).toHaveBeenCalledWith("github_begin_sign_in", { privateRepositories: false });
-  element(settings, "button[aria-label='Back to Review']").click();
+  githubButton(settings, "Return to review").click();
   await vi.waitFor(() => {
     expect(githubCommands).toHaveBeenCalledWith("github_set_viewed", expect.objectContaining({
       accountId: githubAccount.id,
@@ -4343,7 +4343,7 @@ it("keeps the pinned public PR revision and local marks when connecting GitHub",
   const settings = await openGitHubSettings(target);
   githubButton(settings, "Connect GitHub").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
-  element(settings, "button[aria-label='Back to Review']").click();
+  githubButton(settings, "Return to review").click();
   await vi.waitFor(() => expect(target.textContent).toContain("New changes available"));
   expect(element(target, "progress").getAttribute("value")).toBe("1");
   expect(element(target, disclosure).getAttribute("aria-expanded")).toBe("true");
@@ -6098,9 +6098,9 @@ it("scopes the dedicated settings screen and returns to the same review position
   const screen = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
   expect(screen.querySelector("h1")?.textContent).toBe("General");
   const footer = element(screen, "[aria-label='Settings sidebar'] footer");
-  expect(footer.textContent.trim()).toBe(`Diffest v${ tauriConfig.version }`);
-  const back = element(footer, "button[aria-label='Back to Review']");
-  expect(back.getAttribute("title")).toBe("Back to Review");
+  expect(footer.textContent.trim()).toBe("Return to review");
+  expect(footer.querySelectorAll("button")).toHaveLength(1);
+  const back = githubButton(footer, "Return to review");
   expect(document.activeElement).toBe(element(screen, "button[aria-current=page]"));
   expect(element(target, "main:has(#projects)").inert).toBe(true);
 
@@ -6303,7 +6303,7 @@ it("applies global layout changes to an inherited review and reopens an explicit
   element(screen, splitDefault).click();
   await vi.waitFor(() => expect(split()?.textContent).toContain("new"));
   expect(element(screen, splitDefault).getAttribute("aria-pressed")).toBe("true");
-  element(screen, "button[aria-label='Back to Review']").click();
+  githubButton(screen, "Return to review").click();
   flushSync();
 
   const unifiedButton = "[aria-label='Diff layout'] button:first-child";

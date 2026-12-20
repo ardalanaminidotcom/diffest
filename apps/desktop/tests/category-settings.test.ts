@@ -243,7 +243,7 @@ it("keeps Settings open when an inactivity limit fails to save and allows retryi
   input.blur();
   globalThis.dispatchEvent(new Event("focus"));
   globalThis.dispatchEvent(new Event("focus"));
-  button(target, "Back to Review").click();
+  button(target, "Return to review").click();
   expect(onback).not.toHaveBeenCalled();
   failedSave.reject(new Error("Unable to save the inactivity limit."));
   await vi.waitFor(() => expect(target.textContent).toContain("Unable to save the inactivity limit."));
@@ -252,7 +252,7 @@ it("keeps Settings open when an inactivity limit fails to save and allows retryi
 
   input.focus();
   input.blur();
-  button(target, "Back to Review").click();
+  button(target, "Return to review").click();
   await vi.waitFor(() => expect(onback).toHaveBeenCalledOnce());
   expect(save).toHaveBeenCalledTimes(2);
 });
