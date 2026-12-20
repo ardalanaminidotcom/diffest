@@ -35,8 +35,10 @@
   font-weight: 500;
 }
 
-[data-review-kind="category"] { background-color: var(--ui-group); font-weight: 630; }
-[data-review-kind="category"] > [data-item-section="icon"] svg { display: block; translate: 0 -1px; }
+/* Top-level rows are categories. Pierre sets the parent path as it recycles each row,
+   before the next frame updates the review metadata. */
+[data-type="item"]:not([data-item-parent-path]) { background-color: var(--ui-group); font-weight: 630; }
+[data-type="item"]:not([data-item-parent-path]) > [data-item-section="icon"] svg { display: block; translate: 0 -1px; }
 /* Group rows use the same column as the Git status letters on files. */
 [data-file-count]::after {
   display: flex;
@@ -64,7 +66,8 @@
 [data-item-section="spacing-item"] { opacity: 0.6; }
 [data-review-kind="folder"] > [data-item-section="icon"] { color: var(--ui-muted); }
 @media (prefers-reduced-motion: no-preference) {
-  [data-type="item"] { transition: background-color 140ms; }
+  /* Only fade into hover. Recycled rows must take on their new background immediately. */
+  [data-type="item"]:hover { transition: background-color 140ms; }
 }
 [data-item-section="decoration"] { min-width: max-content; font: 10px ui-monospace, monospace; }
 [data-review-kind="file"] [data-item-section="decoration"] { margin-inline: 8px 4px; }
@@ -85,7 +88,7 @@
   background: var(--ui-group);
 }
 [data-file-count] > [data-item-section="decoration"] > span { flex-wrap: wrap; row-gap: 0; }
-[data-review-kind="category"] [data-item-section="decoration"] > span {
+[data-type="item"]:not([data-item-parent-path]) [data-item-section="decoration"] > span {
   background: color-mix(in srgb, var(--ui-surface) 86%, transparent);
   font-weight: 600;
 }

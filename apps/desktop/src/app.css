@@ -159,10 +159,6 @@
     box-shadow: 0 -1px var(--ui-divider), 0 1px var(--ui-divider);
   }
 
-  @media (hover: hover) {
-    .review-file:not(:hover, :focus-within, [data-header-layout="stacked"]) .copy-path { opacity: 0; }
-  }
-
   .file-stream diffs-container {
     --diffs-font-size: 13.5px;
     --diffs-line-height: 22px;

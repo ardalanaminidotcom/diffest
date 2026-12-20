@@ -40,6 +40,13 @@ Run these commands from the repository root.
 | `pnpm test:coverage --reporter=minimal` | Run the JavaScript and TypeScript tests with coverage. |
 | `cargo test -p diffest-core` | Test the Rust core against temporary Git repositories and SQLite databases. |
 
+### Review scrolling
+
+Open a review with a long diff and enough files to scroll through several categories.
+
+1. In **Files**, keep the first category pinned and scroll the next category up and down a few rows below the pointer. Its background should stay steady. Move the pointer onto the category to check the hover highlight.
+2. In the diff, scroll in short bursts with the pointer over the code. **Copy file path** should stay visible in the pinned header. Use it after scrolling and check that it copies the displayed file’s project-relative path.
+
 ### App icon
 
 Edit [app-icon.svg](app-icon.svg) and run `pnpm icons:generate` from the repository root. This refreshes the native desktop icons and the shared 128px PNG used by both sidebars, the website, and both favicons.
