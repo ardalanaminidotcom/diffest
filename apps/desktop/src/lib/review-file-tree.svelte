@@ -46,6 +46,8 @@ const {
 const hierarchyItemHeight = 32;
 const flatItemHeight = 40;
 const checkboxInset = 6;
+const compactCountDigits = 2;
+const countDigitWidth = 8;
 const statusByCode: Readonly<Record<string, GitStatus>> = {
   A: "added",
   D: "deleted",
@@ -275,6 +277,11 @@ $effect(() => {
     const hostElement = tree.getFileTreeContainer();
     hostElement?.style.setProperty("--review-folder-icon", folderImage(folder));
     hostElement?.style.setProperty("--review-open-folder-icon", folderImage(folderOpen));
+
+    // Size the shared column for the full review so filtering never moves the status letters.
+    const digits = String(paths.length).length;
+    if (digits > compactCountDigits) hostElement?.style.setProperty("--trees-git-lane-width-override", `${ digits * countDigitWidth }px`);
+
     const viewport = hostElement?.shadowRoot?.querySelector<HTMLElement>("[data-file-tree-virtualized-scroll]");
     const rows = viewport && followRows(viewport, data);
     const activateFile = (event: Event): void => {

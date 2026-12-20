@@ -37,14 +37,20 @@
 
 [data-review-kind="category"] { background-color: var(--ui-group); font-weight: 630; }
 [data-review-kind="category"] > [data-item-section="icon"] svg { display: block; translate: 0 -1px; }
+/* Group rows use the same column as the Git status letters on files. */
 [data-file-count]::after {
-  flex: none;
-  margin-inline-start: 6px;
+  display: flex;
+  justify-content: center;
+  flex: 0 0 var(--trees-git-lane-width);
+  min-width: 0;
   content: attr(data-file-count);
   color: var(--ui-muted);
-  font-size: 11px;
-  font-weight: 500;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
+[data-file-count]:not(:has(> [data-item-section="decoration"]))::after { margin-inline-start: auto; }
 [data-file-count] ~ [data-item-section="git"] { display: none; }
 [data-review-kind="file"] [data-item-section="content"] > :first-child { color: var(--ui-foreground); }
 [data-item-selected] [data-item-section="content"] > :first-child { color: var(--ui-accent); }
@@ -62,19 +68,13 @@
 }
 [data-item-section="decoration"] { min-width: max-content; font: 10px ui-monospace, monospace; }
 [data-review-kind="file"] [data-item-section="decoration"] { margin-inline: 8px 4px; }
-/* Keep counts next to names. Reserve the files' Git column until the whole sidebar gets narrow. */
 [data-file-count] > [data-item-section="decoration"] {
-  --group-inset: calc(var(--trees-git-lane-width) + var(--trees-item-row-gap) + 4px);
-  order: 1;
   flex: none;
   min-width: min-content;
-  max-width: max(44px, 100cqi - var(--group-inset) - 84px);
-  margin-inline: auto var(--group-inset);
+  max-width: max(44px, 100cqi - var(--trees-git-lane-width) - var(--trees-item-row-gap) - 58px);
+  margin-inline: auto 4px;
   font-variant-numeric: tabular-nums;
   line-height: 12px;
-}
-@container sidebar (width < 280px) {
-  [data-file-count] > [data-item-section="decoration"] { --group-inset: 0px; }
 }
 [data-item-section="decoration"] > span {
   display: flex;
@@ -108,8 +108,12 @@
     margin-inline-start: auto;
   }
   [data-item-section="decoration"] > span { flex-wrap: wrap; padding-inline: 2px; gap: 0 3px; }
-  [data-file-count]::after { margin-inline-start: 1px; }
-  [data-file-count] > [data-item-section="decoration"] > span { padding: 1px 3px; }
+  /* Let totals stack sooner on deeply indented rows to keep the name and count readable. */
+  [data-file-count] > [data-item-section="decoration"] {
+    flex-shrink: 1;
+    max-width: max(100cqi - 84px, clamp(30px, 100cqi - 64px, 44px));
+  }
+  [data-file-count] > [data-item-section="decoration"] > span { padding-block: 1px; }
 }
 
 [data-review-directory] {
