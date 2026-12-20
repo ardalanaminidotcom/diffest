@@ -317,7 +317,7 @@ export { focusActions, focusProject };
           <Button id={`project-open-${ project.id }`} variant="row" class="project-open min-w-0 border-transparent [&[aria-current]]:bg-transparent"
             title={checkout ?? repository ?? project.name} aria-current={selected ? "true" : undefined}
             onclick={() => onopen(project)} disabled={busy || !canOpenProject(project)}>
-            <span class={["min-w-0 leading-[22px]", detail && "pt-[3px]"]}>
+            <span class="min-w-0 leading-[22px]">
               <strong class="block truncate">{project.name}</strong>
               {#if detail}<small class="block truncate text-[11px] text-muted">{detail}</small>{/if}
             </span>
@@ -372,10 +372,9 @@ export { focusActions, focusProject };
 
 <style>
   .project-row {
-    /* Center the menu and GitHub mark on the two text lines at 17px and 39px. */
     grid-template-columns: minmax(0, 1fr) var(--ui-control-height);
-    grid-template-rows: 28px 25px;
-    padding-right: 1px;
+    grid-template-rows: 27px 26px;
+    padding-right: 2px;
   }
   .project-row:hover { background: color-mix(in srgb, var(--ui-foreground) 6%, transparent); }
   .project-row.selected { background: color-mix(in srgb, var(--ui-fill) 17%, transparent); }
@@ -422,54 +421,44 @@ export { focusActions, focusProject };
   .project-row:hover :global(.project-grip) { opacity: 1; }
   .project-row :global(.project-grip:is(:hover, :focus-visible, :active)) { opacity: 1; background: var(--ui-hover); }
   .project-row :global(.project-actions) { display: grid; grid-area: 1 / 2; }
-  /* Keep the actions and repository hit areas separate within the two-line row. */
   .project-row :global(.project-actions > button) {
+    --highlight-inset: 5px 3px 1px;
+    border-radius: 0;
+    outline: none;
+  }
+  .project-row :global(.repository-link) {
+    --highlight-inset: 0 3px 5px;
+    grid-area: 2 / 2;
+    outline-offset: -2px;
+  }
+  /* Fill each hit area and center the icon in its 26 × 21px highlight. */
+  .project-row :global(.project-actions > button),
+  .project-row :global(.repository-link) {
     position: relative;
     isolation: isolate;
     min-height: 0;
-    height: 28px;
-    padding-top: 6px;
+    height: 100%;
+    padding: var(--highlight-inset);
     border: 0;
-    border-radius: 0;
     background: transparent;
-    outline: none;
   }
-  .project-row :global(.project-actions > button)::before {
+  .project-row :global(.project-actions > button)::before,
+  .project-row :global(.repository-link)::before {
     content: "";
     position: absolute;
-    inset: 6px 3px 1px;
+    inset: var(--highlight-inset);
     z-index: -1;
     border-radius: 6px;
   }
   .project-row :global(.project-actions > button:focus-visible)::before {
     outline: 2px solid var(--ui-accent);
   }
-  .project-row :global(.project-actions > button[aria-disabled="false"]:is(:hover, :focus-visible))::before {
+  .project-row :global(.project-actions > button[aria-disabled="false"]:is(:hover, :focus-visible))::before,
+  .project-row :global(.repository-link:hover)::before {
     background-color: color-mix(in srgb, var(--ui-foreground) 9%, transparent);
   }
   .project-row :global(.project-actions > button[aria-disabled="false"]:is(:active, [aria-expanded="true"]))::before {
     background-color: color-mix(in srgb, var(--ui-foreground) 14%, transparent);
-  }
-  .project-row :global(.repository-link) {
-    position: relative;
-    grid-area: 2 / 2;
-    place-self: center;
-    width: 32px;
-    height: 25px;
-    min-height: 0;
-    padding-bottom: 3px;
-    border: 0;
-    background: transparent;
-    isolation: isolate;
-    outline-offset: -2px;
-  }
-  .project-row :global(.repository-link:hover)::before {
-    content: "";
-    position: absolute;
-    inset: 2px 3px 3px;
-    z-index: -1;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--ui-foreground) 9%, transparent);
   }
   .project-row :global(.repository-link:hover .github-indicator) { color: var(--ui-accent); }
   .project-row :global(.github-indicator) { pointer-events: none; }
@@ -478,6 +467,8 @@ export { focusActions, focusProject };
     .project-row:not(:hover, :focus-within, .selected) :global(.project-actions > button) { opacity: 0; }
   }
   @media (prefers-reduced-motion: no-preference) {
-    .project-row, .project-row :global(.project-actions > button)::before { transition: background-color 160ms; }
+    .project-row,
+    .project-row :global(.project-actions > button)::before,
+    .project-row :global(.repository-link)::before { transition: background-color 160ms; }
   }
 </style>
