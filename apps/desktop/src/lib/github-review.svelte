@@ -481,8 +481,13 @@ async function syncViewed(retry = false): Promise<void> {
     if (disposed || epoch !== viewEpoch) return;
 
     // A single report of the previous revision can be stale. Confirm a possible force-push.
-    if (!outdated && !latest.sessionExpired && previousRevision
-      && sameGitHubRevision(previousRevision, latest.revision)) {
+    if (!outdated && previousRevision && sameGitHubRevision(previousRevision, latest.revision)) {
+      if (latest.sessionExpired && account) {
+        // Let the account change trigger a fresh public check without the expired session.
+        lastPublicCheck = null;
+        onexpired();
+        return;
+      }
       latest = await invoke<GitHubPullUpdate>("github_viewed", parameters);
       if (disposed || epoch !== viewEpoch) return;
     }
