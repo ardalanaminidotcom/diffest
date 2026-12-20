@@ -6,11 +6,13 @@ import { untrack } from "svelte";
 import { type Catalog, type CustomIcon, colorNames, colors, validIcon } from "./project-icon.js";
 import Button from "./ui/button.svelte";
 
+/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 const { catalog, choice, onselect }: {
   catalog: Catalog;
   choice: CustomIcon;
   onselect(value: CustomIcon): void;
 } = $props();
+/* eslint-enable @stylistic/key-spacing */
 
 const initial = untrack(() => choice);
 const featured = [
