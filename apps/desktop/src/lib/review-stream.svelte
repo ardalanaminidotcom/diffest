@@ -66,6 +66,8 @@ const mounted = new Map<string, MountedFile>();
 const previews = new Map<string, FilePreview>();
 let previewContext = "";
 let root: HTMLElement;
+const chrome = windowChrome();
+const webkit = chrome === "macos" || chrome === "gnome" || chrome === "linux";
 
 // CodeView uses the header height to position sticky headers and virtualized files.
 const standardHeaderWidth = 460;
@@ -520,8 +522,6 @@ onMount(() => {
   const view = new CodeView(options, getReviewWorkerPool());
   viewer = view;
   view.setup(root);
-  const chrome = windowChrome();
-  const webkit = chrome === "macos" || chrome === "gnome" || chrome === "linux";
   const stopWheel = webkit ? syncWheelScroll(view) : null;
   const unsubscribe = view.subscribeToScroll((scrollTop) => {
     hasScrolled = true;
@@ -631,4 +631,14 @@ export function fileShortcut(key: "j" | "k" | "v", selected: number): void {
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling of the file stream.) -->
 <section class="file-stream min-h-0 min-w-0 overflow-auto overscroll-none [scrollbar-gutter:stable] focus-visible:-outline-offset-2
   [--diffs-font-family:var(--font-diff)] [&_[slot=header-filename-suffix]]:min-w-0
-  [&_[slot=header-filename-suffix]]:flex-[1_1_0px]" aria-label="File diffs" tabindex="0" bind:this={root} bind:clientWidth={paneWidth}></section>
+  [&_[slot=header-filename-suffix]]:flex-[1_1_0px]" class:webkit aria-label="File diffs" tabindex="0"
+  bind:this={root} bind:clientWidth={paneWidth}></section>
+
+<style>
+  /* A fixed background image keeps WebKit painting the sticky header and the diff
+     together when CodeView mounts or removes a neighboring file. */
+  .file-stream.webkit {
+    background-image: linear-gradient(transparent, transparent);
+    background-attachment: fixed;
+  }
+</style>
