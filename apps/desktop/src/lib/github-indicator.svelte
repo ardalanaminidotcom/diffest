@@ -1,6 +1,6 @@
 <script lang="ts">
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
-import github from "@iconify-icons/lucide/github";
+import github from "@iconify-icons/thesvg/github";
 
 const { repository }: { repository?: string; } = $props();
 </script>

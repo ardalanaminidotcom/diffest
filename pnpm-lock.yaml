@@ -272,6 +272,9 @@ importers:
       '@iconify-icons/lucide':
         specifier: 2.0.41
         version: 2.0.41
+      '@iconify-icons/thesvg':
+        specifier: 2.0.26
+        version: 2.0.26
       '@iconify-json/lucide':
         specifier: 1.2.168
         version: 1.2.168
@@ -693,6 +696,9 @@ packages:
 
   '@iconify-icons/lucide@2.0.41':
     resolution: {integrity: sha512-c89tuNXxRcMEpxjAM3fX4Mea5R0IoHqTYy85k+AUuuYxyAWst7GRYRGiO4LUXNemtbQxZdAcQN41ojxXeNZg6A==}
+
+  '@iconify-icons/thesvg@2.0.26':
+    resolution: {integrity: sha512-mjhM4YduPvLmAne0mVcrxCng01pAGR0h1gfDs0fNL9MFdb5XD85HShEK0/Yc4JpYU7PTxHdOtXE2/gcSpqID5w==}
 
   '@iconify-json/lucide@1.2.168':
     resolution: {integrity: sha512-wxyPaFU/mjTz+3AKZN+bgXshr1bV/t+sHOz4F84NeKDB8w6zkVQPTTefnHuT08DaJL/xWbZGbXPjZ6jc8etIfA==}
@@ -4695,6 +4701,10 @@ snapshots:
   '@humanwhocodes/retry@0.4.3': {}
 
   '@iconify-icons/lucide@2.0.41':
+    dependencies:
+      '@iconify/types': 2.0.0
+
+  '@iconify-icons/thesvg@2.0.26':
     dependencies:
       '@iconify/types': 2.0.0
 
