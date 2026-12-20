@@ -399,6 +399,13 @@ export { focusActions, focusProject };
     .symbol { display: none; }
     .project-row :global(.project-open) { padding-left: 4px; }
     .project-list h2 { padding-left: 9px; }
+    /* With no symbol to replace on hover, keep the grip in the leading gutter. */
+    .project-list .project-row :global(.project-grip) {
+      left: -9px;
+      width: 14px;
+      outline-offset: -2px;
+      --ui-icon-size: 12px;
+    }
   }
 
   .project-row :global(.project-grip) {

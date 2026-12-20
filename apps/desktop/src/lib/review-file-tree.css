@@ -22,6 +22,9 @@
   --trees-level-gap-override: 3px;
   --trees-icon-width-override: 14px;
 }
+@container sidebar (width < 259px) {
+  :host { --trees-item-margin-x-override: 4px; }
+}
 
 [data-type="item"] {
   box-sizing: border-box;
@@ -66,6 +69,25 @@
   background: var(--ui-group);
 }
 [data-review-staging] [data-item-section="decoration"] > span > :first-child { font-family: var(--trees-font-family); }
+
+/* Pierre sizes each label after indentation and the Git and checkbox columns. */
+[data-review-staging] [data-item-section="content"] { position: relative; }
+@container trees-label (width < 154px) {
+  [data-review-staging] [data-item-section="content"] > :first-child { translate: 0 -7px; }
+  [data-review-staging] [data-item-section="decoration"] > span > :first-child {
+    position: absolute;
+    inset: 50% auto auto 0;
+    line-height: 14px;
+  }
+  [data-review-staging] [data-item-section="decoration"] > span:has(> :only-child) { padding: 0; }
+  [data-review-kind="file"] [data-item-section="decoration"] {
+    flex: none;
+    min-width: 0;
+    max-width: max(42px, 100cqi - 48px);
+    margin-inline: auto 2px;
+  }
+  [data-item-section="decoration"] > span { flex-wrap: wrap; padding-inline: 2px; gap: 0 3px; }
+}
 
 [data-review-directory] {
   display: grid;

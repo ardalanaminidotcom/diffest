@@ -130,7 +130,8 @@ const imageLayout = $derived(imageLayoutOverride ?? defaultImageLayout(diffLayou
 const imageSide = $derived(availableImageSide(details, selectedSide));
 const imagePair = $derived(details !== null && hasImagePair(details));
 const canExpand = $derived(!!details?.[imageSide]?.preview);
-const compactActions = $derived(headerLayout === "compact" && Boolean(entry.document));
+const hasBadge = $derived(category === generatedCategory || file.status === "U");
+const compactActions = $derived(headerLayout !== "standard" && (Boolean(entry.document) || hasBadge));
 const delta = $derived(binary ? (details && fileSizeChange(details)) ?? sizeChange : null);
 
 $effect(() => {
@@ -240,12 +241,9 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     </svg>
   </div>
 
-  <div class={["flex flex-wrap items-center justify-end text-foreground",
+  <div class={["flex min-w-0 items-center justify-end text-foreground",
     headerLayout === "compact" ? "gap-[4px] [&>button:not(.copy-path)]:px-[5px]" : "gap-2"]} use:portal={slots.metadata}>
     {#if delta !== null}<FileSizeChange {delta} />{/if}
-    {#snippet badge(text: string)}
-      <span class="rounded-[5px] border border-divider px-[0.38rem] py-[0.15rem] text-[0.75rem]">{text}</span>
-    {/snippet}
     {#if entry.document && source}
       {@const action = entry.previewing ? "Source" : "Preview"}
       <Button variant={compactActions ? "icon" : "default"} class="text-[12px]" title={action} data-preview-toggle onclick={onpreview}>
@@ -255,16 +253,25 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     {/if}
     {#if inlineImageTools}{@render imageTools()}{/if}
     {#if detailsError}<p class="m-0 text-removed-ink" role="alert">{detailsError}</p>{/if}
-    {#if category === generatedCategory}{@render badge(generatedCategory)}{/if}
-    {#if patch}
-      <span class={["text-[11.5px] font-medium", patch.side === "staged" ? "text-added-ink" : "text-muted"]}>
-        {patch.side === "staged" ? "Staged" : "Unstaged"}
+    {#snippet badge(text: string)}
+      <span title={text} class={["truncate rounded-[5px] border border-divider text-[0.75rem]",
+        compactActions ? "px-[3px]" : "px-[0.38rem] py-[0.15rem]"]}>{text}</span>
+    {/snippet}
+    <span class={compactActions && hasBadge ? "grid min-w-0 justify-items-center leading-[14px]" : "contents"}>
+      <span class={compactActions && hasBadge ? "flex max-w-full gap-1" : "contents"}>
+        {#if category === generatedCategory}{@render badge(generatedCategory)}{/if}
+        {#if file.status === "U"}{@render badge("Conflicted")}{/if}
       </span>
-    {/if}
-    {#if file.status === "U"}{@render badge("Conflicted")}{/if}
+      {#if patch}
+        {@const status = patch.side === "staged" ? "Staged" : "Unstaged"}
+        <span title={status} class={["max-w-full truncate text-[11.5px] font-medium", patch.side === "staged" ? "text-added-ink" : "text-muted"]}>
+          {status}
+        </span>
+      {/if}
+    </span>
     {#if patch?.side === "unstaged"}
       {@const unstaged = patch}
-      <Button variant={compactActions ? "icon" : "default"} class="text-[0.85rem] whitespace-nowrap" title="Stage file"
+      <Button variant={compactActions ? "icon" : "default"} class="shrink-0 text-[0.85rem] whitespace-nowrap" title="Stage file"
         onclick={() => onstage(unstaged)} disabled={busy || !unstaged.reviewed || unstaged.status === "U"}>
         {#if compactActions}<Icon icon={plus} class="ui-icon" aria-hidden="true" />{/if}
         <span class:sr-only={compactActions}>Stage file</span>

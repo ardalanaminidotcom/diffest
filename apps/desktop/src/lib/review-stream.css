@@ -9,12 +9,13 @@
 }
 
 [data-header-content] { min-width: 0; }
+::slotted([slot="header-metadata"]) { min-width: 0; }
 [data-change-icon] { display: none; }
 [data-metadata] {
   font-size: 12px;
   /* Let long paths truncate before the file actions wrap. */
   flex: none;
-  max-width: calc(100% - 130px);
+  max-width: calc(100% - 124px);
 }
 [data-column-number] { font-size: 12px; }
 
