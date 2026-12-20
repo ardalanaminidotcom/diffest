@@ -176,8 +176,9 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): {
 
       // Pierre reuses row elements when the visible range changes.
       const content = element.querySelector("[data-item-section='content']");
-      if (row.kind === "category") content?.setAttribute("data-file-count", String(row.indices.length));
-      else content?.removeAttribute("data-file-count");
+      const fileCount = row.kind === "file" ? null : row.indices.length;
+      if (fileCount === null) content?.removeAttribute("data-file-count");
+      else content?.setAttribute("data-file-count", String(fileCount));
       const attribute = "data-review-directory";
       if (row.directory) {
         const subtitle = staging ? `${ staging } · ${ row.directory }` : row.directory;
@@ -190,12 +191,14 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): {
         const diff = typeof index === "number" ? element.ownerDocument.querySelector(`#file-review-${ index }`) : null;
         if ((element.ariaControlsElements?.[0] ?? null) !== diff) element.ariaControlsElements = diff ? [diff] : null;
       }
-      const git = element.querySelector<HTMLElement>("[data-item-section='git'] [title]")?.title;
       const annotation = element.querySelector<HTMLElement>("[data-item-section='decoration'] [title]")?.title;
-      const status = typeof index === "number" && files[index]?.status === "T" ? "Type changed" : git;
+      const status = fileCount === null
+        ? element.querySelector<HTMLElement>("[data-item-section='git'] [title]")?.title
+        : `${ fileCount } changed file${ fileCount === 1 ? "" : "s" }`;
+      const change = typeof index === "number" && files[index]?.status === "T" ? "Type changed" : status;
       const filePath = typeof index === "number" && title !== row.name ? title : "";
       const stage = showStaging(row) ? "" : staging;
-      const description = [filePath, status, stage, annotation].filter(Boolean).join(", ");
+      const description = [filePath, change, stage, annotation].filter(Boolean).join(", ");
       element.setAttribute("aria-description", description);
 
       const bounds = element.getBoundingClientRect();

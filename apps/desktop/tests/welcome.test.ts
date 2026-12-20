@@ -3394,6 +3394,33 @@ it("navigates and reviews files with shortcuts without intercepting text entry",
   expect(target.querySelector("dialog[open][aria-label='Keyboard shortcuts']")).toBeTruthy();
 });
 
+it("summarizes matching files and lines in categories, subcategories and nested folders", async () => {
+  const target = await openPatchReview(["a/nested/one.txt", "a/two.txt", "three.txt", "after.txt"], ["a/two.txt"]);
+  function expectSummary(label: string, count: string, description: string): void {
+    const row = sidebarRow(target, `[aria-label='${ label }']`);
+    expect(element(row, "[data-file-count]").getAttribute("data-file-count")).toBe(count);
+    expect(row.getAttribute("aria-description")).toBe(description);
+  }
+  await vi.waitFor(() => {
+    expectSummary("Source", "3", "3 changed files, +3 -3");
+    expectSummary("a", "2", "2 changed files, +2 -2");
+    expectSummary("nested", "1", "1 changed file, +1 -1");
+    expectSummary("Unit", "1", "1 changed file, +1 -1");
+  });
+
+  sidebarRow(target, "[aria-label=a]").click();
+  await vi.waitFor(() => expect(sidebarRow(target, "[aria-label=a]").getAttribute("aria-expanded")).toBe("false"));
+  expectSummary("a", "2", "2 changed files, +2 -2");
+
+  element(target, "button[aria-label='Unreviewed only']").click();
+  await vi.waitFor(() => {
+    expectSummary("Source", "2", "2 changed files, +2 -2");
+    expectSummary("a/nested", "1", "1 changed file, +1 -1");
+    expectSummary("Unit", "1", "1 changed file, +1 -1");
+  });
+  expect(element(target, "#review-progress").textContent).toBe("1 of 4 reviewed");
+});
+
 it("filters the sidebar by path and review state while keeping original file and group targets", async () => {
   const paths = ["a/one.txt", "a/two.txt", "b/two.txt"];
   const target = await openPatchReview(paths, ["a/two.txt"], ["a/two.txt", "b/two.txt"]);

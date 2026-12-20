@@ -38,14 +38,14 @@
 [data-review-kind="category"] { background-color: var(--ui-group); font-weight: 630; }
 [data-review-kind="category"] > [data-item-section="icon"] svg { display: block; translate: 0 -1px; }
 [data-file-count]::after {
+  flex: none;
   margin-inline-start: 6px;
   content: attr(data-file-count);
   color: var(--ui-muted);
   font-size: 11px;
   font-weight: 500;
 }
-:is([data-review-kind="category"], [data-review-kind="folder"], [data-review-kind="subcategory"])
-  :is([data-item-section="git"], [data-item-section="decoration"]) { display: none; }
+[data-file-count] ~ [data-item-section="git"] { display: none; }
 [data-review-kind="file"] [data-item-section="content"] > :first-child { color: var(--ui-foreground); }
 [data-item-selected] [data-item-section="content"] > :first-child { color: var(--ui-accent); }
 [data-review-kind="subcategory"] > [data-item-section="content"] { color: var(--ui-muted); }
@@ -62,6 +62,20 @@
 }
 [data-item-section="decoration"] { min-width: max-content; font: 10px ui-monospace, monospace; }
 [data-review-kind="file"] [data-item-section="decoration"] { margin-inline: 8px 4px; }
+/* Keep counts next to names. Reserve the files' Git column until the whole sidebar gets narrow. */
+[data-file-count] > [data-item-section="decoration"] {
+  --group-inset: calc(var(--trees-git-lane-width) + var(--trees-item-row-gap) + 4px);
+  order: 1;
+  flex: none;
+  min-width: min-content;
+  max-width: max(44px, 100cqi - var(--group-inset) - 84px);
+  margin-inline: auto var(--group-inset);
+  font-variant-numeric: tabular-nums;
+  line-height: 12px;
+}
+@container sidebar (width < 280px) {
+  [data-file-count] > [data-item-section="decoration"] { --group-inset: 0px; }
+}
 [data-item-section="decoration"] > span {
   display: flex;
   align-items: center;
@@ -69,6 +83,11 @@
   padding: 2px 4px;
   border-radius: 4px;
   background: var(--ui-group);
+}
+[data-file-count] > [data-item-section="decoration"] > span { flex-wrap: wrap; row-gap: 0; }
+[data-review-kind="category"] [data-item-section="decoration"] > span {
+  background: color-mix(in srgb, var(--ui-surface) 86%, transparent);
+  font-weight: 600;
 }
 [data-review-staging] [data-item-section="decoration"] > span > :first-child { font-family: var(--trees-font-family); }
 
@@ -86,9 +105,11 @@
     flex: none;
     min-width: 0;
     max-width: max(42px, 100cqi - 48px);
-    margin-inline: auto 2px;
+    margin-inline-start: auto;
   }
   [data-item-section="decoration"] > span { flex-wrap: wrap; padding-inline: 2px; gap: 0 3px; }
+  [data-file-count]::after { margin-inline-start: 1px; }
+  [data-file-count] > [data-item-section="decoration"] > span { padding: 1px 3px; }
 }
 
 [data-review-directory] {
