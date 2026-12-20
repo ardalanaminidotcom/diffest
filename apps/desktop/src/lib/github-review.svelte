@@ -132,6 +132,7 @@ let selected = $state(0);
 let listRequest = 0;
 let catalogLoadedAt: number | null = null;
 let reviewRequest = 0;
+let previousRevision: GitHubRevision | null = null;
 let viewEpoch = 0;
 let syncingEpoch: number | null = null;
 let disposed = false;
@@ -470,13 +471,21 @@ async function syncViewed(retry = false): Promise<void> {
   syncingEpoch = epoch;
   if (retry) retryingViewed = true;
   try {
-    const latest = await invoke<GitHubPullUpdate>("github_viewed", {
+    const parameters = {
       ...scope,
       number  : current.number,
       revision: current.revision,
       ...checkPublic && { checkPublic },
-    });
+    };
+    let latest = await invoke<GitHubPullUpdate>("github_viewed", parameters);
     if (disposed || epoch !== viewEpoch) return;
+
+    // A single report of the previous revision can be stale. Confirm a possible force-push.
+    if (!outdated && !latest.sessionExpired && previousRevision
+      && sameGitHubRevision(previousRevision, latest.revision)) {
+      latest = await invoke<GitHubPullUpdate>("github_viewed", parameters);
+      if (disposed || epoch !== viewEpoch) return;
+    }
 
     readApprovalRequired = githubOrganizationApprovalRequired(latest.syncError);
     syncError = "";
@@ -541,7 +550,10 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     }
 
     restoringRevision = null;
-    if (!review || !sameGitHubRevision(review.revision, opened.revision)) selected = 0;
+    if (!review || !sameGitHubRevision(review.revision, opened.revision)) {
+      previousRevision = review?.revision ?? null;
+      selected = 0;
+    }
     review = opened;
     overview = opened;
     const sameAccount = account === openingAccount;

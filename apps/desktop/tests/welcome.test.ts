@@ -1336,6 +1336,75 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   await vi.waitFor(() => expect(element(target, "#pr-overview-panel").textContent).toContain(remoteDescription));
 });
 
+it("confirms a return to the previous PR revision before showing Refresh again", async () => {
+  revisionCommands.mockResolvedValue([]);
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const syncInterval = 45_000;
+  const updated = {
+    ...githubReview,
+    revision: secondRevision,
+    files   : githubReview.files.map(file => ({
+      ...file,
+      patch: file.patch.replace("new widget", "newer widget"),
+    })),
+  };
+  let current = githubReview;
+  let stale = false;
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") return current;
+    if (command === "github_viewed") {
+      const latest = stale ? githubReview : current;
+      stale = false;
+      return {
+        revision       : latest.revision,
+        revisionChecked: true,
+        viewed         : parameters.revision.head === latest.revision.head ? latest.viewed : null,
+        overview       : latest,
+      };
+    }
+    return null;
+  });
+
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const diff = await vi.waitFor(() => element(target, "#pr-diff-tab"));
+  diff.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("new widget"));
+
+  const button = "#github-refresh-review";
+  current = updated;
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(target, button));
+  refresh.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("newer widget"));
+  expect(target.querySelector(button)).toBeNull();
+
+  stale = true;
+  current = {
+    ...updated,
+    viewed: ["docs.txt"],
+  };
+  await vi.advanceTimersByTimeAsync(syncInterval);
+  expect(target.querySelector(button)).toBeNull();
+  expect(element(target, "progress").getAttribute("value")).toBe("1");
+  expect(displayedPatch(target)).toContain("newer widget");
+
+  // A real force-push back to the original commit still needs a refresh.
+  current = githubReview;
+  await vi.advanceTimersByTimeAsync(syncInterval);
+  expect(displayedPatch(target)).toContain("newer widget");
+  element(target, button).click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("new widget"));
+  expect(target.querySelector(button)).toBeNull();
+});
+
 it("syncs the newest viewed mark after reopening a PR with a write in flight", async () => {
   revisionCommands.mockResolvedValue([]);
   const firstWrite = Promise.withResolvers<null>();
