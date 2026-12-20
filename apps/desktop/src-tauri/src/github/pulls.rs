@@ -73,6 +73,7 @@ struct PullRepository {
 #[derive(Deserialize)]
 struct Author {
     login: String,
+    avatar_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -103,13 +104,16 @@ impl Pull {
     }
 
     fn into_overview(self) -> PullOverview {
+        let author = self.user.unwrap_or_else(|| Author {
+            login: "ghost".into(),
+            avatar_url: None,
+        });
         PullOverview {
             summary: self.summary,
             description: self.body,
             description_html: self.body_html,
-            author: self
-                .user
-                .map_or_else(|| "ghost".to_owned(), |user| user.login),
+            author: author.login,
+            author_avatar_url: author.avatar_url,
             base_branch: self.base.name,
             head_branch: self.head.label.unwrap_or(self.head.name),
             state: if self.merged {
@@ -203,6 +207,7 @@ struct PullOverview {
     description: Option<String>,
     description_html: Option<String>,
     author: String,
+    author_avatar_url: Option<String>,
     base_branch: String,
     head_branch: String,
     state: String,

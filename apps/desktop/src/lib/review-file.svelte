@@ -236,7 +236,8 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     </h2>
     <ViewedCheckbox label={`Reviewed: ${ name }`} checked={reviewed} disabled={busy}
       title={reviewed ? "Clear review mark" : "Mark as reviewed"} onchange={() => onreview(index)} />
-    <svg class={["size-[17px] shrink-0 text-accent", headerLayout === "compact" ? "ms-[3px]" : "ms-2"]} viewBox="0 0 16 16" aria-hidden="true">
+    <svg class={["size-[17px] shrink-0", headerLayout === "compact" ? "ms-[3px]" : "ms-2"]}
+      data-icon-token={fileIcon.token} viewBox="0 0 16 16" aria-hidden="true">
       <use href={`#${ fileIcon.name }`}></use>
     </svg>
   </div>
@@ -308,3 +309,57 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     {/if}
   </div>
 </div>
+
+<style>
+  /* Pierre scopes the Complete palette to its tree. Match its tokens in the diff header. */
+  [data-icon-token="default"],
+  [data-icon-token="text"] { color: light-dark(#84848a, #adadb1); }
+  [data-icon-token="npm"],
+  [data-icon-token="postcss"],
+  [data-icon-token="ruby"],
+  [data-icon-token="svelte"],
+  [data-icon-token="yml"] { color: light-dark(#d52c36, #ff6762); }
+  [data-icon-token="git"] { color: light-dark(#ff8c5b, #d5512f); }
+  [data-icon-token="claude"],
+  [data-icon-token="html"],
+  [data-icon-token="json"],
+  [data-icon-token="rust"],
+  [data-icon-token="svg"],
+  [data-icon-token="swift"],
+  [data-icon-token="zig"],
+  [data-icon-token="zip"] { color: light-dark(#d47628, #ffa359); }
+  [data-icon-token="babel"],
+  [data-icon-token="browserslist"],
+  [data-icon-token="javascript"] { color: light-dark(#d5a910, #ffd452); }
+  [data-icon-token="bash"],
+  [data-icon-token="markdown"],
+  [data-icon-token="svgo"],
+  [data-icon-token="vue"] { color: light-dark(#199f43, #5ecc71); }
+  [data-icon-token="mcp"],
+  [data-icon-token="prettier"],
+  [data-icon-token="table"] { color: light-dark(#17a5af, #64d1db); }
+  [data-icon-token="go"],
+  [data-icon-token="oxc"],
+  [data-icon-token="react"],
+  [data-icon-token="tailwind"] { color: light-dark(#1ca1c7, #68cdf2); }
+  [data-icon-token="biome"],
+  [data-icon-token="c"],
+  [data-icon-token="cpp"],
+  [data-icon-token="docker"],
+  [data-icon-token="python"],
+  [data-icon-token="typescript"],
+  [data-icon-token="vscode"],
+  [data-icon-token="webpack"] { color: light-dark(#1a85d4, #69b1ff); }
+  [data-icon-token="bootstrap"],
+  [data-icon-token="css"],
+  [data-icon-token="eslint"],
+  [data-icon-token="terraform"],
+  [data-icon-token="wasm"] { color: light-dark(#693acf, #9d6afb); }
+  [data-icon-token="astro"],
+  [data-icon-token="database"],
+  [data-icon-token="vite"] { color: light-dark(#a631be, #d568ea); }
+  [data-icon-token="graphql"],
+  [data-icon-token="image"],
+  [data-icon-token="sass"] { color: light-dark(#d32a61, #ff678d); }
+  [data-icon-token="bun"] { color: light-dark(#594c5b, #79697b); }
+</style>

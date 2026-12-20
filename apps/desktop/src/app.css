@@ -57,13 +57,6 @@
     --ui-removed-number: #ffdbdf;
     --ui-toggle: #e7e9ee;
     --ui-check-border: #9da9be;
-    --ui-project-blue: #3672d5;
-    --ui-project-violet: #815ccb;
-    --ui-project-green: #168973;
-    --ui-project-orange: #cb703c;
-    --ui-project-sky: #3688ba;
-    --ui-project-slate: #495060;
-    --ui-project-rose: #aa5177;
     --ui-symbol-ink: #fff;
     --ui-symbol-shadow: inset 0 1px 1px #fff2, 0 1px 2px #1d294323;
     --ui-projects-cap: #f0f3f8;
@@ -290,6 +283,8 @@
   }
 
   .ui-segmented:has(> :nth-child(3)) { --segments: 3; }
+  .ui-segmented:has(> :nth-child(4)) { --segments: 4; }
+  .ui-segmented:has(> :nth-child(4)[aria-pressed="true"]) { --position: 3; }
   .ui-segmented:has(> :nth-child(2):is([aria-pressed="true"], [aria-selected="true"])) { --position: 1; }
   .ui-segmented:has(> :nth-child(3)[aria-pressed="true"]) { --position: 2; }
 

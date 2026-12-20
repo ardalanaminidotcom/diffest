@@ -63,6 +63,54 @@ async fn save_review_session(
 }
 
 #[tauri::command]
+async fn project_icons(
+    handle: AppHandle,
+    project_id: i64,
+) -> Result<diffest_core::ProjectIcons, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<Application>().project_icons(project_id)
+    })
+    .await
+    .map_err(|error| format!("Cannot load project icons: {error}"))?
+}
+
+#[tauri::command]
+async fn choose_project_icon(
+    handle: AppHandle,
+    app: State<'_, Application>,
+    project_id: i64,
+) -> Result<Option<diffest_core::IconFile>, String> {
+    let root = app.project_icon_root(project_id)?;
+    let mut picker = handle
+        .dialog()
+        .file()
+        .set_title("Choose a project icon")
+        .add_filter(
+            "Images",
+            &["png", "ico", "svg", "webp", "jpg", "jpeg", "gif"],
+        );
+    if let Some(dir) = &root {
+        picker = picker.set_directory(dir);
+    }
+    picker
+        .blocking_pick_file()
+        .map(|file| {
+            let path = file.into_path().map_err(|error| error.to_string())?;
+            diffest_core::IconFile::from_selection(root.as_deref(), &path)
+        })
+        .transpose()
+}
+
+#[tauri::command]
+async fn save_project_icon(
+    app: State<'_, Application>,
+    project_id: i64,
+    choice: Option<diffest_core::ProjectIcon>,
+) -> Result<(), String> {
+    app.save_project_icon(project_id, choice)
+}
+
+#[tauri::command]
 async fn rename_project(
     app: State<'_, Application>,
     project_id: i64,
@@ -589,6 +637,9 @@ pub fn run() {
             save_review_session,
             save_project_sidebar,
             rename_project,
+            project_icons,
+            choose_project_icon,
+            save_project_icon,
             checkout_home_prefix,
             register_project,
             pick_clone_destination,

@@ -59,6 +59,7 @@ const checkUpdate = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: checkUpdate }));
 
 const revisionCommands = vi.fn();
+const projectIcons = vi.fn();
 const githubProjectIdOffset = 100;
 const githubCommands = vi.fn();
 const fixtureCategories = new Map<unknown, string>([["after.txt", "Tests"], ["pnpm-lock.yaml", "Generated"]]);
@@ -110,6 +111,10 @@ beforeEach(() => {
 
   vi.mocked(invoke).mockClear();
   revisionCommands.mockReset();
+  projectIcons.mockReset().mockResolvedValue({
+    files : [],
+    choice: null,
+  });
   layoutCommands.mockReset().mockResolvedValue(null);
   defaultDiffLayout = "unified";
   fileSidebarLayout = "hierarchy";
@@ -134,6 +139,8 @@ beforeEach(() => {
     projectSeconds: {},
   });
   vi.mocked(invoke).mockImplementation(async (command, parameters) => {
+    const iconCommands = ["project_icons", "save_project_icon", "choose_project_icon"];
+    if (iconCommands.includes(command)) return projectIcons(command, parameters);
     if (command === "github_add_project") {
       await githubCommands(command, parameters);
       const repository: unknown = parameters && "repository" in parameters ? parameters.repository : null;
@@ -158,6 +165,8 @@ beforeEach(() => {
       };
     }
     if (command.startsWith("github_")) return githubCommands(command, parameters);
+    if (command === "load_markdown_image" && parameters && "url" in parameters
+      && String(parameters.url).startsWith("https://avatars.githubusercontent.com/")) return "data:image/png;base64,AAAA";
     if (command === "desktop_updates_enabled") return updatesEnabled;
     if (command === "restart_after_update" || command === "show_after_failed_update") return null;
     if (command === "checkout_home_prefix") return checkoutHomePrefix;
@@ -1076,6 +1085,7 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
       return {
         ...githubReview,
         description,
+        authorAvatarUrl: "https://avatars.githubusercontent.com/u/123?v=4",
         descriptionHtml: '<p><a href="https://github.com/acme/widgets/pull/52">#52</a></p>',
       };
     }
@@ -1117,6 +1127,11 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
   githubButton(target, "Show preview").click();
   expect(element(target, "a[href='https://github.com/acme/widgets/pull/42']").textContent).toBe("Open on GitHub");
   expect(target.textContent).toContain("@contributor");
+  const avatar = await vi.waitFor(() => element(target, "#pr-overview-panel img[alt='']"));
+  expect(avatar.getAttribute("src")).toBe("data:image/png;base64,AAAA");
+  avatar.dispatchEvent(new Event("error"));
+  flushSync();
+  expect(element(target, "#pr-overview-panel article > p").textContent).toContain("C @contributor");
   expect(target.textContent).toContain("contributor:fix-widget → main");
   expect(target.textContent).toContain("GitHub returned 2 of 3 changed files.");
   expect(element(target, "details[open], details").textContent).toContain("docs.txt");
@@ -2825,6 +2840,224 @@ it("keeps the current review open when removing and restoring a different projec
   expect(row.getAttribute("aria-current")).toBe("true");
 });
 
+it("opens the GitHub mark in the browser without selecting the project", async () => {
+  revisionCommands.mockResolvedValueOnce([
+    project,
+    {
+      ...websiteProject,
+      githubRepository: { fullName: "acme/website" },
+    },
+  ]);
+  const target = render();
+  const button = await vi.waitFor(() => element(target, "button[aria-label='Open acme/website on GitHub']"));
+  expect(target.querySelectorAll(".project-row .github-indicator")).toHaveLength(1);
+  button.click();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("open_external_url", {
+    url: "https://github.com/acme/website",
+  }));
+  expect(revisionCommands.mock.calls.some(([command]) => command === "open_worktree")).toBe(false);
+  expect(target.querySelector(".project-open[aria-current]")).toBeNull();
+});
+
+it("uses a detected project icon on a separate control without opening the project", async () => {
+  const file = {
+    path: "public/favicon.png",
+    src : "data:image/png;base64,AAAA",
+  };
+  projectIcons.mockResolvedValue({
+    files : [file],
+    choice: null,
+  });
+  revisionCommands.mockResolvedValueOnce([project]);
+  const target = render();
+  const icon = await vi.waitFor(() => element(target, "button[aria-label='Change icon for demo'] img"));
+  expect(icon.getAttribute("src")).toBe(file.src);
+  expect(icon.getAttribute("draggable")).toBe("false");
+  expect(element(target, "#project-open-1").contains(icon)).toBe(false);
+});
+
+it("previews a project file, saves it across relaunch, and returns to automatic detection", async () => {
+  const files = [
+    {
+      path: "favicon.png",
+      src : "data:image/png;base64,AAAA",
+    },
+    {
+      path: "public/logo.svg",
+      src : "data:image/svg+xml;base64,AAAB",
+    },
+  ] as const;
+  let choice: unknown = null;
+  projectIcons.mockImplementation(async (command, parameters) => {
+    if (command === "save_project_icon") choice = parameters.choice;
+    return {
+      files,
+      choice,
+    };
+  });
+  revisionCommands.mockResolvedValue([project]);
+  const trigger = "button[aria-label='Change icon for demo']";
+  const source = (target: HTMLElement): string | null => element(target, `${ trigger } img`).getAttribute("src");
+  const target = render();
+  await vi.waitFor(() => expect(source(target)).toBe(files[0].src));
+  element(target, trigger).click();
+  let picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  element(picker, "button[title='public/logo.svg']").click();
+  flushSync();
+  expect(source(target)).toBe(files[1].src);
+  githubButton(picker, "Cancel").click();
+  await vi.waitFor(() => expect(source(target)).toBe(files[0].src));
+  projectAction(target, "demo", "icon");
+  picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  element(picker, "button[title='public/logo.svg']").click();
+  githubButton(picker, "Done").click();
+  await vi.waitFor(() => expect(target.querySelector("dialog")).toBeNull());
+  const reopened = render();
+  await vi.waitFor(() => expect(source(reopened)).toBe(files[1].src));
+  element(reopened, trigger).click();
+  picker = await vi.waitFor(() => element(reopened, "dialog[open]"));
+  githubButton(picker, "Automatic").click();
+  githubButton(picker, "Done").click();
+  await vi.waitFor(() => expect(source(reopened)).toBe(files[0].src));
+  expect(choice).toBeNull();
+});
+
+it("follows a manually selected image inside the checkout and keeps failed saves editable", async () => {
+  const file = {
+    path: "branding/product.png",
+    src : "data:image/png;base64,AAAA",
+  };
+  projectIcons.mockImplementation(async (command) => {
+    if (command === "choose_project_icon") return file;
+    if (command === "save_project_icon") throw new Error("Cannot save project icon");
+    return {
+      choice: null,
+      files : [],
+    };
+  });
+  revisionCommands.mockResolvedValueOnce([project]);
+  const target = render();
+  const button = await vi.waitFor(() => element(target, "button[aria-label='Change icon for demo']"));
+  button.click();
+  const picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  githubButton(picker, "Choose image…").click();
+  await vi.waitFor(() => expect(element(button, "img").getAttribute("src")).toBe(file.src));
+  githubButton(picker, "Done").click();
+  await vi.waitFor(() => expect(element(picker, "[role=alert]").textContent).toContain("Cannot save project icon"));
+  expect(projectIcons).toHaveBeenCalledWith("save_project_icon", {
+    projectId: project.id,
+    choice   : {
+      kind: "file",
+      path: file.path,
+    },
+  });
+  githubButton(picker, "Cancel").click();
+  flushSync();
+  expect(button.querySelector("img")).toBeNull();
+});
+
+it("rejects an unreadable copy and saves a replacement image for a GitHub-only project", async () => {
+  const file = {
+    path    : "badge.png",
+    src     : "data:image/png;base64,AAAA",
+    external: true,
+  };
+  projectIcons.mockImplementation(async (command) => {
+    if (command === "choose_project_icon") return file;
+    return {
+      choice: {
+        kind: "image",
+        name: "broken.png",
+        src : "data:image/png;base64,AAAAAA",
+      },
+      files: [],
+    };
+  });
+  revisionCommands.mockResolvedValueOnce([
+    {
+      ...project,
+      githubRepository,
+      mainCheckout: null,
+      worktrees   : [],
+    },
+  ]);
+  const target = render();
+  const button = await vi.waitFor(() => element(target, "button[aria-label='Change icon for demo']"));
+  const broken = await vi.waitFor(() => element(button, "img"));
+  expect(invoke).not.toHaveBeenCalledWith("load_markdown_image", expect.anything());
+  broken.dispatchEvent(new Event("error"));
+  button.click();
+  const picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  expect(githubButton(picker, "Done").disabled).toBe(true);
+  githubButton(picker, "Choose image…").click();
+  await vi.waitFor(() => expect(githubButton(picker, "Done").disabled).toBe(false));
+  githubButton(picker, "Done").click();
+  await vi.waitFor(() => expect(projectIcons).toHaveBeenCalledWith("save_project_icon", {
+    projectId: project.id,
+    choice   : {
+      kind: "image",
+      name: file.path,
+      src : file.src,
+    },
+  }));
+});
+
+it("keeps a colored Lucide icon on a pinned project across reordering", async () => {
+  revisionCommands.mockResolvedValueOnce([
+    {
+      ...project,
+      pinPosition: 0,
+    },
+    {
+      ...websiteProject,
+      pinPosition: 1,
+    },
+  ]);
+  const target = render();
+  const button = await vi.waitFor(() => element(target, "button[aria-label='Change icon for demo']"));
+  button.click();
+  const picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  githubButton(picker, "Lucide").click();
+  flushSync();
+  fillField(picker, "Search Lucide icons", "rocket");
+  const rocket = await vi.waitFor(() => element(picker, "button[title='rocket']"));
+  rocket.click();
+  element(picker, "button[title='Teal']").click();
+  flushSync();
+  githubButton(picker, "Done").click();
+  await vi.waitFor(() => expect(target.querySelector("dialog")).toBeNull());
+  projectAction(target, "demo", "down");
+  await vi.waitFor(() => expect(pinnedNames(target)).toEqual(["website", "demo"]));
+  button.click();
+  const reopened = await vi.waitFor(() => element(target, "dialog[open]"));
+  expect(element(reopened, "button[title='Teal']").getAttribute("aria-pressed")).toBe("true");
+  expect(element(reopened, "button[title='rocket']").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("saves initials and can cancel an emoji preview without changing them", async () => {
+  revisionCommands.mockResolvedValueOnce([project]);
+  const target = render();
+  const button = await vi.waitFor(() => element(target, "button[aria-label='Change icon for demo']"));
+  button.click();
+  const picker = await vi.waitFor(() => element(target, "dialog[open]"));
+  githubButton(picker, "Letters").click();
+  flushSync();
+  fillField(picker, "Letters", "DF");
+  githubButton(picker, "Done").click();
+  await vi.waitFor(() => expect(target.querySelector("dialog")).toBeNull());
+  expect(button.textContent.trim()).toBe("DF");
+  button.click();
+  const reopened = await vi.waitFor(() => element(target, "dialog[open]"));
+  githubButton(reopened, "Emoji").click();
+  flushSync();
+  githubButton(reopened, "🧩").click();
+  flushSync();
+  expect(button.textContent.trim()).toBe("🧩");
+  githubButton(reopened, "Cancel").click();
+  flushSync();
+  expect(button.textContent.trim()).toBe("DF");
+});
+
 it("moves a dragged project only when it is dropped within the pinned section", async () => {
   const dragImage = vi.spyOn(DataTransfer.prototype, "setDragImage").mockImplementation(vi.fn());
   onTestFinished(() => dragImage.mockRestore());
@@ -3337,6 +3570,18 @@ async function openPatchReview(paths: string[], reviewed: string[] = [], updated
   await vi.waitFor(() => element(target, "#file-review-0"));
   return target;
 }
+
+it("uses the Files sidebar's file type colors in diff headers", async () => {
+  const target = await openPatchReview(["app.css", "view.svelte"]);
+  await vi.waitFor(() => {
+    for (const [index, path] of ["app.css", "view.svelte"].entries()) {
+      const row = sidebarRow(target, `[title="${ path }"]`);
+      const token = row.querySelector("[data-icon-token]")?.getAttribute("data-icon-token");
+      expect(token).toBe(path.split(".").at(-1));
+      expect(target.querySelector(`#file-review-${ index } svg[data-icon-token="${ token }"]`)).not.toBeNull();
+    }
+  });
+});
 
 it("applies WebKit wheel movement in one diff frame, including small steps up from the bottom", async () => {
   vi.stubGlobal("diffestWindowChrome", "macos");

@@ -40,6 +40,12 @@ Run these commands from the repository root.
 | `pnpm test:coverage --reporter=minimal` | Run the JavaScript and TypeScript tests with coverage. |
 | `cargo test -p diffest-core` | Test the Rust core against temporary Git repositories and SQLite databases. |
 
+### Project icons
+
+Click a project icon or choose **Change project icon…** from the project menu. **Automatic** looks for a favicon, app icon, or logo in common project directories. GitHub-only projects use the repository owner’s avatar. You can also pick a file, a colored Lucide icon, an emoji, or initials. Preview changes in the sidebar and select **Done** to keep them on this device.
+
+**Choose image…** accepts images up to 512 KiB. Diffest remembers a file in the main checkout by its relative path and reads it again when the project list loads. For an image outside the checkout, Diffest saves a local copy. The grip at the left of a pinned row reorders projects. The GitHub mark opens the repository in your browser.
+
 ### Review scrolling
 
 Open a review with a long diff and enough files to scroll through several categories.

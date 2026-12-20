@@ -16,6 +16,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type Categorization, type FileCategory, type FileSidebarLayout, groupFiles } from "./category-settings.js";
 import { reviewFileOrder, samePaths } from "./file-hierarchy.js";
+import GitHubAvatar from "./github-avatar.svelte";
 import { githubMarkdownImages } from "./github-markdown-images.js";
 import { githubMarkdownReferences } from "./github-markdown-references.js";
 import { savePull, savedPull, savedSnapshot } from "./github-review-session.js";
@@ -860,7 +861,9 @@ export async function refresh(): Promise<void> {
           <p class="mt-[12px] mb-[20px] flex flex-wrap items-center gap-[7px] text-[12.5px] leading-[20px] wrap-anywhere text-muted">
             <span class="flex items-center gap-[6px]">
               <span class="grid size-[20px] shrink-0 place-items-center rounded-full bg-selection text-[11.5px] font-bold text-accent" aria-hidden="true">
-                {currentOverview.author.slice(0, 1).toUpperCase()}
+                <GitHubAvatar url={currentOverview.authorAvatarUrl}>
+                  {currentOverview.author.slice(0, 1).toUpperCase()}
+                </GitHubAvatar>
               </span>
               <strong>@{currentOverview.author}</strong>
             </span>

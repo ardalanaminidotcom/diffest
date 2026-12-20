@@ -2,22 +2,18 @@
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowDown from "@iconify-icons/lucide/arrow-down";
 import arrowUp from "@iconify-icons/lucide/arrow-up";
-import bookOpen from "@iconify-icons/lucide/book-open";
-import compass from "@iconify-icons/lucide/compass";
 import ellipsis from "@iconify-icons/lucide/ellipsis";
 import gripVertical from "@iconify-icons/lucide/grip-vertical";
-import layers from "@iconify-icons/lucide/layers";
-import mapIcon from "@iconify-icons/lucide/map";
-import mountain from "@iconify-icons/lucide/mountain";
+import palette from "@iconify-icons/lucide/palette";
 import pencil from "@iconify-icons/lucide/pencil";
 import pin from "@iconify-icons/lucide/pin";
 import pinOff from "@iconify-icons/lucide/pin-off";
-import terminal from "@iconify-icons/lucide/terminal";
 import trash from "@iconify-icons/lucide/trash-2";
-import wind from "@iconify-icons/lucide/wind";
 import x from "@iconify-icons/lucide/x";
+import { invoke } from "@tauri-apps/api/core";
 import { tick } from "svelte";
 import GitHubIndicator from "./github-indicator.svelte";
+import ProjectIcon from "./project-icon.svelte";
 import { type Project, canOpenProject } from "./revisions.js";
 import Button from "./ui/button.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
@@ -46,16 +42,6 @@ const {
   projects, pinnedProjectIds, activeProjectId, busy, checkoutLabel, onopen, onclose, onpins, onremove, onrename,
 }: Properties = $props();
 
-// The persisted ID keeps a project's visual identity stable across renames and reordering.
-const symbols = [
-  [mountain, "var(--ui-project-blue)"],
-  [layers, "var(--ui-project-violet)"],
-  [compass, "var(--ui-project-green)"],
-  [mapIcon, "var(--ui-project-orange)"],
-  [wind, "var(--ui-project-sky)"],
-  [terminal, "var(--ui-project-slate)"],
-  [bookOpen, "var(--ui-project-rose)"],
-] as const;
 const pinned = $derived(pinnedProjectIds.flatMap((id) => {
   const project = projects.find(item => item.id === id);
   return project ? [project] : [];
@@ -64,6 +50,8 @@ const other = $derived(projects.filter(project => !pinnedProjectIds.includes(pro
 let listElement = $state<HTMLDivElement>();
 let dragged = $state<Project | null>(null);
 let dropTarget = $state<DropTarget | null>(null);
+let linkError = $state<number | null>(null);
+let iconId = $state<number | null>(null);
 let renamedId = $state<number | null>(null);
 let displayName = $state("");
 let renameError = $state("");
@@ -75,6 +63,7 @@ const actionIcons = {
   up    : arrowUp,
   down  : arrowDown,
   rename: pencil,
+  icon  : palette,
   close : x,
   remove: trash,
 };
@@ -105,6 +94,10 @@ function actions(index: number, selected: boolean): ChoiceGroup[] {
         {
           value: "rename",
           label: "Rename project",
+        },
+        {
+          value: "icon",
+          label: "Change project icon…",
         },
         pinChoice,
         ...moveChoices,
@@ -199,6 +192,7 @@ async function saveName(project: Project): Promise<void> {
 }
 
 function select(project: Project, index: number, value: string): void {
+  if (value === "icon") iconId = project.id;
   if (value === "rename") void startRename(project);
   if (value === "close") onclose(project);
   if (value === "remove") onremove(project);
@@ -208,6 +202,17 @@ function select(project: Project, index: number, value: string): void {
     void savePins(ids, project.id, `${ project.name } unpinned.`);
   }
   if (value === "up" || value === "down") moveByOne(project, index, value === "down");
+}
+
+async function openRepository(project: Project): Promise<void> {
+  const repository = project.githubRepository?.fullName;
+  if (!repository) return;
+  linkError = null;
+  try {
+    await invoke("open_external_url", { url: `https://github.com/${ repository }` });
+  } catch {
+    linkError = project.id;
+  }
 }
 
 function dragStart(event: DragEvent, project: Project): void {
@@ -249,7 +254,6 @@ export { focusActions, focusProject };
 
 {#snippet rows(items: Project[], isPinned: boolean)}
   {#each items as project, index (project.id)}
-    {@const [symbol, color] = symbols[Math.abs(project.id - 1) % symbols.length]}
     {@const selected = activeProjectId === project.id}
     {@const checkout = project.mainCheckout ?? project.lastKnownCheckout}
     {@const repository = project.githubRepository?.fullName}
@@ -264,7 +268,6 @@ export { focusActions, focusProject };
       ondrop={event => drop(event, project.id)}>
       <div class={[
         "project-row relative grid min-w-0 rounded-[9px]",
-
         renamedId === project.id && "editing",
         selected && "selected",
         dragged?.id === project.id && "opacity-50",
@@ -310,19 +313,17 @@ export { focusActions, focusProject };
               <Icon icon={gripVertical} class="ui-icon" aria-hidden="true" />
             </Button>
           {/if}
+          <ProjectIcon {project} {busy} editing={iconId === project.id} onedit={open => { iconId = open ? project.id : null; }} />
           <Button id={`project-open-${ project.id }`} variant="row" class="project-open min-w-0 border-transparent [&[aria-current]]:bg-transparent"
             title={checkout ?? repository ?? project.name} aria-current={selected ? "true" : undefined}
             onclick={() => onopen(project)} disabled={busy || !canOpenProject(project)}>
-            <span class="symbol" style:--symbol-color={color}>
-              <Icon icon={symbol} class="block size-[17px]" aria-hidden="true" />
-            </span>
             <span class={["min-w-0 leading-[22px]", detail && "pt-[3px]"]}>
               <strong class="block truncate">{project.name}</strong>
               {#if detail}<small class="block truncate text-[11px] text-muted">{detail}</small>{/if}
             </span>
           </Button>
           <Picker id={actionId(project.id)} label={`Actions for ${ project.name }`} value="" groups={actions(isPinned ? index : -1, selected)}
-            iconOnly="quiet" actionMenu minMenuWidth={168} disabled={busy}
+            iconOnly="quiet" actionMenu minMenuWidth={196} disabled={busy}
             class="project-actions [&_button[value=remove]]:text-removed-ink"
             onselect={value => select(project, isPinned ? index : -1, value)}>
             {#snippet icon()}
@@ -332,9 +333,17 @@ export { focusActions, focusProject };
               <Icon icon={actionIcons[choice.value as keyof typeof actionIcons]} class="ui-icon" aria-hidden="true" />
             {/snippet}
           </Picker>
-          <GitHubIndicator {repository} />
+          {#if repository}
+            <Button variant="quiet" class="repository-link" aria-label={`Open ${ repository } on GitHub`}
+              title={`Open ${ repository } on GitHub`} onclick={() => void openRepository(project)}>
+              <GitHubIndicator {repository} />
+            </Button>
+          {/if}
         {/if}
       </div>
+      {#if linkError === project.id}
+        <p role="alert" class="m-0 px-2 text-[12px] text-removed-ink">Couldn’t open GitHub in your browser.</p>
+      {/if}
       {#if project.worktreeError}
         <p class="m-0 px-[0.52rem] text-[0.85rem] wrap-anywhere text-muted">{project.worktreeError}</p>
       {/if}
@@ -378,44 +387,39 @@ export { focusActions, focusProject };
     align-items: center;
     gap: 10px;
     grid-area: 1 / 1 / -1 / 2;
-    padding: 0 0 0 9px;
+    padding: 0 0 0 46px;
     background: transparent;
     border-color: transparent;
   }
 
-  .symbol {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 27px;
-    height: 27px;
-    border-radius: 28%;
-    color: var(--ui-symbol-ink);
-    background: linear-gradient(160deg, color-mix(in srgb, var(--symbol-color), var(--ui-symbol-ink) 14%), var(--symbol-color));
-    box-shadow: var(--ui-symbol-shadow);
+  .project-row :global(.project-icon) {
+    position: absolute;
+    top: 50%;
+    left: 7px;
+    translate: 0 -50%;
+    z-index: 1;
+    border-radius: 9px;
   }
 
   @container sidebar (width < 191px) {
-    .symbol { display: none; }
-    .project-row :global(.project-open) { padding-left: 4px; }
+    .project-row :global(.project-icon) { display: none; }
+    .project-row :global(.project-open) { padding-left: 9px; }
     .project-list h2 { padding-left: 9px; }
-    /* With no symbol to replace on hover, keep the grip in the leading gutter. */
-    .project-list .project-row :global(.project-grip) {
-      left: -9px;
-      width: 14px;
-      outline-offset: -2px;
-      --ui-icon-size: 12px;
-    }
   }
 
+  /* Keep the reorder target in the gutter, separate from the icon button. */
   .project-row :global(.project-grip) {
     position: absolute;
     z-index: 1;
     top: 50%;
-    left: 8px;
+    left: -9px;
+    width: 16px;
+    --ui-icon-size: 12px;
+    outline-offset: -2px;
     translate: 0 -50%;
     opacity: 0;
   }
+  .project-row:hover :global(.project-grip) { opacity: 1; }
   .project-row :global(.project-grip:is(:hover, :focus-visible, :active)) { opacity: 1; background: var(--ui-hover); }
   .project-row :global(.project-actions) { grid-area: 1 / 2; align-self: center; }
   /* Inset the highlight without shrinking the 32px hit target. */
@@ -444,8 +448,18 @@ export { focusActions, focusProject };
   .project-row :global(.project-actions > button[aria-disabled="false"]:is(:active, [aria-expanded="true"]))::before {
     background-color: color-mix(in srgb, var(--ui-foreground) 14%, transparent);
   }
-  .project-row > :global(.github-indicator) { grid-area: 2 / 2; }
-  .project-row > :global(.github-indicator svg) { width: 14px; height: 14px; }
+  .project-row :global(.repository-link) {
+    position: relative;
+    grid-area: 2 / 2;
+    place-self: center;
+    width: 26px;
+    height: 22px;
+    min-height: 0;
+    border-radius: 6px;
+  }
+  .project-row :global(.repository-link:hover .github-indicator) { color: var(--ui-accent); }
+  .project-row :global(.github-indicator) { pointer-events: none; }
+  .project-row :global(.github-indicator svg) { width: 14px; height: 14px; }
   @media (hover: hover) {
     .project-row:not(:hover, :focus-within, .selected) :global(.project-actions > button) { opacity: 0; }
   }
