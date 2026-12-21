@@ -292,22 +292,22 @@ export { focusActions, focusProject, toolbarIcon };
               </Button>
             </div>
           </form>
-        {:else}
-          {#if isPinned}
-            <Button id={gripId(project.id)} variant="quiet" class="project-grip shrink-0 px-0 enabled:cursor-grab active:cursor-grabbing"
-              aria-label={`Reorder ${ project.name }`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-              title="Drag to reorder. Press Alt + Up or Down to move using the keyboard."
-              disabled={busy} draggable={!busy} ondragstart={event => dragStart(event, project)} ondragend={endDrag}
-              onkeydown={event => {
-                if (!event.altKey || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
-                event.preventDefault();
-                moveByOne(project, index, event.key === "ArrowDown");
-              }}>
-              <Icon icon={gripVertical} class="ui-icon" aria-hidden="true" />
-            </Button>
-          {/if}
-          <ProjectIcon bind:this={icons[project.id]} {project} {busy} editing={iconId === project.id}
-            onedit={open => { iconId = open ? project.id : null; }} />
+        {:else if isPinned}
+          <Button id={gripId(project.id)} variant="quiet" class="project-grip shrink-0 px-0 enabled:cursor-grab active:cursor-grabbing"
+            aria-label={`Reorder ${ project.name }`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+            title="Drag to reorder. Press Alt + Up or Down to move using the keyboard."
+            disabled={busy} draggable={!busy} ondragstart={event => dragStart(event, project)} ondragend={endDrag}
+            onkeydown={event => {
+              if (!event.altKey || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+              event.preventDefault();
+              moveByOne(project, index, event.key === "ArrowDown");
+            }}>
+            <Icon icon={gripVertical} class="ui-icon" aria-hidden="true" />
+          </Button>
+        {/if}
+        <ProjectIcon bind:this={icons[project.id]} {project} {busy} editing={iconId === project.id}
+          onedit={open => { iconId = open ? project.id : null; }} />
+        {#if renamedId !== project.id}
           <Button id={`project-open-${ project.id }`} variant="row" class="project-open min-w-0 border-transparent [&[aria-current]]:bg-transparent"
             title={checkout ?? repository ?? project.name} aria-current={selected ? "true" : undefined}
             onclick={() => onopen(project)} disabled={busy || !canOpenProject(project)}>
@@ -371,6 +371,7 @@ export { focusActions, focusProject, toolbarIcon };
   .project-row.selected { background: color-mix(in srgb, var(--ui-fill) 17%, transparent); }
   .selected :global(.github-indicator), .selected strong { color: color-mix(in srgb, var(--ui-accent) 85%, var(--ui-foreground)); }
   .project-row.editing { display: block; padding: 0 2px 0 0; }
+  .project-row.editing :global(.project-icon) { display: none; }
 
   .project-row :global(.project-open) {
     display: flex;

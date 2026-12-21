@@ -275,9 +275,9 @@ const branchLabel = $derived(revisions?.currentBranch?.replace(/^refs\/heads\//u
   ?? revisions?.headCommit?.slice(0, 7) ?? "Detached HEAD");
 let gitActionStatus = $state("");
 let gitActionFailed = $state(false);
-let repositoryLinkFailed = $state(false);
-const notification = $derived(repositoryLinkFailed ? repositoryLinkError : gitActionStatus);
-const notificationFailed = $derived(repositoryLinkFailed || gitActionFailed);
+let failedLinkProject = $state<number | null>(null);
+const notification = $derived(failedLinkProject === null ? gitActionStatus : repositoryLinkError);
+const notificationFailed = $derived(failedLinkProject !== null || gitActionFailed);
 let syncing = $state(false);
 let backgroundFetchError = $state("");
 let fetchScheduleStart = $state(0);
@@ -296,6 +296,10 @@ const fetches = new ProjectFetches(async (checkout, background) => {
 const projectFetchSeconds = $derived.by(() => {
   if (typeof activeProjectId !== "number") return 0;
   return fetchInterval(gitFetchSettings, activeProjectId);
+});
+
+$effect(() => {
+  if (failedLinkProject !== selectedProjectId || syncing) failedLinkProject = null;
 });
 
 $effect(() => {
@@ -1981,7 +1985,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <span class={["truncate text-[14px] font-[650] text-foreground",
           (!githubProject || viewingCheckoutPulls) && "max-w-[min(14rem,17vw,23cqi)]"]} title={name}>{name}</span>
         {#if !projectSidebar.docked && repository}
-          <RepositoryLink {repository} onfailure={failed => { repositoryLinkFailed = failed; }} />
+          <RepositoryLink {repository} onfailure={failed => { failedLinkProject = failed ? selectedProjectId : null; }} />
         {/if}
       {/snippet}
       {#if githubProject && !viewingCheckoutPulls}
@@ -2061,7 +2065,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         role={notificationFailed ? "alert" : "status"}>{notification}</p>
       {#if notification}
         <Button variant="quiet" aria-label="Dismiss Git notification" onclick={() => {
-          if (repositoryLinkFailed) repositoryLinkFailed = false;
+          if (failedLinkProject !== null) failedLinkProject = null;
           else gitActionStatus = "";
         }}>
           <Icon icon={x} class="ui-icon" aria-hidden="true" />

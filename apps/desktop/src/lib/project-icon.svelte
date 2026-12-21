@@ -222,10 +222,8 @@ export { toolbarIcon };
       <span class="paint grid size-full place-items-center rounded-[inherit]" style:--paint={colors[choice.color]}>
         {#if choice.kind === "letters"}
           <strong>{choice.text || "·"}</strong>
-        {:else if catalog[choice.name]}
-          <Icon icon={{ width: 24, height: 24, ...catalog[choice.name] }} class={compact ? "size-[14px]" : "size-[17px]"} />
         {:else}
-          <Icon icon={folder} class={compact ? "size-[14px]" : "size-[17px]"} />
+          <Icon icon={{ width: 24, height: 24, ...catalog[choice.name] ?? folder }} class={compact ? "size-[14px]" : "size-[17px]"} />
         {/if}
       </span>
     {:else if src?.startsWith("data:image/") && src !== unreadable}

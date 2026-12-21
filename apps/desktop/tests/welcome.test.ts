@@ -3119,7 +3119,7 @@ it("shows the saved icon and repository link in the collapsed toolbar for a GitH
   expect(projectIcons).toHaveBeenCalledTimes(1);
 });
 
-it("shows the detected icon without a GitHub button for a local project in the collapsed toolbar", async () => {
+it("keeps a local project's detected icon without a GitHub button when collapsing Projects mid-rename", async () => {
   const source = "data:image/png;base64,AAAA";
   projectIcons.mockResolvedValue({
     files: [
@@ -3135,6 +3135,8 @@ it("shows the detected icon without a GitHub button for a local project in the c
   const row = await vi.waitFor(() => element(target, projectRow));
   row.click();
   await vi.waitFor(() => element(target, "#branch-picker"));
+  projectAction(target, "demo", "rename");
+  await vi.waitFor(() => element(target, "#project-display-name"));
   element(target, "button[aria-controls=projects]").click();
   flushSync();
   const toolbar = element(target, ".app-bar");
@@ -5078,6 +5080,30 @@ it("tries the next pinned repository when the first is inaccessible after removi
     accountId   : githubAccount.id,
     repositoryId: githubRepository.id,
   });
+});
+
+it("shows new Git results after a toolbar repository link fails", async () => {
+  const checkout = {
+    ...project,
+    githubRepository: { fullName: "acme/demo" },
+  };
+  revisionCommands.mockImplementation(async (command) => {
+    if (command === "list_projects") return [checkout];
+    if (command === "open_external_url") throw new Error("Browser unavailable");
+    if (command === "fetch_revisions") throw new Error("Remote unavailable");
+    return mainRevisions;
+  });
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  const fetch = await vi.waitFor(() => element(target, "#fetch-branches"));
+  element(target, "button[aria-controls=projects]").click();
+  flushSync();
+  element(target, ".app-bar button[aria-label='Open acme/demo on GitHub']").click();
+  const status = element(target, "#git-action-status");
+  await vi.waitFor(() => expect(status.textContent).toContain("Couldn’t open GitHub"));
+  fetch.click();
+  await vi.waitFor(() => expect(status.textContent).toContain("Remote unavailable"));
 });
 
 it("clones into the chosen folder and adds the checkout to the Projects list", async () => {
