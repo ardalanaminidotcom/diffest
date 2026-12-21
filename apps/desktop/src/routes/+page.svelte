@@ -346,12 +346,13 @@ let pendingUpdate = $state<Update | null>(null);
 let updatePhase = $state<AppUpdate["phase"]>("unavailable");
 let updateError = $state("");
 let updatePercent = $state<number | null>(null);
-const updateInfo = $derived(updateStatus({
+const appUpdate: AppUpdate = $derived({
   phase  : updatePhase,
   version: pendingUpdate?.version,
   percent: updatePercent,
   error  : updateError,
-}));
+});
+const updateInfo = $derived(updateStatus(appUpdate));
 const updateAction = $derived(updateInfo.footerAction);
 let comparisonUpdate = $state<ComparisonUpdate>("current");
 let localReviewUpdate = $state(false);
@@ -614,8 +615,9 @@ function openSettings(section: "general" | "github" = "general"): void {
 }
 
 function shortcut(event: KeyboardEvent): void {
-  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey
+  if (event.defaultPrevented || event.isComposing || event.altKey
     || settingsOpen || addProjectDialog || showShortcuts) return;
+  if ((event.ctrlKey || event.metaKey) && event.key !== ",") return;
   const input = "input,textarea,select,dialog,[contenteditable],[role=menu],[role=listbox],[role=dialog],.ui-picker";
   if (event.composedPath().some(node => node instanceof globalThis.Element && node.matches(input))) return;
 
@@ -2088,9 +2090,13 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     </div>
     <footer class="workspace-sidebar-footer relative z-2">
       <div class="flex min-w-0 items-center gap-[0.3rem]">
-        <h1 class="m-0 text-[1rem]"><WorkspaceBrand /></h1>
+        <!-- Pressing the static brand must not keep a sidebar preview open. -->
+        <h1 class="m-0 cursor-default text-[1rem] select-none" onpointerdown={event => event.stopPropagation()}>
+          <WorkspaceBrand />
+        </h1>
         {#if updateAction}
-          <div class="group/update grid shrink-0 place-items-center">
+          <div class="group/update grid shrink-0 place-items-center motion-safe:transition motion-safe:duration-180
+            motion-safe:starting:translate-y-[2px] motion-safe:starting:scale-90 motion-safe:starting:opacity-0">
             <Button variant="quiet" aria-label={updateError ? `${ updateAction }. ${ updateError }` : updateAction}
               class={["relative disabled:opacity-[0.83]", updateError ? "text-removed-ink" : "text-accent"]}
               disabled={updateDisabled} onclick={applyAppUpdate}>
@@ -2312,8 +2318,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {#if githubConnection.error}<p class="mb-0 mt-2 wrap-anywhere text-removed-ink" role="alert">{githubConnection.error}</p>{/if}
     {/snippet}
     {#snippet about()}
-      <AboutSettings phase={updatePhase} status={updateInfo} percent={updatePercent} error={updateError}
-        disabled={updateDisabled} onupdate={applyAppUpdate} />
+      <AboutSettings update={appUpdate} status={updateInfo} disabled={updateDisabled} onupdate={applyAppUpdate} />
     {/snippet}
   </CategorySettings>
 {/if}

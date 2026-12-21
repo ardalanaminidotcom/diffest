@@ -16,16 +16,15 @@ import desktopPackage from "../../package.json" with { type: "json" };
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 interface Properties {
-  phase: AppUpdate["phase"];
+  update: AppUpdate;
   status: UpdateStatus;
-  percent: number | null;
-  error: string;
   disabled: boolean;
   onupdate(): void;
 }
 /* eslint-enable @stylistic/key-spacing */
 
-const { phase, status, percent, error, disabled, onupdate }: Properties = $props();
+const { update, status, disabled, onupdate }: Properties = $props();
+const { phase, percent, error } = $derived(update);
 const development = $derived(phase === "unavailable" && import.meta.env.DEV);
 const repository = "https://github.com/ardalanaminidotcom/diffest";
 const links = [

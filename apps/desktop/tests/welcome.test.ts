@@ -423,11 +423,36 @@ it("previews a collapsed sidebar and lets the reviewer dismiss or pin it", async
   flushSync();
   expect(projects.inert).toBe(true);
   await peek();
+  const identity = element(projects, "footer h1 img");
+  identity.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  identity.click();
+  projects.dispatchEvent(new PointerEvent("pointerleave"));
+  await vi.waitFor(() => expect(projects.inert).toBe(true));
+  expect(target.querySelector("main[aria-label=Settings]")).toBeNull();
+  await peek();
   element(target, "button[aria-label='Keep projects open']").click();
   flushSync();
   expect(toggle.getAttribute("aria-label")).toBe("Collapse Projects sidebar");
   expect(projects.inert).toBe(false);
   expect(target.querySelector("[role=separator][aria-controls=projects]")).toBeTruthy();
+});
+
+it.each([{}, { metaKey: true }, { ctrlKey: true }])("opens Settings with comma and %o", async (modifier) => {
+  revisionCommands.mockResolvedValue([]);
+  const target = render();
+  const toggle = element(target, "button[aria-controls=projects]");
+  toggle.click();
+  flushSync();
+  globalThis.dispatchEvent(new KeyboardEvent("keydown", {
+    key: ",",
+    ...modifier,
+  }));
+  flushSync();
+  const sheet = element(target, "main[aria-label=Settings]");
+  expect(element(sheet, "h1").textContent).toBe("General");
+  globalThis.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  await vi.waitFor(() => expect(sheet.isConnected).toBe(false));
+  expect(document.activeElement).toBe(toggle);
 });
 
 it("uses native traffic lights on macOS and delegates custom window buttons to Tauri", async () => {
@@ -511,11 +536,11 @@ async function returnToReview(settings: HTMLElement): Promise<void> {
   await vi.waitFor(() => expect(settings.isConnected).toBe(false));
 }
 
-async function openGitHubSettings(target: HTMLElement): Promise<HTMLElement> {
+async function openSettingsSection(target: HTMLElement, section: "GitHub" | "About"): Promise<HTMLElement> {
   element(target, "#projects button[title=Settings]").click();
   const settings = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
-  githubButton(settings, "GitHub").click();
-  await vi.waitFor(() => expect(element(settings, "h1").textContent).toBe("GitHub"));
+  githubButton(settings, section).click();
+  await vi.waitFor(() => expect(element(settings, "h1").textContent).toBe(section));
   return settings;
 }
 
@@ -1007,7 +1032,7 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
   const target = render();
   const projects = element(target, "#projects");
   expect(projects.textContent).not.toContain("Connect GitHub");
-  const settings = await openGitHubSettings(target);
+  const settings = await openSettingsSection(target, "GitHub");
   await vi.waitFor(() => expect(settings.textContent).toContain("Your GitHub session expired"));
   element(settings, "input[type=checkbox]").click();
   githubButton(settings, "Connect GitHub").click();
@@ -1025,7 +1050,7 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
   githubButton(element(target, "dialog"), "Add repository").click();
   await vi.waitFor(() => expect(element(projects, "#project-open-110").textContent).toContain("acme/widgets"));
 
-  const accountSettings = await openGitHubSettings(target);
+  const accountSettings = await openSettingsSection(target, "GitHub");
   expect(accountSettings.textContent).toContain("@reviewer");
   expect(accountSettings.textContent).toContain("This account applies to all projects.");
   githubButton(accountSettings, "Switch account").click();
@@ -1038,7 +1063,7 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
   expect(target.textContent).not.toContain(githubRepository.fullName);
   githubButton(element(target, "dialog"), "Cancel").click();
 
-  const signOutSettings = await openGitHubSettings(target);
+  const signOutSettings = await openSettingsSection(target, "GitHub");
   githubButton(signOutSettings, "Sign out").click();
   await vi.waitFor(() => expect(githubButton(signOutSettings, "Connect GitHub")).toBeTruthy());
   expect(signOutSettings.textContent).not.toContain("@work-reviewer");
@@ -1075,7 +1100,7 @@ it("keeps a newly connected account when a previous account's add fails late", a
   });
 
   const target = render();
-  const settings = await openGitHubSettings(target);
+  const settings = await openSettingsSection(target, "GitHub");
   await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
   githubButton(settings, "Switch account").click();
   await vi.waitFor(() => element(settings, "[aria-label='GitHub device code']"));
@@ -1695,7 +1720,7 @@ it("ignores stale pull request results after changing pull requests, repositorie
 
   await chooseGitHubPull(target, githubPull.number);
   await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(4));
-  const settings = await openGitHubSettings(target);
+  const settings = await openSettingsSection(target, "GitHub");
   githubButton(settings, "Switch account").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("@new-reviewer"));
   third.resolve(githubReview);
@@ -2182,7 +2207,7 @@ it("keeps GitHub and About in Global settings and returns to General when choosi
   revisionCommands.mockResolvedValueOnce([project]);
   const target = render();
   await vi.waitFor(() => element(target, projectRow));
-  const settings = await openGitHubSettings(target);
+  const settings = await openSettingsSection(target, "GitHub");
   const sidebar = element(settings, "aside");
   const sections = element(sidebar, "nav");
 
@@ -3271,17 +3296,9 @@ it("moves a dragged project only when it is dropped within the pinned section", 
   });
 });
 
-async function openAbout(target: HTMLElement): Promise<HTMLElement> {
-  element(target, "#projects button[title=Settings]").click();
-  const settings = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
-  githubButton(settings, "About").click();
-  flushSync();
-  return settings;
-}
-
 it("opens the About links in the system browser", async () => {
   revisionCommands.mockResolvedValue([]);
-  const about = await openAbout(render());
+  const about = await openSettingsSection(render(), "About");
   const repository = "https://github.com/ardalanaminidotcom/diffest";
   for (const path of ["/releases", "#readme", "/issues"]) {
     const url = repository + path;
@@ -3311,7 +3328,7 @@ it("shares manual checks, download progress and the separate install action betw
   };
   checkUpdate.mockResolvedValueOnce(null).mockResolvedValueOnce(update);
   const target = render();
-  const about = await openAbout(target);
+  const about = await openSettingsSection(target, "About");
   const footer = element(target, "#projects footer");
   expect(footer.querySelectorAll("button")).toHaveLength(1);
   githubButton(about, "Check for Updates").click();
@@ -3325,7 +3342,7 @@ it("shares manual checks, download progress and the separate install action betw
   expect(element(footer, "button[aria-label='Downloading update (42%)']").hasAttribute("disabled")).toBe(true);
   download.resolve(null);
   await vi.waitFor(() => element(footer, "button[aria-label='Install and Restart']"));
-  const reopened = await openAbout(target);
+  const reopened = await openSettingsSection(target, "About");
   expect(update.install).not.toHaveBeenCalled();
   githubButton(reopened, "Install and Restart").click();
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("restart_after_update"));
@@ -3339,7 +3356,7 @@ it("retries an unsuccessful manual check in About without showing a spurious foo
   checkUpdate.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce(null);
   const target = render();
-  const about = await openAbout(target);
+  const about = await openSettingsSection(target, "About");
   githubButton(about, "Check for Updates").click();
   const retry = await vi.waitFor(() => githubButton(about, "Try Again"));
   expect(about.textContent).toContain("Could not check for updates.");
@@ -4408,7 +4425,7 @@ it("keeps the OAuth session when an older public PR load reports expiration afte
   const target = render();
   await openGitHubRepository(target);
   await chooseGitHubPull(target, githubPull.number);
-  const settings = await openGitHubSettings(target);
+  const settings = await openSettingsSection(target, "GitHub");
   githubButton(settings, "Enable private repository access").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("Public and private repositories"));
   expect(githubCommands).toHaveBeenCalledWith("github_begin_sign_in", { privateRepositories: true });
@@ -4421,7 +4438,7 @@ it("keeps the OAuth session when an older public PR load reports expiration afte
   await vi.waitFor(() => {
     expect(element(target, "input[aria-label='Viewed: widget.png']")).toHaveProperty("checked", true);
   });
-  const updatedSettings = await openGitHubSettings(target);
+  const updatedSettings = await openSettingsSection(target, "GitHub");
   expect(updatedSettings.textContent).toContain("@reviewer");
 });
 
@@ -4470,7 +4487,7 @@ it("opens a public checkout while signed out and syncs local marks after connect
   element(target, "input[aria-label='Viewed: widget.png']").click();
   await vi.waitFor(() => expect(element(target, "progress").getAttribute("value")).toBe("1"));
 
-  const settings = await openGitHubSettings(target);
+  const settings = await openSettingsSection(target, "GitHub");
   githubButton(settings, "Connect GitHub").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
   expect(githubCommands).toHaveBeenCalledWith("github_begin_sign_in", { privateRepositories: false });
@@ -4546,7 +4563,7 @@ it("keeps the pinned public PR revision and local marks when connecting GitHub",
   element(target, "#pr-diff-tab").click();
   await vi.waitFor(() => expect(element(target, disclosure).getAttribute("aria-expanded")).toBe("true"));
 
-  const settings = await openGitHubSettings(target);
+  const settings = await openSettingsSection(target, "GitHub");
   githubButton(settings, "Connect GitHub").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("@reviewer"));
   await returnToReview(settings);

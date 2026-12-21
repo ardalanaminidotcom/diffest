@@ -315,9 +315,11 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
   void afterSettingsSave(dismiss);
 }} />
 
-<button type="button" class="backdrop fixed inset-0 z-30 border-0 bg-black/20 p-0 backdrop-blur-[4px]" class:closing
-  aria-label="Dismiss settings" tabindex="-1" disabled={closing || (saving && !fetchIntervalWrite)}
-  onclick={() => afterSettingsSave(dismiss)}></button>
+<div class="backdrop fixed inset-0 z-30 bg-black/20 backdrop-blur-[4px]" class:closing>
+  <Button class="absolute inset-0 size-full scale-none rounded-none opacity-0 enabled:cursor-default disabled:opacity-0"
+    aria-label="Dismiss settings" tabindex={-1} disabled={closing || (saving && !fetchIntervalWrite)}
+    onclick={() => afterSettingsSave(dismiss)} />
+</div>
 <main class="fixed inset-0 z-30 m-auto grid h-[min(580px,100dvh-88px)] w-[min(840px,100vw-32px)] grid-cols-[min(188px,25vw)_minmax(0,1fr)]
   grid-rows-[minmax(0,1fr)] overflow-clip rounded-2xl border border-divider bg-canvas shadow-(--ui-shadow)" aria-label="Settings"
   bind:this={sheet} inert={closing}>
