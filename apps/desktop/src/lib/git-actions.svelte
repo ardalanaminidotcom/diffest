@@ -25,6 +25,10 @@ const { busy, syncing, backgroundFetchError, canPull, upstreamBehind, onaction }
 const showPull = $derived(canPull && upstreamBehind > 0);
 const commitUnit = $derived(upstreamBehind === 1 ? "commit" : "commits");
 const incomingCommits = $derived(`${ upstreamBehind } ${ commitUnit }`);
+const actionTitle = $derived([
+  showPull && `Pull ${ incomingCommits }`,
+  backgroundFetchError && `Automatic fetch failed: ${ backgroundFetchError }`,
+].filter(Boolean).join("\n"));
 const groups: ChoiceGroup[] = $derived([
   {
     choices: [
@@ -58,7 +62,7 @@ function select(value: string): void {
 <div class="ui-split-button flex shrink-0" role="group" aria-label="Synchronize repository">
   <Button id={showPull ? "pull-branch" : "fetch-branches"}
     class="ui-split-button-main inline-flex items-center gap-1.5 whitespace-nowrap" disabled={busy} aria-busy={syncing}
-    title={backgroundFetchError ? `Automatic fetch failed: ${ backgroundFetchError }` : showPull ? `Pull ${ incomingCommits }` : undefined}
+    title={actionTitle}
     aria-describedby={backgroundFetchError ? "background-fetch-error" : undefined} onclick={() => onaction(showPull ? "pull" : "fetch")}>
     <Icon icon={showPull && !syncing ? download : rotateCw} class={["ui-icon", syncing && "motion-safe:animate-spin"]} aria-hidden="true" />
     {#if showPull}

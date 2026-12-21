@@ -640,25 +640,29 @@ function fillField(target: HTMLElement, label: string, value: string): void {
   flushSync();
 }
 
-it("formats PR totals consistently while distinguishing all changed files from loaded files", async () => {
+async function openPullOverview(review: GitHubReview): Promise<HTMLElement> {
   revisionCommands.mockResolvedValue([]);
   githubCommands.mockImplementation(async (command) => {
     if (command === "github_session") return githubAccount;
     if (command === "github_repositories") return [githubRepository];
     if (command === "github_pulls") return pullCatalog([githubPull]);
-    if (command === "github_open_pull") {
-      return {
-        ...githubReview,
-        additions: 3749,
-        deletions: 1286,
-      };
-    }
+    if (command === "github_open_pull") return review;
     return null;
   });
   const target = render();
   await openGitHubRepository(target);
-  await chooseGitHubPull(target, githubPull.number);
-  const overview = await vi.waitFor(() => element(target, "#pr-overview-panel footer"));
+  await chooseGitHubPull(target, review.number);
+  await vi.waitFor(() => element(target, "#pr-overview-panel"));
+  return target;
+}
+
+it("formats PR totals consistently while distinguishing all changed files from loaded files", async () => {
+  const target = await openPullOverview({
+    ...githubReview,
+    additions: 3749,
+    deletions: 1286,
+  });
+  const overview = element(target, "#pr-overview-panel footer");
   const files = element(target, "#changed-files header");
   expect(overview.textContent).toContain("Files 3");
   expect(files.textContent).toContain("Files 2");
@@ -669,23 +673,11 @@ it("formats PR totals consistently while distinguishing all changed files from l
 });
 
 it("starts a pull request review at the first unviewed file from the overview", async () => {
-  revisionCommands.mockResolvedValue([]);
-  githubCommands.mockImplementation(async (command) => {
-    if (command === "github_session") return githubAccount;
-    if (command === "github_repositories") return [githubRepository];
-    if (command === "github_pulls") return pullCatalog([githubPull]);
-    if (command === "github_open_pull") {
-      return {
-        ...githubReview,
-        viewed: ["widget.png"],
-      };
-    }
-    return null;
+  const target = await openPullOverview({
+    ...githubReview,
+    viewed: ["widget.png"],
   });
-  const target = render();
-  await openGitHubRepository(target);
-  await chooseGitHubPull(target, githubPull.number);
-  const overview = await vi.waitFor(() => element(target, "#pr-overview-panel"));
+  const overview = element(target, "#pr-overview-panel");
   await vi.waitFor(() => sidebarRow(target, "[title='widget.png']"));
   expect(sidebarTree(target)?.querySelector("[aria-selected=true]")).toBeNull();
   githubButton(overview, "Review changes").click();
@@ -1955,6 +1947,7 @@ it("promotes Pull when auto-fetch finds incoming commits and restores Fetch afte
   };
   const fetching = Promise.withResolvers<typeof initial>();
   const fetch = vi.fn().mockReturnValueOnce(fetching.promise)
+    .mockRejectedValueOnce("Offline")
     .mockResolvedValue({
       ...initial,
       upstreamBehind: 3,
@@ -1981,6 +1974,9 @@ it("promotes Pull when auto-fetch finds incoming commits and restores Fetch afte
   element(target, "#git-actions").click();
 
   const tickMilliseconds = 60_000;
+  await vi.advanceTimersByTimeAsync(tickMilliseconds);
+  await vi.waitFor(() => expect(primary.title).toContain("Automatic fetch failed: Offline"));
+  expect(primary.title).toContain("Pull 1 commit");
   await vi.advanceTimersByTimeAsync(tickMilliseconds);
   await vi.waitFor(() => expect(primary.textContent.trim()).toBe("Pull 3 commits"));
   expect(primary.title).toBe("Pull 3 commits");

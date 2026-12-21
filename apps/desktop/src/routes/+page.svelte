@@ -1999,8 +1999,8 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {:else}
         <span class="truncate text-muted">Local Git review</span>
       {/if}
-      {#if githubProject}
-        <div class="ms-auto flex shrink-0 items-center gap-[0.45rem]">
+      <div class="ms-auto flex shrink-0 items-center gap-[0.45rem]">
+        {#if githubProject}
           {#if pullRefreshStatus}
             {@const refreshing = pullRefreshStatus === "refreshing"}
             <span class="sr-only" role="status">{refreshing ? "Refreshing review…" : "New changes available"}</span>
@@ -2015,26 +2015,24 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             pullLayoutOverride = next;
             if (githubProject) savePullLayout(githubProject, next);
           }} />
-        </div>
-      {:else}
-      <div class="ms-auto flex shrink-0 items-center gap-[0.45rem]">
-        <span class="sr-only" role="status">{canRefreshReview && comparisonUpdate !== "branch_deleted"
-          ? "Review update available" : ""}</span>
-        {#if comparisonUpdate === "branch_deleted"}
-          <span class="text-[0.75rem] whitespace-nowrap text-accent" role="status">Branch deleted</span>
-        {:else if canRefreshReview || refreshingReview}
-          <Button id="worktree-review" class="review-refresh inline-flex shrink-0 items-center gap-1.5"
-            onclick={event => { void refreshComparison(event.currentTarget); }}
-            title="Refresh review" disabled={busy} aria-busy={refreshingReview}>
-            <Icon icon={rotateCw} class={["ui-icon", refreshingReview && "motion-safe:animate-spin"]} aria-hidden="true" />
-            {refreshingReview ? "Refreshing…" : "Refresh"}
-          </Button>
-        {/if}
-        {#if files.length}
-          <DiffLayoutControl value={layout} label="Diff layout" disabled={busy} onselect={switchLayout} />
+        {:else}
+          <span class="sr-only" role="status">{canRefreshReview && comparisonUpdate !== "branch_deleted"
+            ? "Review update available" : ""}</span>
+          {#if comparisonUpdate === "branch_deleted"}
+            <span class="text-[0.75rem] whitespace-nowrap text-accent" role="status">Branch deleted</span>
+          {:else if canRefreshReview || refreshingReview}
+            <Button id="worktree-review" class="review-refresh inline-flex shrink-0 items-center gap-1.5"
+              onclick={event => { void refreshComparison(event.currentTarget); }}
+              title="Refresh review" disabled={busy} aria-busy={refreshingReview}>
+              <Icon icon={rotateCw} class={["ui-icon", refreshingReview && "motion-safe:animate-spin"]} aria-hidden="true" />
+              {refreshingReview ? "Refreshing…" : "Refresh"}
+            </Button>
+          {/if}
+          {#if files.length}
+            <DiffLayoutControl value={layout} label="Diff layout" disabled={busy} onselect={switchLayout} />
+          {/if}
         {/if}
       </div>
-      {/if}
     </div>
     {#if revisions && (!githubProject || viewingCheckoutPulls)}
       <div class="flex items-center gap-[0.45rem]">
