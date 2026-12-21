@@ -651,6 +651,14 @@ async function restoreAuthorizedPull(current: GitHubAccount | null): Promise<voi
   if (canRestore) restorePull();
 }
 
+function savedAccountMarks(): string[] {
+  // Public reviews can stay mounted across sign-out and reconnect.
+  if (!account || !review || !project.repository.public) return [];
+  const snapshot = savedSnapshot(project, account.id);
+  if (snapshot?.id !== review.id || !sameGitHubRevision(snapshot.revision, review.revision)) return [];
+  return snapshot.viewed ?? [];
+}
+
 $effect(() => {
   const current = account;
   untrack(() => {
@@ -670,7 +678,7 @@ $effect(() => {
       catalogLoadedAt = null;
       writing = false;
       retryingViewed = false;
-      updateViewedPaths(null, current?.id === previousAccount?.id ? viewedPaths : []);
+      updateViewedPaths(null, current?.id === previousAccount?.id ? viewedPaths : savedAccountMarks());
       writeDenied = null;
       readApprovalRequired = false;
       privateAccessDenied = false;

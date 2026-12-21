@@ -1303,6 +1303,20 @@ function reopenViewedPull(): HTMLElement {
   return render();
 }
 
+async function reopenOutdatedPull(): Promise<HTMLElement> {
+  const reopened = reopenViewedPull();
+  await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  return reopened;
+}
+
+const viewedGithubReview = {
+  ...githubReview,
+  ...syncedGithubViewed,
+};
+const emptyGithubViewed: GitHubPullUpdate = {
+  ...unavailableGithubViewed,
+  viewed: [],
+};
 const outdatedGithubPull = {
   ...unavailableGithubViewed,
   revision: secondRevision,
@@ -1325,8 +1339,8 @@ it("restores viewed files and progress after restarting on an outdated PR until 
   await vi.waitFor(() => expect(element(target, widget)).toHaveProperty("checked", true));
 
   updated = true;
-  const reopened = reopenViewedPull();
-  const refresh = await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  const reopened = await reopenOutdatedPull();
+  const refresh = element(reopened, "#github-refresh-review");
   const sidebar = element(reopened, "#changed-files");
   expect(element(sidebar, widget)).toHaveProperty("checked", true);
   expect(element(sidebar, widget).getAttribute("aria-disabled")).toBe("true");
@@ -1357,24 +1371,15 @@ it("restores marks confirmed by GitHub after opening a PR", async () => {
   const documentation = "input[aria-label='Viewed: docs.txt']";
   await vi.waitFor(() => expect(element(target, documentation)).toHaveProperty("checked", true));
 
-  const reopened = reopenViewedPull();
-  await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  const reopened = await reopenOutdatedPull();
   expect(element(reopened, widget)).toHaveProperty("checked", true);
   expect(element(reopened, "#changed-files progress").getAttribute("value")).toBe("2");
 });
 
 it("remembers an empty viewed list from GitHub after restarting on an outdated PR", async () => {
-  let latest: GitHubPullUpdate = {
-    ...unavailableGithubViewed,
-    viewed: [],
-  };
+  let latest = emptyGithubViewed;
   const target = await openViewedPull((command) => {
-    if (command === "github_open_pull") {
-      return {
-        ...githubReview,
-        ...syncedGithubViewed,
-      };
-    }
+    if (command === "github_open_pull") return viewedGithubReview;
     if (command === "github_viewed") return latest;
     return null;
   });
@@ -1384,8 +1389,7 @@ it("remembers an empty viewed list from GitHub after restarting on an outdated P
   await vi.waitFor(() => expect(element(target, widget)).toHaveProperty("checked", false));
 
   latest = outdatedGithubPull;
-  const reopened = reopenViewedPull();
-  await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  const reopened = await reopenOutdatedPull();
   expect(element(reopened, widget)).toHaveProperty("checked", false);
   expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
 });
@@ -1393,12 +1397,7 @@ it("remembers an empty viewed list from GitHub after restarting on an outdated P
 it("keeps local changes over restored marks without enabling writes when the GitHub check fails", async () => {
   let updated = false;
   const target = await openViewedPull((command) => {
-    if (command === "github_open_pull") {
-      return {
-        ...githubReview,
-        ...syncedGithubViewed,
-      };
-    }
+    if (command === "github_open_pull") return viewedGithubReview;
     if (command === "github_viewed") {
       if (updated) return outdatedGithubPull;
       throw new Error("Cannot reach GitHub");
@@ -1415,8 +1414,7 @@ it("keeps local changes over restored marks without enabling writes when the Git
   await vi.waitFor(() => expect(element(offline, widget)).toHaveProperty("checked", false));
 
   updated = true;
-  const reopened = reopenViewedPull();
-  await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  const reopened = await reopenOutdatedPull();
   expect(element(reopened, widget)).toHaveProperty("checked", false);
   expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
 });
@@ -1431,12 +1429,7 @@ it.each([
 ])("keeps a public diff without sharing viewed marks when reopening as %j", async (other) => {
   let account: typeof githubAccount | null = publicGithubAccount;
   const target = await openViewedPull((command) => {
-    if (command === "github_open_pull") {
-      return {
-        ...githubReview,
-        ...syncedGithubViewed,
-      };
-    }
+    if (command === "github_open_pull") return viewedGithubReview;
     if (command === "github_viewed") return outdatedGithubPull;
     return null;
   }, () => account);
@@ -1444,8 +1437,7 @@ it.each([
   await vi.waitFor(() => expect(element(target, widget)).toHaveProperty("checked", true));
 
   account = other;
-  const reopened = reopenViewedPull();
-  await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  const reopened = await reopenOutdatedPull();
   expect(element(reopened, widget)).toHaveProperty("checked", false);
   expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
 });
@@ -1560,15 +1552,24 @@ it("queues local marks while viewed data is unavailable and accepts an empty lis
   await vi.waitFor(() => expect(sidebar.textContent).not.toContain("Saved on this device"));
 });
 
-it("keeps confirmed marks on a GitHub access upgrade but clears them on sign-out", async () => {
+it.each([
+  {
+    result : "an empty viewed list",
+    update : emptyGithubViewed,
+    checked: false,
+  },
+  {
+    result : "a newer revision",
+    update : outdatedGithubPull,
+    checked: true,
+  },
+])("keeps marks on access upgrade, clears them on sign-out and handles $result on reconnect", async ({
+  update, checked,
+}) => {
+  let latest = unavailableGithubViewed;
   const target = await openViewedPull((command) => {
-    if (command === "github_open_pull") {
-      return {
-        ...githubReview,
-        ...syncedGithubViewed,
-      };
-    }
-    if (command === "github_viewed") return unavailableGithubViewed;
+    if (command === "github_open_pull") return viewedGithubReview;
+    if (command === "github_viewed") return latest;
     if (command === "github_begin_sign_in") {
       return {
         attempt : 1,
@@ -1598,6 +1599,21 @@ it("keeps confirmed marks on a GitHub access upgrade but clears them on sign-out
   await vi.waitFor(() => githubButton(upgraded, "Connect GitHub"));
   element(upgraded, "button[aria-label='Back to Review']").click();
   await vi.waitFor(() => expect(element(target, widget)).toHaveProperty("checked", false));
+
+  latest = update;
+  const signedOut = await openGitHubSettings(target);
+  githubButton(signedOut, "Connect GitHub").click();
+  await vi.waitFor(() => expect(signedOut.textContent).toContain("@reviewer"));
+  element(signedOut, "button[aria-label='Back to Review']").click();
+  await vi.waitFor(() => {
+    expect(element(target, widget)).toHaveProperty("checked", checked);
+    if (update === outdatedGithubPull) element(target, "#github-refresh-review");
+    else expect(target.textContent).not.toContain("Saved on this device");
+  });
+
+  latest = outdatedGithubPull;
+  const reopened = await reopenOutdatedPull();
+  expect(element(reopened, widget)).toHaveProperty("checked", checked);
   expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
 });
 
