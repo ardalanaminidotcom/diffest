@@ -98,6 +98,12 @@ function savePull(project: GitHubProject, review: GitHubReview): void {
   try {
     const storage = globalThis.localStorage;
     const snapshotKey = `${ key }${ snapshotSuffix }`;
+
+    // Page references live only for this process. Reopen the pinned pair on restart.
+    if (review.files.some(file => file.pages)) {
+      storage.removeItem(snapshotKey);
+      return;
+    }
     const snapshot = JSON.stringify({
       ...review,
       descriptionHtml: null,

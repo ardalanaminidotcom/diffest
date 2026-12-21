@@ -1,0 +1,448 @@
+//! Keep small diffs inline. Larger reviews share one temporary file, indexed
+//! by complete rows so the desktop never has to request the entire patch.
+use crate::{Application, ChangedFile};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, BufRead, Read, Seek, SeekFrom, Write},
+    sync::{Arc, Mutex},
+};
+
+const PAGE_BYTES: usize = 64 * 1024;
+const PAGE_ROWS: usize = 512;
+const INLINE_BYTES: usize = 512 * 1024;
+
+type Storage = Arc<Mutex<File>>;
+pub(crate) type ActivePatches = Mutex<HashMap<String, PatchPages>>;
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct PatchPages {
+    pub key: String,
+    pub added: usize,
+    pub removed: usize,
+    pub rows: Vec<usize>,
+    #[serde(default, rename = "longLines", skip_serializing_if = "Vec::is_empty")]
+    long_lines: Vec<LongLine>,
+    #[serde(skip)]
+    source: Option<Arc<Source>>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct LongLine {
+    start: usize,
+    count: usize,
+    number: usize,
+    prefix: char,
+}
+
+struct Source {
+    storage: Storage,
+    pages: Vec<Page>,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Cursor {
+    old: usize,
+    new: usize,
+    prefix: Option<u8>,
+    continued: bool,
+}
+
+struct Page {
+    offset: u64,
+    length: usize,
+    cursor: Cursor,
+}
+
+#[derive(Serialize)]
+pub struct PatchPage {
+    pub text: String,
+    #[serde(flatten)]
+    cursor: Cursor,
+}
+
+impl PatchPages {
+    fn bytes(&self, index: usize) -> io::Result<(Vec<u8>, Cursor)> {
+        let source = self
+            .source
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Patch unavailable"))?;
+        let page = source
+            .pages
+            .get(index)
+            .ok_or_else(|| io::Error::other("Invalid patch page"))?;
+        let mut bytes = vec![0; page.length];
+        let mut file = source
+            .storage
+            .lock()
+            .map_err(|_| io::Error::other("Patch storage unavailable"))?;
+        file.seek(SeekFrom::Start(page.offset))?;
+        file.read_exact(&mut bytes)?;
+        Ok((bytes, page.cursor))
+    }
+
+    pub fn read(&self, index: usize) -> Result<PatchPage, String> {
+        let (bytes, cursor) = self.bytes(index).map_err(|e| e.to_string())?;
+        Ok(PatchPage {
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            cursor,
+        })
+    }
+}
+
+impl Application {
+    pub(crate) fn publish_patches<'a>(
+        &self,
+        files: impl Iterator<Item = &'a ChangedFile>,
+    ) -> Result<(), String> {
+        let pages = files
+            .filter_map(|file| file.pages.as_ref())
+            .map(|pages| (pages.key.clone(), pages.clone()))
+            .collect();
+        *self.patches.lock().map_err(|e| e.to_string())? = pages;
+        Ok(())
+    }
+
+    pub fn read_patch_page(&self, key: &str, page: usize) -> Result<PatchPage, String> {
+        for cache in [&self.patches, &self.pull_patches] {
+            if let Some(pages) = cache.lock().map_err(|e| e.to_string())?.get(key) {
+                return pages.read(page);
+            }
+        }
+        Err("This review has changed. Reopen it to continue.".into())
+    }
+
+    pub fn publish_pull_patches<'a>(
+        &self,
+        pages: impl Iterator<Item = &'a PatchPages>,
+    ) -> Result<(), String> {
+        let pages = pages
+            .map(|pages| (pages.key.clone(), pages.clone()))
+            .collect();
+        *self.pull_patches.lock().map_err(|e| e.to_string())? = pages;
+        Ok(())
+    }
+
+    pub fn active_pages(&self, key: &str) -> Result<PatchPages, String> {
+        self.patches
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(key)
+            .cloned()
+            .ok_or_else(|| "This review has changed. Reopen it to continue.".to_owned())
+    }
+}
+
+#[derive(Default)]
+pub struct PatchStore {
+    storage: Option<Storage>,
+    inline: usize,
+}
+
+impl PatchStore {
+    fn append(&mut self, data: &[u8], cursor: Cursor) -> io::Result<Page> {
+        if self.storage.is_none() {
+            self.storage = Some(Arc::new(Mutex::new(tempfile::tempfile()?)));
+        }
+        let mut file = self
+            .storage
+            .as_ref()
+            .unwrap()
+            .lock()
+            .map_err(|_| io::Error::other("Patch storage unavailable"))?;
+        let offset = file.seek(SeekFrom::End(0))?;
+        file.write_all(data)?;
+        Ok(Page {
+            offset,
+            length: data.len(),
+            cursor,
+        })
+    }
+
+    // One raw record can have two unified patches when Git changes a file's type.
+    // Leave the next header in 'line' for the next record.
+    pub(crate) fn read(
+        &mut self,
+        input: &mut impl BufRead,
+        line: &mut Vec<u8>,
+        mut headers: Option<usize>,
+    ) -> io::Result<(Vec<u8>, Option<PatchPages>)> {
+        let mut pages = Vec::new();
+        let mut summary = PatchPages {
+            key: String::new(),
+            added: 0,
+            removed: 0,
+            rows: Vec::new(),
+            long_lines: Vec::new(),
+            source: None,
+        };
+        let mut bytes = Vec::new();
+        let mut header = Vec::new();
+        let mut hash = Sha256::new();
+        let mut cursor = Cursor::default();
+        let mut start = cursor;
+        let mut rows = 0;
+        let mut fragment = false;
+        let mut body = false;
+        loop {
+            if line.is_empty() {
+                if input.take(PAGE_BYTES as u64).read_until(b'\n', line)? == 0 {
+                    break;
+                }
+                // Do not split a UTF-8 code point across pages, even in a minified file.
+                for _ in 0..3 {
+                    if line.ends_with(b"\n")
+                        || !matches!(input.fill_buf()?.first(), Some(0x80..=0xbf))
+                    {
+                        break;
+                    }
+                    line.push(input.fill_buf()?[0]);
+                    input.consume(1);
+                }
+            }
+            if !cursor.continued && line.starts_with(b"diff --git ") {
+                if let Some(count) = &mut headers {
+                    if *count == 0 {
+                        break;
+                    }
+                    *count -= 1;
+                }
+                cursor = Cursor::default();
+            }
+            let wide = cursor.continued || !line.ends_with(b"\n") && line.len() >= PAGE_BYTES;
+            if rows > 0
+                && (fragment || wide || rows >= PAGE_ROWS || bytes.len() + line.len() > PAGE_BYTES)
+            {
+                hash.update(&bytes);
+                pages.push(self.append(&bytes, start)?);
+                summary.rows.push(if body { rows } else { 0 });
+                body = false;
+                bytes.clear();
+                rows = 0;
+                start = cursor;
+            }
+            fragment = wide;
+            if cursor.continued
+                && let Some(long) = summary.long_lines.last_mut()
+                && long.start + long.count == pages.len()
+            {
+                long.count += 1;
+            }
+            let hunk = !cursor.continued && line.starts_with(b"@@ ");
+            if !cursor.continued {
+                if hunk {
+                    let mut fields = line.split(|&byte| byte == b' ').skip(1);
+                    cursor.old = line_number(fields.next());
+                    cursor.new = line_number(fields.next());
+                    cursor.prefix = Some(b' ');
+                } else if cursor.prefix.is_some() {
+                    cursor.prefix = line.first().copied();
+                    if wide && let Some(prefix @ (b'+' | b'-' | b' ')) = cursor.prefix {
+                        summary.long_lines.push(LongLine {
+                            start: pages.len(),
+                            count: 1,
+                            number: if prefix == b'-' {
+                                cursor.old
+                            } else {
+                                cursor.new
+                            },
+                            prefix: prefix as char,
+                        });
+                    }
+                    match cursor.prefix {
+                        Some(b'+') => summary.added += 1,
+                        Some(b'-') => summary.removed += 1,
+                        _ => {}
+                    }
+                } else if [b"index ".as_slice(), b"old mode ", b"new mode "]
+                    .iter()
+                    .any(|prefix| line.starts_with(prefix))
+                {
+                    header.extend_from_slice(line);
+                }
+            }
+            body |= !hunk && cursor.prefix.is_some();
+            cursor.continued = !line.ends_with(b"\n");
+            if !cursor.continued && !hunk {
+                cursor.old += usize::from(matches!(cursor.prefix, Some(b'-' | b' ')));
+                cursor.new += usize::from(matches!(cursor.prefix, Some(b'+' | b' ')));
+            }
+            bytes.extend_from_slice(line);
+            rows += 1;
+            line.clear();
+        }
+        if headers.is_some_and(|count| count > 0) {
+            return Err(io::Error::other("Missing patch in Git diff"));
+        }
+        if pages.is_empty()
+            && (self.inline + bytes.len() <= INLINE_BYTES || summary.added + summary.removed == 0)
+        {
+            self.inline += bytes.len();
+            return Ok((bytes, None));
+        }
+        hash.update(&bytes);
+        pages.push(self.append(&bytes, start)?);
+        summary.rows.push(rows);
+        summary.key = format!("{:x}", hash.finalize());
+        // For a single page the original bytes are still available to the
+        // worktree fingerprint, regardless of earlier files' inline sizes.
+        if pages.len() == 1 {
+            header = bytes;
+        }
+        summary.source = Some(Arc::new(Source {
+            storage: self.storage.clone().unwrap(),
+            pages,
+        }));
+        Ok((header, Some(summary)))
+    }
+}
+
+fn line_number(range: Option<&[u8]>) -> usize {
+    range
+        .and_then(|field| field.get(1..))
+        .and_then(|field| field.split(|&byte| byte == b',').next())
+        .and_then(|number| std::str::from_utf8(number).ok()?.parse().ok())
+        .unwrap_or_default()
+}
+
+// A saved review must remain readable after a force-push. Store each page
+// separately so neither a SQLite value nor a query has to hold a whole diff.
+pub(crate) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS commit_review_pages (
+        review_id INTEGER NOT NULL,
+        file_index INTEGER NOT NULL,
+        page INTEGER NOT NULL,
+        summary TEXT,
+        cursor TEXT NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (review_id, file_index, page),
+        FOREIGN KEY (review_id, file_index)
+            REFERENCES commit_review_files(review_id, file_index) ON DELETE CASCADE
+    ) WITHOUT ROWID;";
+
+fn storage_error(error: impl std::error::Error + Send + Sync + 'static) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
+}
+
+impl PatchPages {
+    pub(crate) fn save(
+        &self,
+        db: &rusqlite::Connection,
+        id: i64,
+        file: usize,
+    ) -> rusqlite::Result<()> {
+        let mut insert =
+            db.prepare_cached("INSERT INTO commit_review_pages VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+        let mut summary = Some(serde_json::to_string(self).map_err(storage_error)?);
+        for page in 0..self.rows.len() {
+            let (bytes, cursor) = self.bytes(page).map_err(storage_error)?;
+            insert.execute(rusqlite::params![
+                id,
+                file,
+                page,
+                summary.take(),
+                serde_json::to_string(&cursor).map_err(storage_error)?,
+                bytes
+            ])?;
+        }
+        Ok(())
+    }
+}
+
+impl PatchStore {
+    pub(crate) fn restore(
+        &mut self,
+        db: &rusqlite::Connection,
+        id: i64,
+        file: usize,
+        summary: &str,
+    ) -> rusqlite::Result<PatchPages> {
+        let mut index: PatchPages = serde_json::from_str(summary).map_err(storage_error)?;
+        let mut query = db.prepare_cached(
+            "SELECT cursor, data FROM commit_review_pages
+            WHERE review_id = ?1 AND file_index = ?2 ORDER BY page",
+        )?;
+        let mut rows = query.query((id, file))?;
+        let mut pages = Vec::new();
+        while let Some(row) = rows.next()? {
+            let cursor = serde_json::from_str(row.get_ref(0)?.as_str()?).map_err(storage_error)?;
+            pages.push(
+                self.append(row.get_ref(1)?.as_blob()?, cursor)
+                    .map_err(storage_error)?,
+            );
+        }
+        if pages.is_empty() || pages.len() != index.rows.len() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        index.source = Some(Arc::new(Source {
+            storage: self.storage.clone().unwrap(),
+            pages,
+        }));
+        Ok(index)
+    }
+}
+
+/// Remote pulls can omit hunks even when both pinned versions are available.
+/// Only fixed filenames are passed to Git, regardless of the pull's paths.
+pub struct PullFilePair(tempfile::TempDir);
+
+impl PullFilePair {
+    pub fn new() -> io::Result<Self> {
+        let pair = Self(tempfile::tempdir()?);
+        File::create(pair.before())?;
+        File::create(pair.after())?;
+        Ok(pair)
+    }
+
+    pub fn before(&self) -> std::path::PathBuf {
+        self.0.path().join("before")
+    }
+    pub fn after(&self) -> std::path::PathBuf {
+        self.0.path().join("after")
+    }
+}
+
+impl PatchStore {
+    pub fn compare_pair(
+        &mut self,
+        pair: &PullFilePair,
+    ) -> Result<(String, Option<PatchPages>), String> {
+        let mut result = None;
+        crate::git::stream_git(
+            pair.0.path(),
+            &[
+                "diff",
+                "--no-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-renames",
+                "--",
+                "before",
+                "after",
+            ],
+            |stdout| {
+                result = Some(self.index(io::BufReader::new(stdout))?);
+                Ok(())
+            },
+        )?;
+        result.ok_or_else(|| "No file comparison available".to_owned())
+    }
+
+    pub fn index(
+        &mut self,
+        mut patch: impl BufRead,
+    ) -> Result<(String, Option<PatchPages>), String> {
+        let (bytes, pages) = self
+            .read(&mut patch, &mut Vec::new(), None)
+            .map_err(|e| e.to_string())?;
+        let text = if pages.is_some() {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        Ok((text, pages))
+    }
+}

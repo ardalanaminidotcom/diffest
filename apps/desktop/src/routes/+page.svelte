@@ -323,7 +323,9 @@ let pullLayoutOverride = $state<DiffLayout | null>(null);
 const pullLayout = $derived(pullLayoutOverride ?? defaultLayout);
 let activeFileIndex = $state<number | null>(null);
 let reviewSession = $state(0);
-let files = $derived(worktreeReview ?? comparison?.files ?? []);
+let discovered = $state.raw<ChangedFile[] | null>(null);
+let pendingFile = $state<number | null>(null);
+let files = $derived(discovered ?? worktreeReview ?? comparison?.files ?? []);
 let mainCheckout = $derived(projects.find(project => project.id === activeProjectId)?.mainCheckout ?? null);
 let paths = $derived(files.map(file => file.path));
 let categorizedFiles = $state.raw<CategorizedFiles>();
@@ -332,7 +334,7 @@ const categories = $derived(categorizedFiles?.checkout === mainCheckout && sameP
   : null);
 const groups = $derived(groupFiles(paths, categories ?? []));
 const orderedIndices = $derived(reviewFileOrder(paths, groups, fileSidebarLayout));
-const selectedIndex = $derived(activeFileIndex ?? orderedIndices[0] ?? 0);
+const selectedIndex = $derived((discovered ? pendingFile : activeFileIndex) ?? orderedIndices[0] ?? 0);
 const selectedWorktreePatch = $derived(worktreeReview?.[selectedIndex]);
 let error = $state("");
 let busy = $state(false);
@@ -457,9 +459,11 @@ $effect(() => {
 const activeProject = $derived(projects.find(project => project.id === activeProjectId));
 let patchCache: ParsedFile[] = [];
 const patchSummaries = $derived.by(() => {
+  if (discovered) return [];
   patchCache = files.map((file, index) => {
     const previous = patchCache.at(index);
-    if (previous?.file.patch === file.patch && previous.file.path === file.path
+    if (previous?.file.patch === file.patch && previous.file.pages?.key === file.pages?.key
+      && previous.file.path === file.path
       && previous.file.previousPath === file.previousPath) return previous;
     return {
       file,
@@ -484,6 +488,7 @@ function sizeChange(index: number): number | null {
 $effect(() => {
   const checkout = activeCheckout;
   const changes = sizeChanges;
+  if (discovered) return;
   const requests = files.flatMap((file, index) => {
     if (!patchSummaries[index].binary) return [];
     const fingerprint = worktreeReview?.[index]?.fingerprint;
@@ -618,6 +623,10 @@ function startFileStream(): void {
 }
 
 function jumpToFile(index: number): void {
+  if (discovered) {
+    pendingFile = index;
+    return;
+  }
   positionToRestore = null;
   activeFileIndex = index;
   reviewStream?.jumpTo(index);
@@ -902,17 +911,55 @@ function restoreReviewView(saved: ReviewSession): void {
   reviewRestoreIncomplete = false;
 }
 
+// Git emits the complete path list before the hunks. Only show this intermediate
+// state for slower reviews, keeping file navigation available while indexing.
+async function openComparison(command: string, input: Record<string, unknown>, preserve: boolean): Promise<void> {
+  const delay = 120;
+  let active = true;
+  let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  const onPaths = new Channel<string[]>((names) => {
+    if (!active || names.length === 0) return;
+    timer = globalThis.setTimeout(() => {
+      discovered = names.map(path => ({
+        path,
+        status      : "",
+        previousPath: null,
+        patch       : "",
+      }));
+    }, delay);
+  });
+  try {
+    const session = await invoke<ComparisonSession>(command, {
+      ...input,
+      onPaths,
+    });
+    showComparison(session, preserve);
+    if (pendingFile !== null) {
+      activeFileIndex = pendingFile;
+      positionToRestore = {
+        index    : pendingFile,
+        offset   : 0,
+        collapsed: null,
+      };
+    }
+  } finally {
+    active = false;
+    globalThis.clearTimeout(timer);
+    discovered = null;
+    pendingFile = null;
+  }
+}
+
 async function displayRange(next: ReviewSelection, refresh = false): Promise<void> {
   if (next.base && next.target) {
     const selection = refresh && openReviewState?.kind === "comparison" ? openReviewState.selection : null;
-    const session = await invoke<ComparisonSession>("compare_revisions", {
+    await openComparison("compare_revisions", {
       checkout: activeCheckout,
       base    : selection?.base ?? next.base,
       target  : selection?.target ?? next.target,
       mode    : next.mode,
       ...refresh ? { refresh: true } : {},
-    });
-    showComparison(session, refresh);
+    }, refresh);
   }
   range = next;
   const saved = savedReviewToRestore();
@@ -924,11 +971,10 @@ async function displayRange(next: ReviewSelection, refresh = false): Promise<voi
 
 async function displayCommit(commit: string): Promise<void> {
   if (commit) {
-    const session = await invoke<ComparisonSession>("open_commit", {
+    await openComparison("open_commit", {
       checkout: activeCheckout,
       commit,
-    });
-    showComparison(session, commit === selectedCommit);
+    }, commit === selectedCommit);
   }
   selectedCommit = commit;
   const saved = savedReviewToRestore();
@@ -2112,7 +2158,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         "has-[[data-resizing]]:transition-none",
         filesCollapsed ? "grid-cols-[minmax(0,1fr)_0px]" : "grid-cols-[minmax(0,1fr)_var(--files-width)]",
       ]} style:--files-width={`${ filesWidth }px`}>
-        {#if files.length}
+        {#if discovered}
+          <p class="m-0 p-5 text-muted wrap-anywhere" role="status">Loading diff for {files[selectedIndex]?.path}…</p>
+        {:else if files.length}
           {#key reviewSession}
             <ReviewStream {files} order={orderedIndices} {categories} {reviewedFiles} worktree={worktreeReview} {comparison} checkout={activeCheckout} {theme}
               {layout} patches={patchSummaries} {sizeChange} busy={busy || comparisonUpdate === "branch_deleted"}
@@ -2152,12 +2200,12 @@ function stageWorktreePatch(patch: WorktreePatch): void {
                 };
               }}
               {busy} oncompare={compare} oncommit={chooseCommit} />
-            <ReviewFilesHeader count={files.length} viewed={reviewedFileCount} {lineTotals}
-              status={files.length || review ? reviewStatus(files.length, reviewedFileCount) : ""} />
+            <ReviewFilesHeader count={files.length} viewed={discovered ? 0 : reviewedFileCount} {lineTotals}
+              status={discovered ? "Indexing changes…" : files.length || review ? reviewStatus(files.length, reviewedFileCount) : ""} />
             {#if files.length}
               {#key reviewSession}
-                <ReviewFileTree layout={fileSidebarLayout} {groups} {paths} {files} worktree={worktreeReview} {patchSummaries}
-                  {sizeChange} selected={selectedIndex} viewed={viewedIndices} disabled={busy || comparisonUpdate === "branch_deleted"}
+                <ReviewFileTree layout={fileSidebarLayout} {groups} {paths} {files} worktree={discovered ? null : worktreeReview} {patchSummaries}
+                  {sizeChange} selected={selectedIndex} viewed={discovered ? new Set() : viewedIndices} disabled={busy || comparisonUpdate === "branch_deleted"}
                   onselect={jumpToFile} onreview={setFilesViewed} />
               {/key}
             {/if}

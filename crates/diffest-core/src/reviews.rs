@@ -179,7 +179,9 @@ impl Application {
             let transaction = connection.unchecked_transaction()?;
             read_review(&transaction, project, id)
         };
-        open().map_err(|error| format!("Cannot open commit review: {error}"))
+        let review = open().map_err(|error| format!("Cannot open commit review: {error}"))?;
+        self.publish_patches(review.comparison.files.iter())?;
+        Ok(review)
     }
 
     pub fn set_commit_file_reviewed(
@@ -269,6 +271,9 @@ pub(crate) fn store_review(
             file.patch,
             marks.contains(&index),
         ])?;
+        if let Some(pages) = &file.pages {
+            pages.save(connection, id, index)?;
+        }
     }
     drop(insert);
     if let Some(layout) = layout {
@@ -306,13 +311,15 @@ pub(crate) fn read_review(
         },
     )?;
     let mut query = connection.prepare(
-        "SELECT file_index, status, CAST(path AS BLOB), CAST(previous_path AS BLOB), patch, reviewed
-         FROM commit_review_files WHERE review_id = ?1 ORDER BY file_index",
+        "SELECT file_index, status, CAST(path AS BLOB), CAST(previous_path AS BLOB), patch, reviewed, summary
+         FROM commit_review_files LEFT JOIN (SELECT review_id, file_index, summary FROM commit_review_pages WHERE page = 0)
+         USING (review_id, file_index) WHERE review_id = ?1 ORDER BY file_index",
     )?;
     let files = query.query_map([id], |row| {
         Ok((
             row.get::<_, usize>(0)?,
             row.get::<_, bool>(5)?,
+            row.get::<_, Option<String>>(6)?,
             ChangedFile::new(
                 char::from_u32(row.get(1)?).unwrap_or(char::REPLACEMENT_CHARACTER),
                 &row.get::<_, Vec<u8>>(2)?,
@@ -322,8 +329,12 @@ pub(crate) fn read_review(
         ))
     })?;
     let mut reviewed_files = Vec::new();
+    let mut store = crate::patches::PatchStore::default();
     for file in files {
-        let (index, reviewed, file) = file?;
+        let (index, reviewed, summary, mut file) = file?;
+        if let Some(summary) = summary {
+            file.pages = Some(store.restore(connection, id, index, &summary)?);
+        }
         if reviewed {
             reviewed_files.push(index);
         }
@@ -365,8 +376,9 @@ fn matching_review(
          ORDER BY id DESC",
     )?;
     let mut files = connection.prepare(
-        "SELECT status, CAST(path AS BLOB), CAST(previous_path AS BLOB), patch
-         FROM commit_review_files WHERE review_id = ?1 ORDER BY file_index",
+        "SELECT status, CAST(path AS BLOB), CAST(previous_path AS BLOB), patch, json_extract(summary, '$.key')
+         FROM commit_review_files LEFT JOIN (SELECT review_id, file_index, summary FROM commit_review_pages WHERE page = 0)
+         USING (review_id, file_index) WHERE review_id = ?1 ORDER BY file_index",
     )?;
     for id in reviews.query_map(
         params![
@@ -391,6 +403,8 @@ fn matching_review(
                 || row.get::<_, Vec<u8>>(1)? != file.path_bytes()
                 || row.get::<_, Option<Vec<u8>>>(2)?.as_deref() != file.previous_path_bytes()
                 || row.get::<_, String>(3)? != file.patch
+                || row.get::<_, Option<String>>(4)?.as_deref()
+                    != file.pages.as_ref().map(|p| p.key.as_str())
             {
                 matches = false;
                 break;

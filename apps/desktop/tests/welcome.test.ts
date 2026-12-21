@@ -4316,6 +4316,7 @@ it("opens the added checkout, switches worktrees, and shows size changes only fo
     expect(delta?.style.color).toBe("var(--ui-added-ink)");
   });
   expect(commands).toHaveBeenCalledWith("compare_revisions", {
+    onPaths : expect.any(Channel),
     checkout: main.path,
     base    : "refs/heads/main",
     target  : "HEAD",
@@ -4456,6 +4457,7 @@ it("opens a clean default branch as the source of a divergence comparison", asyn
   selectPickerOption(target, "#target", "refs/heads/topic");
   await vi.waitFor(() => {
     expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
+      onPaths : expect.any(Channel),
       checkout: main.path,
       ...selection,
     });
@@ -4518,6 +4520,7 @@ it("opens the default branch comparison and saves its first review mark", async 
   const mark = ".file-stream input[type=checkbox]";
   await vi.waitFor(() => expect(target.querySelector(mark)).toBeTruthy());
   expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
+    onPaths : expect.any(Channel),
     checkout: linked.path,
     base    : "refs/heads/main",
     target  : "HEAD",
@@ -4604,6 +4607,7 @@ it("switches from a clean worktree to a range and reviews a single commit", asyn
   await vi.waitFor(() => {
     expect(target.textContent).toContain("No differences.");
     expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
+      onPaths : expect.any(Channel),
       checkout: main.path,
       base    : "refs/remotes/origin/main",
       target  : "HEAD",
@@ -4639,6 +4643,7 @@ it("switches from a clean worktree to a range and reviews a single commit", asyn
   const date = new Intl.DateTimeFormat([], { dateStyle: "medium" }).format(new Date(initialCommitTimestampMs));
   expect(author?.nextElementSibling?.lastElementChild?.textContent).toBe(date);
   expect(revisionCommands).toHaveBeenLastCalledWith("open_commit", {
+    onPaths : expect.any(Channel),
     checkout: main.path,
     commit  : "abc123",
   });
@@ -4828,6 +4833,7 @@ it("fetches remote branches in Range without rerunning the current comparison", 
   expect(element(target, "#target").textContent.trim()).toBe("HEAD");
   selectPickerOption(target, "#target", "refs/remotes/origin/release");
   await vi.waitFor(() => expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
+    onPaths : expect.any(Channel),
     checkout: main.path,
     base    : "refs/heads/main",
     target  : "refs/remotes/origin/release",
@@ -5016,6 +5022,7 @@ it("saves the displayed comparison and resumes shared review progress from anoth
     expect(displayedPatch(target, "#file-review-1")).toBe("+second");
   });
   expect(commands).toHaveBeenLastCalledWith("compare_revisions", {
+    onPaths : expect.any(Channel),
     checkout: linked.path,
     base    : "refs/heads/main",
     target  : "HEAD",
@@ -5653,6 +5660,7 @@ it("shows Refresh only while the pinned comparison has an update", async () => {
   expect(target.querySelector("#worktree-review")).toBeNull();
   expect(document.activeElement).toBe(element(target, "[aria-label='Window title bar'] [aria-controls=changed-files]"));
   expect(revisionCommands).toHaveBeenLastCalledWith("compare_revisions", {
+    onPaths : expect.any(Channel),
     checkout: main.path,
     base    : selection.base,
     target  : selection.target,
@@ -5822,4 +5830,96 @@ it.each([
   expect(document.activeElement).toBe(stream);
   scroll(0);
   await vi.waitFor(() => expect(activeFile()).toBe(first));
+});
+
+it("streams a paged patch when visible and keeps one review control for the file", async () => {
+  const file = {
+    status      : "A",
+    path        : "large.txt",
+    previousPath: null,
+    patch       : "diff --git a/large.txt b/large.txt\n",
+    pages       : {
+      key    : "snapshot",
+      rows   : [3, 2],
+      added  : 4,
+      removed: 0,
+    },
+  };
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce({
+      base : "base",
+      start: "start",
+      end  : "end",
+      files: [file],
+    })
+    .mockImplementation((command: string, parameters: { page: number; }) => {
+      if (command !== "read_patch_page") throw new Error(command);
+      return parameters.page === 0
+        ? { text: "@@ -0,0 +1,4 @@\n+first\n+second\n" }
+        : {
+            text: "+third\n+last\n",
+            old : 0,
+            new : 3,
+          };
+    });
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow)).then(row => row.click());
+  await vi.waitFor(() => element(target, "#base"));
+  await chooseBase(target, "refs/heads/main");
+  await vi.waitFor(() => {
+    expect(displayedPatch(target, "#file-review-0")).toContain("first");
+    expect(diffPanes(target).some(pane => pane.textContent.includes("last"))).toBe(true);
+  });
+  expect(target.querySelectorAll("[aria-label='Reviewed: large.txt']")).toHaveLength(1);
+  expect(element(target, "#file-review-0").textContent).toContain("+4");
+  element(target, "#file-review-0 h2 button").click();
+  await vi.waitFor(() => expect(diffPanes(target)).toHaveLength(0));
+  element(target, "#file-review-0 h2 button").click();
+  await vi.waitFor(() => expect(diffPanes(target).some(pane => pane.textContent.includes("last"))).toBe(true));
+  expect(revisionCommands.mock.calls.filter(([name]) => name === "read_patch_page")).toHaveLength(2);
+});
+
+it("shows a multi-page line once and reads more text as it scrolls horizontally", async () => {
+  const file = {
+    status      : "A",
+    path        : "wide.txt",
+    previousPath: null,
+    patch       : "",
+    pages       : {
+      key      : "wide",
+      rows     : [0, 1, 1, 1, 1],
+      added    : 1,
+      removed  : 0,
+      longLines: [
+        {
+          start : 1,
+          count : 4,
+          prefix: "+",
+          number: 1,
+        },
+      ],
+    },
+  };
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce(revisions)
+    .mockResolvedValueOnce({ files: [file] })
+    .mockImplementation((command: string, parameters: { page: number; }) => {
+      if (command !== "read_patch_page") throw new Error(command);
+      return { text: ["", "+begin", "ning", "middle", "end\n"][parameters.page] };
+    });
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow)).then(row => row.click());
+  await vi.waitFor(() => element(target, "#base"));
+  await chooseBase(target, "refs/heads/main");
+  const row = await vi.waitFor(() => element(target, "[aria-label='Line 1 of wide.txt']"));
+  await vi.waitFor(() => expect(row.textContent).toBe("beginning"));
+  Object.defineProperties(row, {
+    scrollWidth: { value: 1000 },
+    clientWidth: { value: 100 },
+  });
+  row.scrollLeft = 900;
+  row.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => expect(row.textContent).toContain("middle"));
+  row.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => expect(row.textContent).toContain("middleend"));
+  expect(target.querySelectorAll("[aria-label='Reviewed: wide.txt']")).toHaveLength(1);
 });

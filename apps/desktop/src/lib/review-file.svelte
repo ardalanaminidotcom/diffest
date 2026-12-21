@@ -106,6 +106,7 @@ $effect(() => {
   details = null;
   detailsError = "";
   if (collapsed) return;
+  if (file.pages) return;
   if (!binary && file.patch) return;
   if (!source) return;
 
@@ -172,6 +173,10 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
   </div>
 
   <div class="flex flex-wrap items-center gap-1 text-foreground" use:portal={slots.metadata}>
+    {#if file.pages}
+      {#if file.pages.added}<code class="text-added-ink">+{file.pages.added.toLocaleString("en")}</code>{/if}
+      {#if file.pages.removed}<code class="text-removed-ink">−{file.pages.removed.toLocaleString("en")}</code>{/if}
+    {/if}
     {#if delta !== null}<FileSizeChange {delta} />{/if}
     {#snippet badge(text: string)}
       <span class="rounded-[5px] border border-divider px-[0.38rem] py-[0.15rem] text-[0.75rem]">{text}</span>
@@ -205,7 +210,7 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
         <FilePreviews {details} layout={imageLayout} side={imageSide} bind:reveal onside={side => { selectedSide = side; }}
           onopen={(next, side) => { void openImage(next, side); }} />
         {#if viewerError}<p class="m-0 px-3 pb-3 text-removed-ink" role="alert">{viewerError}</p>{/if}
-      {:else if (binary || !file.patch) && !detailsError}
+      {:else if !file.pages && (binary || !file.patch) && !detailsError}
         <p class="m-0 px-[0.8rem] py-[0.55rem] text-muted" role="status">{details ? "No text diff available." : "Loading file…"}</p>
       {/if}
     {/if}

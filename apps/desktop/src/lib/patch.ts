@@ -3,6 +3,7 @@ import type { GitHubReview } from "./github.js";
 import type { ChangedFile } from "./revisions.js";
 import { type CodeViewItem, type FileDiffMetadata, hydratePartialDiff, parsePatchFiles } from "@pierre/diffs";
 import { type FileDetails, fileName } from "./file-details.js";
+import { pagePlaceholder } from "./patch-pages.js";
 
 interface PatchSummary {
   added: number;
@@ -27,6 +28,18 @@ function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): Rev
   const { patch, path, previousPath } = file;
   const name = fileName(path);
   const modes = patch.match(/^(?:old|new) mode [0-7]{6}$/gmu)?.join("\n") ?? "";
+  if (file.pages) {
+    return {
+      added  : file.pages.added,
+      removed: file.pages.removed,
+      binary : false,
+      modes,
+      item   : {
+        type    : "diff",
+        fileDiff: pagePlaceholder(file.pages.rows[0] ?? 1, path),
+      },
+    };
+  }
   const previewFile = /\.(?:gif|jpe?g|pdf|png|webp)$/iu;
   const symlink = /^(?:(?:(?:old|new) mode|(?:new|deleted) file mode)|index [\da-f]+\.\.[\da-f]+) 120000$/mu.test(patch);
   const previewByExtension = inferBinaryByExtension && !symlink
@@ -147,7 +160,7 @@ function parseGitHubReviewPatch(file: GitHubReview["files"][number]): ReviewPatc
   }, false);
   return {
     ...summary,
-    binary        : !patch || summary.binary,
+    binary        : file.pages ? false : !patch || summary.binary,
     omittedChanges: summary.added < file.additions || summary.removed < file.deletions,
   };
 }

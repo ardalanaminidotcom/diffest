@@ -282,40 +282,82 @@ async fn commit_history_page(
 
 #[tauri::command]
 async fn compare_revisions(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
     base: String,
     target: String,
     mode: ComparisonMode,
     refresh: Option<bool>,
+    on_paths: Channel<Vec<String>>,
 ) -> Result<ComparisonSession, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.open_comparison(&checkout, &base, &target, mode, refresh.unwrap_or(false))
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<Application>();
+        let checkout = app.require_registered_checkout(&checkout, false)?;
+        app.open_comparison_with_paths(
+            &checkout,
+            &base,
+            &target,
+            mode,
+            refresh.unwrap_or(false),
+            |paths| {
+                let _ = on_paths.send(paths);
+            },
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 async fn open_commit(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
     commit: String,
+    on_paths: Channel<Vec<String>>,
 ) -> Result<ComparisonSession, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.open_commit(&checkout, &commit)
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<Application>();
+        let checkout = app.require_registered_checkout(&checkout, false)?;
+        app.open_commit_with_paths(&checkout, &commit, |paths| {
+            let _ = on_paths.send(paths);
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn read_patch_page(
+    app: State<'_, Application>,
+    key: String,
+    page: usize,
+) -> Result<diffest_core::PatchPage, String> {
+    app.read_patch_page(&key, page)
 }
 
 #[tauri::command]
 async fn start_commit_review(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
     selection: ReviewSelection,
-    comparison: Comparison,
+    mut comparison: Comparison,
     layout: Option<DiffLayout>,
     file_index: Option<usize>,
     file_indices: Option<Vec<usize>>,
 ) -> Result<CommitReviewProgress, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    let indices = review_items(file_index, file_indices)?;
-    app.start_comparison_review_with_files(&checkout, &selection, &comparison, layout, &indices)
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<Application>();
+        let checkout = app.require_registered_checkout(&checkout, false)?;
+        let indices = review_items(file_index, file_indices)?;
+        for file in &mut comparison.files {
+            if let Some(pages) = &file.pages {
+                file.pages = Some(app.active_pages(&pages.key)?);
+            }
+        }
+        app.start_comparison_review_with_files(&checkout, &selection, &comparison, layout, &indices)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -364,11 +406,16 @@ async fn save_review_retention(
 
 #[tauri::command]
 async fn open_worktree_review(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
 ) -> Result<Vec<WorktreePatch>, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.open_worktree_review(&checkout)
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<Application>();
+        let checkout = app.require_registered_checkout(&checkout, false)?;
+        app.open_worktree_review(&checkout)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -388,15 +435,24 @@ async fn worktree_update(
 
 #[tauri::command]
 async fn set_worktree_patch_reviewed(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
     fingerprint: Option<String>,
     fingerprints: Option<Vec<String>>,
     reviewed: bool,
 ) -> Result<Vec<WorktreePatch>, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    let fingerprints = review_items(fingerprint, fingerprints)?;
-    app.set_worktree_patches_reviewed(&checkout, fingerprints.iter().map(String::as_str), reviewed)
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<Application>();
+        let checkout = app.require_registered_checkout(&checkout, false)?;
+        let fingerprints = review_items(fingerprint, fingerprints)?;
+        app.set_worktree_patches_reviewed(
+            &checkout,
+            fingerprints.iter().map(String::as_str),
+            reviewed,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn review_items<T>(single: Option<T>, multiple: Option<Vec<T>>) -> Result<Vec<T>, String> {
@@ -409,12 +465,17 @@ fn review_items<T>(single: Option<T>, multiple: Option<Vec<T>>) -> Result<Vec<T>
 
 #[tauri::command]
 async fn stage_worktree_patch(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
     fingerprint: String,
 ) -> Result<StageWorktreePatchResult, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.stage_worktree_patch(&checkout, &fingerprint)
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<Application>();
+        let checkout = app.require_registered_checkout(&checkout, false)?;
+        app.stage_worktree_patch(&checkout, &fingerprint)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -605,6 +666,7 @@ pub fn run() {
             commit_history_page,
             compare_revisions,
             open_commit,
+            read_patch_page,
             start_commit_review,
             comparison_update,
             leave_comparison_review,

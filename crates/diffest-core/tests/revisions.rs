@@ -1524,27 +1524,44 @@ fn a_saved_comparison_keeps_distinct_committed_paths_with_the_same_lossy_spellin
 }
 
 #[test]
-fn oversized_file_patches_report_a_review_limit() {
+fn large_commit_opens_with_small_files_and_keeps_every_changed_line() {
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());
     git(&main, &["commit", "--allow-empty", "-m", "Initial"]);
-    fs::write(main.join("large.txt"), "a normal text line
-".repeat(60_000)).unwrap();
+    fs::write(
+        main.join("large.txt"),
+        "a normal text line\n".repeat(60_000),
+    )
+    .unwrap();
+    fs::write(main.join("small.txt"), "still readable\n").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-m", "Mixed commit"]);
     let app = Application::new(temp.path().join("diffest.sqlite3"));
-    let error = app.open_worktree_review(&main).err().unwrap();
-    assert!(error.contains("review limit"), "{error}");
-
-    git(&main, &["add", "large.txt"]);
-    git(&main, &["commit", "-m", "Add large text file"]);
-    let error = app
-        .compare_revisions(&main, "HEAD^", "HEAD", ComparisonMode::Between)
-        .err()
-        .unwrap();
-    assert!(error.contains("review limit"), "{error}");
+    app.register_project(&main).unwrap();
+    let session = app.open_commit(&main, "HEAD").unwrap();
+    let files = &session.comparison.files;
+    assert_eq!(files.len(), 2);
+    assert!(files[1].patch.contains("+still readable"));
+    assert!(serde_json::to_vec(&session).unwrap().len() < 16_384);
+    let read = |app: &Application, file: &diffest_core::ChangedFile| {
+        let pages = file.pages.as_ref().unwrap();
+        assert_eq!((pages.added, pages.removed), (60_000, 0));
+        (0..pages.rows.len())
+            .map(|page| app.read_patch_page(&pages.key, page).unwrap().text)
+            .collect::<String>()
+    };
+    let expected = git(&main, &["diff", "HEAD^", "HEAD", "--", "large.txt"]) + "\n";
+    assert_eq!(read(&app, &files[0]), expected);
+    let id = app.save_commit_review(&main, &session.comparison).unwrap();
+    drop(session);
+    drop(app);
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let saved = app.open_commit_review(&main, id).unwrap();
+    assert_eq!(read(&app, &saved.comparison.files[0]), expected);
 }
 
 #[test]
-fn worktree_review_limits_the_combined_staged_and_untracked_diff() {
+fn worktree_review_keeps_large_staged_and_untracked_diffs_reviewable() {
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());
     git(&main, &["commit", "--allow-empty", "-m", "Initial"]);
@@ -1558,8 +1575,22 @@ fn worktree_review_limits_the_combined_staged_and_untracked_diff() {
         }
     }
     let app = Application::new(temp.path().join("diffest.sqlite3"));
-    let error = app.open_worktree_review(&main).err().unwrap();
-    assert!(error.contains("diff is too large"), "{error}");
+    let patches = app.open_worktree_review(&main).unwrap();
+    assert_eq!(patches.len(), 10);
+    for patch in &patches {
+        assert_eq!(patch.file.pages.as_ref().unwrap().added, 46_000);
+    }
+    let key = &patches[9].fingerprint;
+    app.set_worktree_patch_reviewed(&main, key, true).unwrap();
+    fs::write(main.join("file-9.txt"), format!("{content}more\n")).unwrap();
+    let result = app.stage_worktree_patch(&main, key).unwrap();
+    assert!(result.error.is_some());
+    assert!(!result.patches[9].reviewed);
+    let key = &result.patches[9].fingerprint;
+    app.set_worktree_patch_reviewed(&main, key, true).unwrap();
+    let result = app.stage_worktree_patch(&main, key).unwrap();
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert_eq!(git(&main, &["show", ":file-9.txt"]).lines().count(), 46_001);
 }
 
 #[test]
@@ -1613,7 +1644,7 @@ fn selected_worktree_rename_keeps_both_file_versions() {
 }
 
 #[test]
-fn many_small_untracked_files_stop_worktree_review_before_diffing_each_file() {
+fn many_small_untracked_files_are_reviewable_without_changing_the_index() {
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());
     git(&main, &["commit", "--allow-empty", "-m", "Initial"]);
@@ -1621,8 +1652,8 @@ fn many_small_untracked_files_stop_worktree_review_before_diffing_each_file() {
         fs::write(main.join(format!("untracked-{index}.txt")), "").unwrap();
     }
     let app = Application::new(temp.path().join("diffest.sqlite3"));
-    let error = app.open_worktree_review(&main).err().unwrap();
-    assert!(error.contains("Too many untracked or conflicted files"), "{error}");
+    assert_eq!(app.open_worktree_review(&main).unwrap().len(), 513);
+    assert!(git(&main, &["ls-files"]).is_empty());
 }
 
 #[test]
@@ -2306,4 +2337,92 @@ fn settings_migrate_once_and_use_manual_json_edits_after_restart() {
     reopened.settings().save_theme(&version, Theme::System).unwrap();
     assert_eq!(read_json(&global_dir)["theme"], "system");
     assert_eq!(read_json(&global_dir)["customKey"], "manual");
+}
+
+#[test]
+fn an_omitted_pull_patch_can_be_rebuilt_from_the_pinned_file_versions() {
+    let pair = diffest_core::PullFilePair::new().unwrap();
+    fs::write(pair.before(), "original\n").unwrap();
+    fs::write(pair.after(), "change\n".repeat(200_000)).unwrap();
+    let mut store = diffest_core::PatchStore::default();
+    let (_, pages) = store.compare_pair(&pair).unwrap();
+    let pages = pages.unwrap();
+    assert_eq!((pages.added, pages.removed), (200_000, 1));
+    assert!(pages.read(0).unwrap().text.contains("-original\n"));
+    assert!(
+        pages
+            .read(pages.rows.len() - 1)
+            .unwrap()
+            .text
+            .ends_with("+change\n")
+    );
+}
+
+#[test]
+fn patch_pages_keep_long_unicode_lines_and_the_following_file_intact() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    git(&main, &["commit", "--allow-empty", "-m", "Initial"]);
+    let mut text = "🍎".repeat(900_000);
+    text.push_str("\nlast row\n");
+    fs::write(main.join("giant.txt"), text).unwrap();
+    fs::write(main.join("next"), "next file\n").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-m", "Single long line"]);
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let comparison = app
+        .compare_revisions(&main, "HEAD^", "HEAD", ComparisonMode::Between)
+        .unwrap();
+    assert_eq!(comparison.files.len(), 2);
+    assert!(comparison.files[1].patch.contains("+next file"));
+    let pages = comparison.files[0].pages.as_ref().unwrap();
+    assert_eq!(pages.added, 2);
+    let summary = serde_json::to_value(pages).unwrap();
+    assert_eq!(summary["longLines"][0]["number"], 1);
+    assert_eq!(summary["longLines"][0]["start"], 1);
+    assert_eq!(summary["longLines"][0]["count"], pages.rows.len() - 2);
+    let mut text = String::new();
+    for index in 0..pages.rows.len() {
+        let page = pages.read(index).unwrap();
+        assert!(page.text.len() < 70_000);
+        text.push_str(&page.text);
+    }
+    assert!(text == git(&main, &["diff", "HEAD^", "HEAD", "--", "giant.txt"]) + "\n");
+}
+
+#[test]
+fn moving_an_unchanged_patch_out_of_the_initial_payload_keeps_its_review_mark() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    git(&main, &["commit", "--allow-empty", "-m", "Initial"]);
+    fs::write(main.join("note"), "x".repeat(59_000)).unwrap();
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let patches = app.open_worktree_review(&main).unwrap();
+    app.set_worktree_patch_reviewed(&main, &patches[0].fingerprint, true)
+        .unwrap();
+    for i in 0..12 {
+        fs::write(main.join(format!("earlier-{i}")), "a".repeat(59_000)).unwrap();
+    }
+    let patches = app.open_worktree_review(&main).unwrap();
+    assert!(patches.last().unwrap().reviewed);
+}
+
+#[test]
+fn commit_discovery_exposes_paths_before_loading_patches() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    fs::write(main.join("first"), "changed\n").unwrap();
+    fs::write(main.join("second"), "another\n").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-m", "Two files"]);
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    app.register_project(&main).unwrap();
+    let mut paths = Vec::new();
+    let session = app
+        .open_commit_with_paths(&main, "HEAD", |files| {
+            paths = files;
+        })
+        .unwrap();
+    assert_eq!(paths, ["first", "second"]);
+    assert!(session.comparison.files[0].patch.contains("+changed"));
 }

@@ -96,14 +96,13 @@ impl GitHub {
             .ok_or_else(|| GitHubError::new(UNEXPECTED_RESPONSE))
     }
 
-    async fn pull_file_version(
+    async fn file_response(
         &self,
         repository: &Repository,
         token: Option<&str>,
         revision: &str,
         path: &str,
-        read: FileRead,
-    ) -> Result<FileVersionDetails> {
+    ) -> Result<reqwest::Response> {
         let mut url = Url::parse(&format!("{API}/repos/{}/contents", repository.full_name))
             .map_err(|_| GitHubError::new(FILE_UNAVAILABLE))?;
         url.path_segments_mut()
@@ -138,7 +137,49 @@ impl GitHub {
                 .ok_or_else(|| GitHubError::new(FILE_UNAVAILABLE))?;
             response = send(self.client.get(url)).await?;
         }
-        let mut response = checked(response, FILE_UNAVAILABLE)?;
+        checked(response, FILE_UNAVAILABLE)
+    }
+
+    pub(super) async fn download_version(
+        &self,
+        repository: &Repository,
+        token: Option<&str>,
+        revision: &str,
+        path: &str,
+        destination: PathBuf,
+    ) -> Result<()> {
+        use std::io::Write;
+        if !valid_path(path) || !commit_id(revision) {
+            return Err(GitHubError::new(FILE_UNAVAILABLE));
+        }
+        let mut response = self
+            .file_response(repository, token, revision, path)
+            .await?;
+        let mut output =
+            std::fs::File::create(destination).map_err(|_| GitHubError::new(FILE_UNAVAILABLE))?;
+        while let Some(bytes) = response
+            .chunk()
+            .await
+            .map_err(|_| GitHubError::new(FILE_UNAVAILABLE))?
+        {
+            output
+                .write_all(&bytes)
+                .map_err(|_| GitHubError::new(FILE_UNAVAILABLE))?;
+        }
+        Ok(())
+    }
+
+    async fn pull_file_version(
+        &self,
+        repository: &Repository,
+        token: Option<&str>,
+        revision: &str,
+        path: &str,
+        read: FileRead,
+    ) -> Result<FileVersionDetails> {
+        let mut response = self
+            .file_response(repository, token, revision, path)
+            .await?;
         let size = response.content_length();
         if let Some(size) = size.filter(|&size| size > read.limit()) {
             return Ok(FileVersionDetails::from_content(path, size, None, read));

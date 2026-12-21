@@ -1,7 +1,7 @@
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 import type { ImageLayout } from "./image-viewer.js";
-import type { ChangedFile, Comparison, DiffLayout, WorktreePatch } from "./revisions.js";
+import type { ChangedFile, Comparison, DiffLayout, LongLine, WorktreePatch } from "./revisions.js";
 import type { Theme } from "./theme.js";
 import {
   type CodeViewItem,
@@ -13,8 +13,10 @@ import { mount, onMount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { type FileCategory, generatedCategory } from "./category-settings.js";
 import {
-  type FileDetailsSource, type FilePreview, type GitHubFileReview, fileDetailsSource, readReviewFile,
+  type FileDetailsSource, type FilePreview, type GitHubFileReview, fileDetailsSource, fileName, readReviewFile,
 } from "./file-details.js";
+import LongLineView from "./long-line.svelte";
+import { createPageReader, pagePlaceholder, plainPage } from "./patch-pages.js";
 import { type ReviewPatch, hydrateReviewDiff } from "./patch.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
 import { getReviewWorkerPool } from "./review-worker-pool.js";
@@ -44,11 +46,16 @@ interface VersionedItem {
   data: ReviewPatch;
   contextKey: string;
   requestedContext: boolean;
+  page: number;
+  owner: string;
+  line?: LongLine | undefined;
+  empty: boolean;
 }
 
 interface MountedFile {
   slots: ReviewSlots;
   controls?: Record<string, unknown>;
+  line?: Record<string, unknown>;
 }
 
 interface FilePosition {
@@ -64,6 +71,7 @@ const overrides = new SvelteMap<string, boolean>();
 const imageLayouts = new SvelteMap<string, ImageLayout>();
 const itemsById = new Map<string, VersionedItem>();
 const mounted = new Map<string, MountedFile>();
+const readPatchPage = createPageReader();
 const previews = new Map<string, FilePreview>();
 let previewContext = "";
 let root: HTMLElement;
@@ -171,14 +179,33 @@ function readPreview(source: FileDetailsSource): FilePreview {
   return request;
 }
 
-function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
-  const { id, index, collapsed } = entry;
+function itemFor(entry: ReviewEntry, page = 0, line?: LongLine): CodeViewItem<undefined> {
+  const { index, collapsed, file } = entry;
+  const id = page ? `${ entry.id }/${ page }` : entry.id;
   const data = patches[index];
   const previous = itemsById.get(id);
   const sameFile = previous?.data === data && previous.contextKey === contextKey;
   if (sameFile && previous.item.collapsed === collapsed) return previous.item;
 
-  const content = sameFile ? previous.item : data.item;
+  const empty = !!line || file.pages?.rows[page] === 0;
+  let content = data.item;
+  if (sameFile) {
+    content = previous.item;
+  } else if (empty) {
+    content = {
+      type: "file",
+      file: {
+        name    : fileName(file.path),
+        contents: "",
+        lang    : "text",
+      },
+    };
+  } else if (page && file.pages) {
+    content = {
+      type    : "diff",
+      fileDiff: pagePlaceholder(file.pages.rows[page], file.path),
+    };
+  }
   const identity = {
     id,
     collapsed,
@@ -188,12 +215,14 @@ function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
     ? {
         ...content,
         ...identity,
-        annotations: [
-          {
-            lineNumber: 0,
-            side      : "additions",
-          },
-        ],
+        annotations: page
+          ? []
+          : [
+              {
+                lineNumber: 0,
+                side      : "additions",
+              },
+            ],
       }
     : {
         ...content,
@@ -204,9 +233,50 @@ function itemFor(entry: ReviewEntry): CodeViewItem<undefined> {
     item,
     data,
     contextKey,
-    requestedContext: sameFile && previous.requestedContext,
+    requestedContext: sameFile && !file.pages && previous.requestedContext,
+    page,
+    owner: entry.id,
+    line,
+    empty,
   });
   return item;
+}
+
+// CodeView mounts the viewport and an overscan region. Keep only those
+// pages parsed, and discard late reads when the user jumps or switches reviews.
+async function loadPage(current: VersionedItem, file: ChangedFile): Promise<void> {
+  const { item } = current;
+  if (item.type !== "diff" || item.collapsed || current.requestedContext) return;
+  current.requestedContext = true;
+  const visible = (): boolean => itemsById.get(item.id) === current && current.requestedContext;
+  const fileDiff = await readPatchPage(file, current.page, visible)
+    .catch((error: unknown) => plainPage(`Cannot read this part of the diff. ${ String(error) }`, file.path));
+  if (!viewer || !fileDiff || !visible()) return;
+  current.item = {
+    ...item,
+    fileDiff,
+    version: (item.version ?? 0) + 1,
+  };
+  viewer.updateItem(current.item);
+}
+
+function releasePage(current: VersionedItem, file: ChangedFile): void {
+  const { item, page } = current;
+  if (item.type !== "diff" || !file.pages || !current.requestedContext) return;
+  const fileDiff = pagePlaceholder(file.pages.rows[page], file.path);
+  const placeholder = {
+    ...current,
+    requestedContext: false,
+    item            : {
+      ...item,
+      fileDiff,
+      version: (item.version ?? 0) + 1,
+    },
+  };
+  itemsById.set(item.id, placeholder);
+  globalThis.queueMicrotask(() => {
+    if (itemsById.get(item.id) === placeholder && !placeholder.requestedContext) viewer?.updateItem(placeholder.item);
+  });
 }
 
 async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
@@ -356,6 +426,10 @@ onMount(() => {
     [data-gutter] { visibility: hidden; }
     [data-line], [data-column-number] { height: 1px; visibility: hidden; }
   `);
+  const pageStyles = new globalThis.CSSStyleSheet();
+  pageStyles.replaceSync("[data-deletions-count], [data-additions-count] { display: none; }");
+  const continuationStyles = new globalThis.CSSStyleSheet();
+  continuationStyles.replaceSync("[data-diffs-header] { display: none; }");
   const options: CodeViewOptions<undefined, undefined> = {
     // Include the 5px of padding and divider space on either side of the file.
     itemMetrics         : { diffHeaderHeight: DEFAULT_CODE_VIEW_FILE_METRICS.diffHeaderHeight + 10 },
@@ -386,7 +460,12 @@ onMount(() => {
     // eslint-disable-next-line max-params -- CodeView passes the item context as the fourth argument.
     onPostRender(host, instance, phase, { item }) {
       const id = item.id;
+      const current = itemsById.get(id);
+      const entry = entries.get(current?.owner ?? id);
       if (phase === "unmount") {
+        if (current && entry?.file.pages) releasePage(current, entry.file);
+        const line = mounted.get(id)?.line;
+        if (line) void unmount(line);
         const controls = mounted.get(id)?.controls;
         if (controls) void unmount(controls);
         mounted.delete(id);
@@ -399,17 +478,39 @@ onMount(() => {
       const addedCount = removedCount?.nextElementSibling;
       if (removedCount && addedCount?.hasAttribute("data-additions-count")) removedCount.before(addedCount);
 
+      if (shadow && phase === "mount") {
+        const extra = new Set([continuationStyles, binaryStyles, pageStyles]);
+        const styles = shadow.adoptedStyleSheets.filter(sheet => !extra.has(sheet));
+        if (entry?.file.pages) styles.push(pageStyles);
+        if (current?.page) styles.push(continuationStyles);
+        if (current?.data.binary || current?.empty) styles.push(binaryStyles);
+        shadow.adoptedStyleSheets = styles;
+      }
       if (phase === "mount") {
         const initial = entries.get(id);
-        if (initial) {
-          if (shadow) {
-            const styles = shadow.adoptedStyleSheets.filter(sheet => sheet !== binaryStyles);
-            shadow.adoptedStyleSheets = patches[initial.index].binary ? [...styles, binaryStyles] : styles;
-          }
-          mountControls(host, initial);
-        }
+        if (initial) mountControls(host, initial);
       }
-      void loadDiffContext(item);
+      if (current?.line && entry?.file.pages) {
+        const slots = slotsFor(id);
+        const record = mounted.get(id);
+        if (record && !record.line && !item.collapsed) {
+          record.line = mount(LongLineView, {
+            target: slots.body,
+            props : {
+              line    : current.line,
+              path    : entry.file.path,
+              patchKey: entry.file.pages.key,
+              get layout() {
+                return layout;
+              },
+            },
+          });
+        }
+      } else if (current && entry?.file.pages) {
+        void loadPage(current, entry.file);
+      } else {
+        void loadDiffContext(item);
+      }
       if (pendingFocus === id || retainedFocus) void tick().then(restoreFocus);
       if (hasScrolled && !activeFileSyncQueued) {
         activeFileSyncQueued = true;
@@ -458,9 +559,28 @@ onMount(() => {
         }
       }
       previousEntries = next;
-      view.setItems([...entries.values()].map(itemFor));
-      for (const id of itemsById.keys()) {
-        if (next.has(id)) continue;
+      const items: Array<CodeViewItem<undefined>> = [];
+      for (const entry of next.values()) {
+        const pages = entry.file.pages;
+        const count = entry.collapsed ? 1 : pages?.rows.length ?? 1;
+        let wide = 0;
+        for (let page = 0; page < count;) {
+          const line = pages?.longLines?.[wide];
+          if (line?.start === page) {
+            items.push(itemFor(entry, page, line));
+            page += line.count;
+            wide++;
+          } else {
+            items.push(itemFor(entry, page));
+            page++;
+          }
+        }
+      }
+      view.setItems(items);
+      for (const [id, current] of itemsById) {
+        const owner = next.get(current.owner);
+        const visiblePages = owner?.collapsed ? 0 : owner?.file.pages?.rows.length ?? 0;
+        if (owner && (!current.page || current.page < visiblePages)) continue;
         itemsById.delete(id);
         previews.delete(id);
         overrides.delete(id);
