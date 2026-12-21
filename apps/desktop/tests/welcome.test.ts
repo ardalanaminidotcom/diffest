@@ -1268,11 +1268,15 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   await vi.waitFor(() => expect(element(target, "#pr-overview-panel").textContent).toContain(remoteDescription));
 });
 
-async function openViewedPull(respond: (command: string) => unknown): Promise<HTMLElement> {
+async function openViewedPull(
+  respond: (command: string) => unknown,
+  session: () => typeof githubAccount | null = () => publicGithubAccount,
+): Promise<HTMLElement> {
   revisionCommands.mockResolvedValue([]);
   githubCommands.mockImplementation(async (command) => {
-    if (command === "github_session") return publicGithubAccount;
+    if (command === "github_session") return session();
     if (command === "github_repositories") return [publicGithubRepository];
+    if (command === "github_repository") return publicGithubRepository;
     if (command === "github_pulls") return pullCatalog([githubPull]);
     return respond(command);
   });
@@ -1281,6 +1285,170 @@ async function openViewedPull(respond: (command: string) => unknown): Promise<HT
   await chooseGitHubPull(target, githubPull.number);
   return target;
 }
+
+function reopenViewedPull(): HTMLElement {
+  const savedProject = {
+    id              : githubProjectIdOffset + githubRepository.id,
+    name            : "widgets",
+    mainCheckout    : null,
+    worktrees       : [],
+    worktreeError   : null,
+    pinPosition     : null,
+    githubRepository: {
+      id      : githubRepository.id,
+      fullName: githubRepository.fullName,
+    },
+  };
+  revisionCommands.mockResolvedValue([savedProject]);
+  return render();
+}
+
+const outdatedGithubPull = {
+  ...unavailableGithubViewed,
+  revision: secondRevision,
+};
+
+it("restores viewed files and progress after restarting on an outdated PR until Refresh", async () => {
+  let updated = false;
+  const target = await openViewedPull((command) => {
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        revision: updated ? secondRevision : firstRevision,
+        viewed  : updated ? ["docs.txt"] : ["widget.png"],
+      };
+    }
+    if (command === "github_viewed") return updated ? outdatedGithubPull : unavailableGithubViewed;
+    return null;
+  });
+  const widget = "input[aria-label='Viewed: widget.png']";
+  await vi.waitFor(() => expect(element(target, widget)).toHaveProperty("checked", true));
+
+  updated = true;
+  const reopened = reopenViewedPull();
+  const refresh = await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  const sidebar = element(reopened, "#changed-files");
+  expect(element(sidebar, widget)).toHaveProperty("checked", true);
+  expect(element(sidebar, widget).getAttribute("aria-disabled")).toBe("true");
+  expect(element(sidebar, "progress").getAttribute("value")).toBe("1");
+
+  refresh.click();
+  await vi.waitFor(() => expect(reopened.querySelector("#github-refresh-review")).toBeNull());
+  expect(element(sidebar, widget)).toHaveProperty("checked", false);
+  expect(element(sidebar, "input[aria-label='Viewed: docs.txt']")).toHaveProperty("checked", true);
+  expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
+});
+
+it("restores marks confirmed by GitHub after opening a PR", async () => {
+  const target = await openViewedPull((command) => {
+    if (command === "github_open_pull") return githubReview;
+    if (command === "github_set_viewed") {
+      return {
+        revision: firstRevision,
+        viewed  : ["widget.png", "docs.txt"],
+      };
+    }
+    if (command === "github_viewed") return outdatedGithubPull;
+    return null;
+  });
+  const widget = "input[aria-label='Viewed: widget.png']";
+  const checkbox = await vi.waitFor(() => element(target, widget));
+  checkbox.click();
+  const documentation = "input[aria-label='Viewed: docs.txt']";
+  await vi.waitFor(() => expect(element(target, documentation)).toHaveProperty("checked", true));
+
+  const reopened = reopenViewedPull();
+  await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  expect(element(reopened, widget)).toHaveProperty("checked", true);
+  expect(element(reopened, "#changed-files progress").getAttribute("value")).toBe("2");
+});
+
+it("remembers an empty viewed list from GitHub after restarting on an outdated PR", async () => {
+  let latest: GitHubPullUpdate = {
+    ...unavailableGithubViewed,
+    viewed: [],
+  };
+  const target = await openViewedPull((command) => {
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        ...syncedGithubViewed,
+      };
+    }
+    if (command === "github_viewed") return latest;
+    return null;
+  });
+  const widget = "input[aria-label='Viewed: widget.png']";
+  await vi.waitFor(() => expect(element(target, widget)).toHaveProperty("checked", true));
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(element(target, widget)).toHaveProperty("checked", false));
+
+  latest = outdatedGithubPull;
+  const reopened = reopenViewedPull();
+  await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  expect(element(reopened, widget)).toHaveProperty("checked", false);
+  expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
+});
+
+it("keeps local changes over restored marks without enabling writes when the GitHub check fails", async () => {
+  let updated = false;
+  const target = await openViewedPull((command) => {
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        ...syncedGithubViewed,
+      };
+    }
+    if (command === "github_viewed") {
+      if (updated) return outdatedGithubPull;
+      throw new Error("Cannot reach GitHub");
+    }
+    return null;
+  });
+  const widget = "input[aria-label='Viewed: widget.png']";
+  await vi.waitFor(() => expect(element(target, widget)).toHaveProperty("checked", true));
+
+  const offline = reopenViewedPull();
+  await vi.waitFor(() => expect(offline.textContent).toContain("Cannot reach GitHub"));
+  expect(element(offline, widget)).toHaveProperty("checked", true);
+  element(offline, widget).click();
+  await vi.waitFor(() => expect(element(offline, widget)).toHaveProperty("checked", false));
+
+  updated = true;
+  const reopened = reopenViewedPull();
+  await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  expect(element(reopened, widget)).toHaveProperty("checked", false);
+  expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
+});
+
+it.each([
+  null,
+  {
+    ...publicGithubAccount,
+    id   : 452,
+    login: "another-reviewer",
+  },
+])("keeps a public diff without sharing viewed marks when reopening as %j", async (other) => {
+  let account: typeof githubAccount | null = publicGithubAccount;
+  const target = await openViewedPull((command) => {
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        ...syncedGithubViewed,
+      };
+    }
+    if (command === "github_viewed") return outdatedGithubPull;
+    return null;
+  }, () => account);
+  const widget = "input[aria-label='Viewed: widget.png']";
+  await vi.waitFor(() => expect(element(target, widget)).toHaveProperty("checked", true));
+
+  account = other;
+  const reopened = reopenViewedPull();
+  await vi.waitFor(() => element(reopened, "#github-refresh-review"));
+  expect(element(reopened, widget)).toHaveProperty("checked", false);
+  expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
+});
 
 it.each([
   {

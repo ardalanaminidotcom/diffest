@@ -342,6 +342,13 @@ function updateViewedPaths(latest: string[] | null, fallback: string[] = []): vo
   viewedPaths = latest ?? fallback;
 }
 
+function saveReview(current: GitHubReview): void {
+  savePull(project, {
+    ...current,
+    viewed: viewedPaths,
+  }, scope.accountId);
+}
+
 function applyViewed(current: GitHubReview, latest: GitHubViewedState, checked = true): void {
   // A probe without access can echo the pinned revision. Keep an update notice until Refresh.
   const changed = !sameGitHubRevision(current.revision, latest.revision);
@@ -349,7 +356,9 @@ function applyViewed(current: GitHubReview, latest: GitHubViewedState, checked =
   if (!outdated) {
     if (preserveLayoutOnSync) stream?.keepViewedLayout();
     preserveLayoutOnSync = false;
-    updateViewedPaths(latest.viewed, viewedPaths);
+    const previous = viewedPaths;
+    updateViewedPaths(latest.viewed, previous);
+    if (!samePaths(previous, viewedPaths)) saveReview(current);
   }
 }
 
@@ -556,7 +565,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     lastPublicCheck = Date.now();
     localViewed = new Map();
     outdated = false;
-    savePull(project, opened);
+    saveReview(opened);
     loadLocalMarks();
   } catch (error) {
     if (disposed || request !== reviewRequest) return;
@@ -622,11 +631,12 @@ function restorePull(): void {
   const requested = project.number ?? saved?.number;
   if (typeof requested === "number") {
     const expected = saved?.number === requested ? saved.revision : null;
-    const snapshot = expected ? savedSnapshot(project) : null;
+    const snapshot = expected ? savedSnapshot(project, scope.accountId) : null;
     if (snapshot?.number === requested && expected && sameGitHubRevision(snapshot.revision, expected)) {
       number = requested;
       review = snapshot;
       overview = snapshot;
+      updateViewedPaths(null, snapshot.viewed ?? []);
       loadLocalMarks();
       void syncViewed();
     } else {

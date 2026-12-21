@@ -85,11 +85,19 @@ function savedPull(project: GitHubProject): ReviewPosition | null {
   return read(sessionKey(project), isPosition);
 }
 
-function savedSnapshot(project: GitHubProject): GitHubReview | null {
-  return read(`${ sessionKey(project) }${ snapshotSuffix }`, isSnapshot);
+function savedSnapshot(project: GitHubProject, accountId: number | null): GitHubReview | null {
+  const snapshot = read(`${ sessionKey(project) }${ snapshotSuffix }`, isSnapshot);
+  if (!snapshot) return null;
+
+  // Public diffs are shared across accounts, but their viewed marks are personal.
+  const ownsMarks = accountId !== null && "viewedBy" in snapshot && snapshot.viewedBy === accountId;
+  const validPaths = Array.isArray(snapshot.viewed) && snapshot.viewed.every(path => typeof path === "string");
+  if (!ownsMarks || !validPaths) snapshot.viewed = null;
+
+  return snapshot;
 }
 
-function savePull(project: GitHubProject, review: GitHubReview): void {
+function savePull(project: GitHubProject, review: GitHubReview, viewedBy: number | null): void {
   const key = sessionKey(project);
   save(key, {
     number  : review.number,
@@ -102,7 +110,7 @@ function savePull(project: GitHubProject, review: GitHubReview): void {
       ...review,
       descriptionHtml: null,
       sessionExpired : false,
-      viewed         : null,
+      viewedBy,
     });
     if (snapshot.length > snapshotBudget) {
       storage.removeItem(snapshotKey);
