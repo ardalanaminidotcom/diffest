@@ -82,7 +82,8 @@ let readApprovalRequired = $state(false);
 let privateAccessDenied = $state(false);
 const lacksPrivateScope = $derived(!project.repository.public && !account?.privateRepositories);
 const needsPrivateAccess = $derived(privateAccessDenied || lacksPrivateScope);
-let viewedPaths = $state.raw<string[] | null>(null);
+let viewedPaths = $state.raw<string[]>([]);
+let viewedSyncAvailable = $state(false);
 let localViewed = $state.raw(new Map<string, boolean>());
 let loadingPulls = $state(false);
 let loadingReview = $state(false);
@@ -335,6 +336,12 @@ function setPullQuery(query: string): void {
   else if (!catalog && !disposed) loadStalePulls();
 }
 
+function updateViewedPaths(latest: string[] | null, fallback: string[] = []): void {
+  // A missing list means sync is unavailable. Only an empty list confirms zero viewed files.
+  viewedSyncAvailable = latest !== null;
+  viewedPaths = latest ?? fallback;
+}
+
 function applyViewed(current: GitHubReview, latest: GitHubViewedState, checked = true): void {
   // A probe without access can echo the pinned revision. Keep an update notice until Refresh.
   const changed = !sameGitHubRevision(current.revision, latest.revision);
@@ -342,7 +349,7 @@ function applyViewed(current: GitHubReview, latest: GitHubViewedState, checked =
   if (!outdated) {
     if (preserveLayoutOnSync) stream?.keepViewedLayout();
     preserveLayoutOnSync = false;
-    viewedPaths = latest.viewed;
+    updateViewedPaths(latest.viewed, viewedPaths);
   }
 }
 
@@ -386,7 +393,7 @@ function recordViewedDenial(error: unknown): boolean {
 }
 
 function reportViewedReadError(error: unknown): void {
-  if (localViewed.size > 0 && viewedPaths !== null && !viewedAccessBlocked) {
+  if (localViewed.size > 0 && viewedSyncAvailable && !viewedAccessBlocked) {
     viewedSyncError = failure(error);
     syncError = "";
     return;
@@ -396,7 +403,7 @@ function reportViewedReadError(error: unknown): void {
 
 async function syncLocalViewed(current: GitHubReview, epoch: number): Promise<void> {
   const { accountId } = scope;
-  if (accountId === null || viewedPaths === null || outdated || localViewed.size === 0 || writing || !visible) return;
+  if (accountId === null || !viewedSyncAvailable || outdated || localViewed.size === 0 || writing || !visible) return;
 
   const key = reviewKey;
   writing = true;
@@ -480,13 +487,7 @@ async function syncViewed(retry = false): Promise<void> {
     syncError = "";
     if (latest.syncError && !readApprovalRequired) reportViewedReadError(latest.syncError);
     if (latest.overview?.number === current.number) overview = latest.overview;
-    const state = latest.syncError
-      ? {
-          ...latest,
-          viewed: viewedPaths,
-        }
-      : latest;
-    applyViewed(current, state, checkPublic || latest.viewed !== null || latest.revisionChecked === true);
+    applyViewed(current, latest, checkPublic || latest.viewed !== null || latest.revisionChecked === true);
     if (latest.sessionExpired && account) {
       onexpired();
       return;
@@ -509,7 +510,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     panel = "overview";
     openedDiff = false;
     review = null;
-    viewedPaths = null;
+    updateViewedPaths(null);
     localViewed = new Map();
     outdated = false;
     readApprovalRequired = false;
@@ -539,17 +540,19 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     }
 
     restoringRevision = null;
-    if (!review || !sameGitHubRevision(review.revision, opened.revision)) {
+    const sameReview = review?.id === opened.id && sameGitHubRevision(review.revision, opened.revision);
+    if (!sameReview) {
       selected = 0;
       activeDiffFile = 0;
     }
     review = opened;
     overview = opened;
-    const sameAccount = account === openingAccount;
+    const sameSession = account === openingAccount;
+    const keepMarks = sameReview && account?.id === openingAccount?.id;
     writeDenied = null;
-    readApprovalRequired = sameAccount && githubOrganizationApprovalRequired(viewedError);
-    viewedPaths = sameAccount ? opened.viewed : null;
-    if (sameAccount && account && opened.sessionExpired) onexpired();
+    readApprovalRequired = sameSession && githubOrganizationApprovalRequired(viewedError);
+    updateViewedPaths(sameSession ? opened.viewed : null, keepMarks ? viewedPaths : []);
+    if (sameSession && account && opened.sessionExpired) onexpired();
     lastPublicCheck = Date.now();
     localViewed = new Map();
     outdated = false;
@@ -567,7 +570,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
   }
   if (!disposed && request === reviewRequest) {
     const accountChanged = account !== openingAccount;
-    const marksToSync = viewedPaths !== null && localViewed.size > 0;
+    const marksToSync = viewedSyncAvailable && localViewed.size > 0;
     if (accountChanged || marksToSync) void syncViewed();
   }
 }
@@ -590,7 +593,7 @@ async function jumpToFile(index: number): Promise<void> {
 
 function retryViewed(): void {
   if (syncingViewedMarks || loadingReview) return;
-  if (review && viewedPaths !== null && !viewedAccessBlocked && viewedSyncError) {
+  if (review && viewedSyncAvailable && !viewedAccessBlocked && viewedSyncError) {
     // Discard older reads so their snapshots cannot replace the outcome of this retry.
     void syncLocalViewed(review, ++viewEpoch);
     return;
@@ -657,7 +660,7 @@ $effect(() => {
       catalogLoadedAt = null;
       writing = false;
       retryingViewed = false;
-      viewedPaths = null;
+      updateViewedPaths(null, current?.id === previousAccount?.id ? viewedPaths : []);
       writeDenied = null;
       readApprovalRequired = false;
       privateAccessDenied = false;
@@ -925,7 +928,7 @@ export async function refresh(): Promise<void> {
               Retry sync
             </Button>
           </div>
-        {:else if review && files.length && (viewedPaths === null || (localViewed.size && viewedAccessBlocked))}
+        {:else if review && files.length && (!viewedSyncAvailable || (localViewed.size && viewedAccessBlocked))}
           {#if !viewedStorageError}
             <p class="m-0 text-[0.85rem] text-muted" role="status">Saved on this device</p>
           {/if}
