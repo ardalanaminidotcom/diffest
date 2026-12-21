@@ -547,11 +547,12 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     }
     review = opened;
     overview = opened;
-    const sameAccount = account === openingAccount;
+    const sameSession = account === openingAccount;
+    const keepMarks = sameReview && account?.id === openingAccount?.id;
     writeDenied = null;
-    readApprovalRequired = sameAccount && githubOrganizationApprovalRequired(viewedError);
-    updateViewedPaths(sameAccount ? opened.viewed : null, sameAccount && sameReview ? viewedPaths : []);
-    if (sameAccount && account && opened.sessionExpired) onexpired();
+    readApprovalRequired = sameSession && githubOrganizationApprovalRequired(viewedError);
+    updateViewedPaths(sameSession ? opened.viewed : null, keepMarks ? viewedPaths : []);
+    if (sameSession && account && opened.sessionExpired) onexpired();
     lastPublicCheck = Date.now();
     localViewed = new Map();
     outdated = false;
@@ -659,7 +660,7 @@ $effect(() => {
       catalogLoadedAt = null;
       writing = false;
       retryingViewed = false;
-      updateViewedPaths(null);
+      updateViewedPaths(null, current?.id === previousAccount?.id ? viewedPaths : []);
       writeDenied = null;
       readApprovalRequired = false;
       privateAccessDenied = false;
