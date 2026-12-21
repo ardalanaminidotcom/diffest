@@ -88,7 +88,7 @@
     --ui-control-height: 32px;
     --ui-control-radius: 7px;
     --ui-icon-size: 16px;
-    /* On macOS, Tauri adds trafficLightPosition.y to the 14pt native button frame. */
+    /* Keep the native macOS controls in window_controls.rs centered in this row. */
     --ui-title-bar-height: 44px;
     --ui-toolbar-height: 54px;
   }

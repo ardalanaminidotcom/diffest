@@ -2,6 +2,8 @@ mod category_settings;
 mod github;
 mod image_viewer;
 mod markdown_image;
+#[cfg(any(target_os = "macos", test))]
+mod window_controls;
 
 use diffest_core::category_settings::CategorySettings;
 use diffest_core::{
@@ -585,15 +587,29 @@ pub fn run() {
                 format!("window.diffestWindowChrome = '{}';", window_chrome()),
             );
             #[cfg(target_os = "macos")]
-            let window = window
-                .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true);
+            {
+                let main = window
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true)
+                    .build()?;
+                window_controls::center(&main.as_ref().window());
+            }
             #[cfg(not(target_os = "macos"))]
-            let window = window.decorations(false);
-            window.build()?;
+            window.decorations(false).build()?;
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::ScaleFactorChanged { .. }
+                        | tauri::WindowEvent::Focused(true)
+                )
+            {
+                window_controls::center(window);
+            }
             if !matches!(event, tauri::WindowEvent::Destroyed) {
                 return;
             }

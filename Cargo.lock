@@ -845,6 +845,8 @@ dependencies = [
  "diffest-core",
  "keyring",
  "notify",
+ "objc2-app-kit",
+ "objc2-foundation",
  "open",
  "reqwest",
  "rustls",
