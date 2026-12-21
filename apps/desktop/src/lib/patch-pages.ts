@@ -1,40 +1,47 @@
-/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { ChangedFile } from "./revisions.js";
+import type { ChangedFile, PatchPage } from "./revisions.js";
 import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
 import { invoke } from "@tauri-apps/api/core";
 import { fileName } from "./file-details.js";
 
-interface PatchPage {
-  text: string;
-  old: number;
-  new: number;
-  prefix: number | null;
-  continued: boolean;
+async function readPage(file: ChangedFile, page: number): Promise<PatchPage> {
+  const { key, saved, resource } = file.pages ?? {};
+  if (saved?.[page]) return saved[page];
+  return invoke<PatchPage>("read_patch_page", {
+    key,
+    page,
+    ...resource != null && { resource },
+  });
 }
 
-function parseHunks(hunks: string, name: string): FileDiffMetadata {
-  const diff = parsePatchFiles(`--- a/file\n+++ b/file\n${ hunks }`, { throwOnError: true }).at(0)?.files.at(0);
+function parseHunks(hunks: string): FileDiffMetadata {
+  const diff = parsePatchFiles(`--- file\n+++ file\n${ hunks }`, { throwOnError: true }).at(0)?.files.at(0);
   if (!diff?.hunks.length) throw new Error("Cannot display this patch page");
-  return {
+  return diff;
+}
+
+function identify(diff: FileDiffMetadata, file: ChangedFile): FileDiffMetadata {
+  const type = file.status === "A" ? "new" : file.status === "D" ? "deleted" : "change";
+  const result: FileDiffMetadata = {
     ...diff,
-    name,
+    name: fileName(file.path),
+    type: file.previousPath ? "rename-changed" : type,
   };
+  if (file.previousPath) result.prevName = file.previousPath;
+  else delete result.prevName;
+  return result;
 }
 
 // Reserve rows without retaining a separate array of empty lines for every page.
 const placeholders = new Map<number, FileDiffMetadata>();
 
-function pagePlaceholder(rows: number, path: string): FileDiffMetadata {
+function pagePlaceholder(rows: number, file: ChangedFile): FileDiffMetadata {
   const count = 2 ** Math.ceil(Math.log2(Math.max(1, rows)));
   let diff = placeholders.get(count);
   if (!diff) {
-    diff = parseHunks(`@@ -1,${ count } +1,${ count } @@\n${ " \n".repeat(count) }`, "");
+    diff = parseHunks(`@@ -1,${ count } +1,${ count } @@\n${ " \n".repeat(count) }`);
     placeholders.set(count, diff);
   }
-  return {
-    ...diff,
-    name: fileName(path),
-  };
+  return identify(diff, file);
 }
 
 // A page may start or end inside a hunk. Recount only the displayed rows
@@ -83,22 +90,38 @@ function pageHunks(page: PatchPage): string {
   return output;
 }
 
-function plainPage(text: string, path: string): FileDiffMetadata {
-  const lines = text.trimEnd().split("\n");
+function plainPage(text: string, file: ChangedFile): FileDiffMetadata {
+  const lines = text.replace(/\n$/u, "").split("\n");
   const count = lines.length;
-  return parseHunks(`@@ -1,${ count } +1,${ count } @@\n ${ lines.join("\n ") }\n`, fileName(path));
+  return identify(parseHunks(`@@ -1,${ count } +1,${ count } @@\n ${ lines.join("\n ") }\n`), file);
 }
 
 function parsePage(page: PatchPage, file: ChangedFile): FileDiffMetadata {
   const hunks = pageHunks(page);
   if (hunks) {
     try {
-      return parseHunks(hunks, fileName(file.path));
+      const diff = identify(parseHunks(hunks), file);
+      if (!page.new && !page.old && page.prefix == null) return diff;
+
+      // The parser counts everything before this page as unchanged context.
+      // Keep only the actual gap between hunks and retain absolute line numbers.
+      const first = diff.hunks.at(0);
+      if (!first) return diff;
+      const prior = page.text.startsWith("@@ ") ? Math.max(0, page.new - 1) : first.collapsedBefore;
+      const offset = Math.min(first.collapsedBefore, prior);
+      first.collapsedBefore -= offset;
+      diff.splitLineCount -= offset;
+      diff.unifiedLineCount -= offset;
+      for (const hunk of diff.hunks) {
+        hunk.splitLineStart -= offset;
+        hunk.unifiedLineStart -= offset;
+      }
+      return diff;
     } catch {
       // Preserve Git's exact text when Pierre cannot interpret the hunk.
     }
   }
-  return plainPage(page.text, file.path);
+  return plainPage(page.text, file);
 }
 
 // Keep recent raw pages for backscroll. Parsed diffs belong to mounted items only.
@@ -113,10 +136,7 @@ function createPageReader(): (
   return async (file, index, current) => {
     const key = file.pages?.key;
     const id = `${ key }/${ index }`;
-    const page = cache.get(id) ?? await invoke<PatchPage>("read_patch_page", {
-      key,
-      page: index,
-    });
+    const page = cache.get(id) ?? await readPage(file, index);
     if (!current()) return null;
     if (!cache.delete(id)) bytes += page.text.length * bytesPerCharacter;
     cache.set(id, page);
@@ -129,4 +149,4 @@ function createPageReader(): (
   };
 }
 
-export { createPageReader, pagePlaceholder, plainPage };
+export { createPageReader, pagePlaceholder, plainPage, readPage };

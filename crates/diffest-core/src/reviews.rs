@@ -402,9 +402,10 @@ fn matching_review(
             if row.get::<_, u32>(0)? != file.status as u32
                 || row.get::<_, Vec<u8>>(1)? != file.path_bytes()
                 || row.get::<_, Option<Vec<u8>>>(2)?.as_deref() != file.previous_path_bytes()
-                || row.get::<_, String>(3)? != file.patch
-                || row.get::<_, Option<String>>(4)?.as_deref()
-                    != file.pages.as_ref().map(|p| p.key.as_str())
+                || crate::patches::patch_key(
+                    row.get_ref(3)?.as_str()?,
+                    row.get::<_, Option<String>>(4)?.as_deref(),
+                ) != file.patch_key()
             {
                 matches = false;
                 break;

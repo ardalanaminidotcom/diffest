@@ -1565,8 +1565,7 @@ fn worktree_review_keeps_large_staged_and_untracked_diffs_reviewable() {
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());
     git(&main, &["commit", "--allow-empty", "-m", "Initial"]);
-    let content = "ordinary text line
-".repeat(46_000);
+    let content = "ordinary text line\n".repeat(46_000);
     for index in 0..10 {
         let path = format!("file-{index}.txt");
         fs::write(main.join(&path), &content).unwrap();
@@ -2425,4 +2424,24 @@ fn commit_discovery_exposes_paths_before_loading_patches() {
         .unwrap();
     assert_eq!(paths, ["first", "second"]);
     assert!(session.comparison.files[0].patch.contains("+changed"));
+}
+
+#[test]
+fn an_inline_review_matches_the_same_patch_after_paging() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    fs::write(main.join("file.txt"), "added\n".repeat(1_000)).unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-m", "New file"]);
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    app.register_project(&main).unwrap();
+    let mut comparison = app.open_commit(&main, "HEAD").unwrap().comparison;
+    let pages = comparison.files[0].pages.take().unwrap();
+    comparison.files[0].patch = (0..pages.rows.len())
+        .map(|page| pages.read(page).unwrap().text)
+        .collect();
+    let id = app.save_commit_review(&main, &comparison).unwrap();
+    let paged = app.open_commit(&main, "HEAD").unwrap().comparison;
+    let matched = app.find_commit_review(&main, &paged).unwrap().unwrap();
+    assert_eq!(matched.summary.id, id);
 }

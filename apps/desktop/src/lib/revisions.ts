@@ -75,6 +75,14 @@ interface LongLine {
   prefix: string;
 }
 
+interface PatchPage {
+  text: string;
+  old: number;
+  new: number;
+  prefix: number | null;
+  continued: boolean;
+}
+
 interface ChangedFile {
   status: string;
   path: string;
@@ -83,6 +91,8 @@ interface ChangedFile {
   previousPathBytes?: number[];
   patch: string;
   pages?: {
+    resource?: number;
+    saved?: PatchPage[];
     key: string;
     rows: number[];
     longLines?: LongLine[];
@@ -211,6 +221,7 @@ export type {
   ComparisonUpdate,
   DiffLayout,
   LongLine,
+  PatchPage,
   Project,
   Registration,
   ReviewRetention,

@@ -1,5 +1,6 @@
 import type { GitHubProject, GitHubReview, GitHubRevision } from "./github.js";
-import type { DiffLayout } from "./revisions.js";
+import type { DiffLayout, PatchPage } from "./revisions.js";
+import { invoke } from "@tauri-apps/api/core";
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 interface ReviewPosition {
@@ -89,7 +90,7 @@ function savedSnapshot(project: GitHubProject): GitHubReview | null {
   return read(`${ sessionKey(project) }${ snapshotSuffix }`, isSnapshot);
 }
 
-function savePull(project: GitHubProject, review: GitHubReview): void {
+async function savePull(project: GitHubProject, review: GitHubReview, current: () => boolean): Promise<void> {
   const key = sessionKey(project);
   save(key, {
     number  : review.number,
@@ -99,13 +100,35 @@ function savePull(project: GitHubProject, review: GitHubReview): void {
     const storage = globalThis.localStorage;
     const snapshotKey = `${ key }${ snapshotSuffix }`;
 
-    // Page references live only for this process. Reopen the pinned pair on restart.
-    if (review.files.some(file => file.pages)) {
-      storage.removeItem(snapshotKey);
-      return;
+    // The resource belongs to this webview. Save self-contained pages only
+    // when the original patch fits the existing offline snapshot budget.
+    const { pageResource, ...data } = review;
+    if (pageResource != null) {
+      const pages = await invoke<Partial<Record<string, PatchPage[]>> | null>("github_snapshot_pages", {
+        resource: pageResource,
+      });
+      if (!current()) return;
+      if (!pages) {
+        storage.removeItem(snapshotKey);
+        return;
+      }
+      data.files = review.files.map((file) => {
+        if (!file.pages) return file;
+        const saved = pages[file.pages.key];
+        if (saved?.length !== file.pages.rows.length) throw new Error("Incomplete pull request snapshot");
+        const copy = {
+          ...file.pages,
+          saved,
+        };
+        delete copy.resource;
+        return {
+          ...file,
+          pages: copy,
+        };
+      });
     }
     const snapshot = JSON.stringify({
-      ...review,
+      ...data,
       descriptionHtml: null,
       sessionExpired : false,
       viewed         : null,

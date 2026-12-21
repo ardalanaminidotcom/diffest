@@ -1,18 +1,17 @@
 <script lang="ts">
-import type { DiffLayout, LongLine } from "./revisions.js";
-import { invoke } from "@tauri-apps/api/core";
+import type { ChangedFile, DiffLayout, LongLine } from "./revisions.js";
 import { onMount, tick } from "svelte";
+import { readPage } from "./patch-pages.js";
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 interface Properties {
   line: LongLine;
-  path: string;
-  patchKey: string;
+  file: ChangedFile;
   layout: DiffLayout;
 }
 /* eslint-enable @stylistic/key-spacing */
 
-const { line, path, patchKey, layout }: Properties = $props();
+const { line, file, layout }: Properties = $props();
 const added = $derived(line.prefix === "+");
 const removed = $derived(line.prefix === "-");
 let viewport: HTMLElement;
@@ -22,10 +21,7 @@ let message = $state("");
 let reading = false;
 
 async function read(index: number): Promise<string> {
-  const { text } = await invoke<{ text: string; }>("read_patch_page", {
-    key : patchKey,
-    page: line.start + index,
-  });
+  const { text } = await readPage(file, line.start + index);
   return (index === 0 ? text.slice(1) : text).replace(/\r?\n$/u, "");
 }
 
@@ -81,7 +77,7 @@ onMount(() => {
   <span class="min-w-16 px-2 text-end text-muted select-none">{line.number} {line.prefix}</span>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling along the line.) -->
   <div bind:this={viewport} class="min-w-0 flex-1 overflow-x-auto whitespace-pre [overflow-anchor:none]"
-    role="region" aria-label={`Line ${ line.number } of ${ path }`} tabindex="0" onscroll={() => void update()}>
+    role="region" aria-label={`Line ${ line.number } of ${ file.path }`} tabindex="0" onscroll={() => void update()}>
     {#each fragments as fragment, index (start + index)}<span>{fragment}</span>{/each}
   </div>
 </div>

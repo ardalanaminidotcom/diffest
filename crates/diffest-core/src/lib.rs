@@ -38,7 +38,6 @@ pub struct Application {
     active_review: Mutex<Option<i64>>,
     active_snapshot: Mutex<Option<Arc<ActiveSnapshot>>>,
     patches: patches::ActivePatches,
-    pull_patches: patches::ActivePatches,
     commit_history: Mutex<Option<commit_history::CommitHistory>>,
 }
 
@@ -238,7 +237,6 @@ impl Application {
             active_review: Default::default(),
             active_snapshot: Default::default(),
             patches: Default::default(),
-            pull_patches: Default::default(),
             commit_history: Default::default(),
         }
     }

@@ -83,12 +83,31 @@ impl PatchPages {
         Ok((bytes, page.cursor))
     }
 
+    pub(crate) fn hash_into(&self, hash: &mut Sha256) -> Result<(), String> {
+        for page in 0..self.rows.len() {
+            let (bytes, _) = self.bytes(page).map_err(|error| error.to_string())?;
+            hash.update(bytes);
+        }
+        Ok(())
+    }
+
     pub fn read(&self, index: usize) -> Result<PatchPage, String> {
         let (bytes, cursor) = self.bytes(index).map_err(|e| e.to_string())?;
         Ok(PatchPage {
             text: String::from_utf8_lossy(&bytes).into_owned(),
             cursor,
         })
+    }
+}
+
+pub(crate) fn patch_key(inline: &str, key: Option<&str>) -> String {
+    key.map(str::to_owned)
+        .unwrap_or_else(|| format!("{:x}", Sha256::digest(inline)))
+}
+
+impl ChangedFile {
+    pub(crate) fn patch_key(&self) -> String {
+        patch_key(&self.patch, self.pages.as_ref().map(|p| p.key.as_str()))
     }
 }
 
@@ -106,23 +125,11 @@ impl Application {
     }
 
     pub fn read_patch_page(&self, key: &str, page: usize) -> Result<PatchPage, String> {
-        for cache in [&self.patches, &self.pull_patches] {
-            if let Some(pages) = cache.lock().map_err(|e| e.to_string())?.get(key) {
-                return pages.read(page);
-            }
-        }
-        Err("This review has changed. Reopen it to continue.".into())
-    }
-
-    pub fn publish_pull_patches<'a>(
-        &self,
-        pages: impl Iterator<Item = &'a PatchPages>,
-    ) -> Result<(), String> {
-        let pages = pages
-            .map(|pages| (pages.key.clone(), pages.clone()))
-            .collect();
-        *self.pull_patches.lock().map_err(|e| e.to_string())? = pages;
-        Ok(())
+        let index = self.patches.lock().map_err(|e| e.to_string())?;
+        let pages = index
+            .get(key)
+            .ok_or_else(|| "This review has changed. Reopen it to continue.".to_owned())?;
+        pages.read(page)
     }
 
     pub fn active_pages(&self, key: &str) -> Result<PatchPages, String> {
@@ -286,11 +293,6 @@ impl PatchStore {
         pages.push(self.append(&bytes, start)?);
         summary.rows.push(rows);
         summary.key = format!("{:x}", hash.finalize());
-        // For a single page the original bytes are still available to the
-        // worktree fingerprint, regardless of earlier files' inline sizes.
-        if pages.len() == 1 {
-            header = bytes;
-        }
         summary.source = Some(Arc::new(Source {
             storage: self.storage.clone().unwrap(),
             pages,

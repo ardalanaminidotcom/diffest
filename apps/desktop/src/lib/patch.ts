@@ -36,7 +36,7 @@ function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): Rev
       modes,
       item   : {
         type    : "diff",
-        fileDiff: pagePlaceholder(file.pages.rows[0] ?? 1, path),
+        fileDiff: pagePlaceholder(file.pages.rows[0] ?? 1, file),
       },
     };
   }

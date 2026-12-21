@@ -5,7 +5,7 @@ import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import externalLink from "@iconify-icons/lucide/external-link";
 import loaderCircle from "@iconify-icons/lucide/loader-circle";
-import { invoke } from "@tauri-apps/api/core";
+import { Resource, invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type Categorization, type FileCategory, type FileSidebarLayout, groupFiles } from "./category-settings.js";
 import { reviewFileOrder, samePaths } from "./file-hierarchy.js";
@@ -501,6 +501,10 @@ async function syncViewed(retry = false): Promise<void> {
   }
 }
 
+function releasePages(current: GitHubReview | null): void {
+  if (current?.pageResource != null) void new Resource(current.pageResource).close();
+}
+
 async function openPull(next: number, expected: GitHubRevision | null = null): Promise<void> {
   if (needsPrivateAccess) return;
   restoringRevision = expected;
@@ -509,6 +513,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     overview = null;
     panel = "overview";
     openedDiff = false;
+    releasePages(review);
     review = null;
     updateViewedPaths(null);
     localViewed = new Map();
@@ -534,8 +539,12 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
       number: next,
     });
     const { syncError: viewedError, ...opened } = response;
-    if (disposed || request !== reviewRequest) return;
+    if (disposed || request !== reviewRequest) {
+      releasePages(opened);
+      return;
+    }
     if (expected && !sameGitHubRevision(expected, opened.revision)) {
+      releasePages(opened);
       needsLatest = true;
       return;
     }
@@ -545,6 +554,11 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     if (!sameReview) {
       selected = 0;
       activeDiffFile = 0;
+    }
+    releasePages(review);
+    for (const file of opened.files) {
+      if (!file.pages || opened.pageResource == null) continue;
+      file.pages.resource = opened.pageResource;
     }
     review = opened;
     overview = opened;
@@ -557,7 +571,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     lastPublicCheck = Date.now();
     localViewed = new Map();
     outdated = false;
-    savePull(project, opened);
+    void savePull(project, opened, () => !disposed && review === opened && account === openingAccount);
     loadLocalMarks();
   } catch (error) {
     if (disposed || request !== reviewRequest) return;
@@ -730,6 +744,7 @@ onMount(() => {
   const timer = globalThis.setInterval(() => void syncViewed(), keepAliveMs);
   return () => {
     disposed = true;
+    releasePages(review);
     globalThis.clearInterval(timer);
     globalThis.clearTimeout(searchTimer);
   };

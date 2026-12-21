@@ -827,14 +827,10 @@ fn same_snapshot(first: &Comparison, second: &Comparison) -> bool {
 }
 
 fn file_identity(file: &crate::ChangedFile) -> (char, &[u8], Option<&[u8]>, String) {
-    use sha2::{Digest, Sha256};
     (
         file.status,
         file.path_bytes(),
         file.previous_path_bytes(),
-        file.pages.as_ref().map_or_else(
-            || format!("{:x}", Sha256::digest(&file.patch)),
-            |p| p.key.clone(),
-        ),
+        file.patch_key(),
     )
 }

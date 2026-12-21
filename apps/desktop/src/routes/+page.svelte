@@ -911,9 +911,12 @@ function restoreReviewView(saved: ReviewSession): void {
   reviewRestoreIncomplete = false;
 }
 
+type ComparisonInput = { commit: string; } | ReviewSelection & { refresh?: boolean; };
+
 // Git emits the complete path list before the hunks. Only show this intermediate
 // state for slower reviews, keeping file navigation available while indexing.
-async function openComparison(command: string, input: Record<string, unknown>, preserve: boolean): Promise<void> {
+async function openComparison(input: ComparisonInput, preserve: boolean): Promise<void> {
+  const command = "commit" in input ? "open_commit" : "compare_revisions";
   const delay = 120;
   let active = true;
   let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
@@ -930,6 +933,7 @@ async function openComparison(command: string, input: Record<string, unknown>, p
   });
   try {
     const session = await invoke<ComparisonSession>(command, {
+      checkout: activeCheckout,
       ...input,
       onPaths,
     });
@@ -953,11 +957,10 @@ async function openComparison(command: string, input: Record<string, unknown>, p
 async function displayRange(next: ReviewSelection, refresh = false): Promise<void> {
   if (next.base && next.target) {
     const selection = refresh && openReviewState?.kind === "comparison" ? openReviewState.selection : null;
-    await openComparison("compare_revisions", {
-      checkout: activeCheckout,
-      base    : selection?.base ?? next.base,
-      target  : selection?.target ?? next.target,
-      mode    : next.mode,
+    await openComparison({
+      base  : selection?.base ?? next.base,
+      target: selection?.target ?? next.target,
+      mode  : next.mode,
       ...refresh ? { refresh: true } : {},
     }, refresh);
   }
@@ -970,12 +973,7 @@ async function displayRange(next: ReviewSelection, refresh = false): Promise<voi
 }
 
 async function displayCommit(commit: string): Promise<void> {
-  if (commit) {
-    await openComparison("open_commit", {
-      checkout: activeCheckout,
-      commit,
-    }, commit === selectedCommit);
-  }
+  if (commit) await openComparison({ commit }, commit === selectedCommit);
   selectedCommit = commit;
   const saved = savedReviewToRestore();
   if (saved && (!saved.commit || saved.commit === commit)) restoreReviewView(saved);

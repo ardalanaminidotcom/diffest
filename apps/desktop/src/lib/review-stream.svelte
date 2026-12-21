@@ -45,6 +45,7 @@ interface VersionedItem {
   item: CodeViewItem<undefined>;
   data: ReviewPatch;
   contextKey: string;
+  requestedPage: boolean;
   requestedContext: boolean;
   page: number;
   owner: string;
@@ -203,7 +204,7 @@ function itemFor(entry: ReviewEntry, page = 0, line?: LongLine): CodeViewItem<un
   } else if (page && file.pages) {
     content = {
       type    : "diff",
-      fileDiff: pagePlaceholder(file.pages.rows[page], file.path),
+      fileDiff: pagePlaceholder(file.pages.rows[page], file),
     };
   }
   const identity = {
@@ -233,6 +234,7 @@ function itemFor(entry: ReviewEntry, page = 0, line?: LongLine): CodeViewItem<un
     item,
     data,
     contextKey,
+    requestedPage: false,
     requestedContext: sameFile && !file.pages && previous.requestedContext,
     page,
     owner: entry.id,
@@ -240,43 +242,6 @@ function itemFor(entry: ReviewEntry, page = 0, line?: LongLine): CodeViewItem<un
     empty,
   });
   return item;
-}
-
-// CodeView mounts the viewport and an overscan region. Keep only those
-// pages parsed, and discard late reads when the user jumps or switches reviews.
-async function loadPage(current: VersionedItem, file: ChangedFile): Promise<void> {
-  const { item } = current;
-  if (item.type !== "diff" || item.collapsed || current.requestedContext) return;
-  current.requestedContext = true;
-  const visible = (): boolean => itemsById.get(item.id) === current && current.requestedContext;
-  const fileDiff = await readPatchPage(file, current.page, visible)
-    .catch((error: unknown) => plainPage(`Cannot read this part of the diff. ${ String(error) }`, file.path));
-  if (!viewer || !fileDiff || !visible()) return;
-  current.item = {
-    ...item,
-    fileDiff,
-    version: (item.version ?? 0) + 1,
-  };
-  viewer.updateItem(current.item);
-}
-
-function releasePage(current: VersionedItem, file: ChangedFile): void {
-  const { item, page } = current;
-  if (item.type !== "diff" || !file.pages || !current.requestedContext) return;
-  const fileDiff = pagePlaceholder(file.pages.rows[page], file.path);
-  const placeholder = {
-    ...current,
-    requestedContext: false,
-    item            : {
-      ...item,
-      fileDiff,
-      version: (item.version ?? 0) + 1,
-    },
-  };
-  itemsById.set(item.id, placeholder);
-  globalThis.queueMicrotask(() => {
-    if (itemsById.get(item.id) === placeholder && !placeholder.requestedContext) viewer?.updateItem(placeholder.item);
-  });
 }
 
 async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
@@ -316,6 +281,45 @@ async function loadDiffContext(item: CodeViewItem<undefined>): Promise<void> {
     if (latest?.contextKey === current.contextKey && latest.item.type === "diff"
       && latest.item.fileDiff === fileDiff) latest.requestedContext = false;
   }
+}
+
+// CodeView mounts the viewport and an overscan region. Keep only those
+// pages parsed, and discard late reads when the user jumps or switches reviews.
+async function loadPage(current: VersionedItem, file: ChangedFile): Promise<void> {
+  const { item } = current;
+  if (item.type !== "diff" || item.collapsed || current.requestedPage) return;
+  current.requestedPage = true;
+  const visible = (): boolean => itemsById.get(item.id) === current && current.requestedPage;
+  const fileDiff = await readPatchPage(file, current.page, visible)
+    .catch((error: unknown) => plainPage(`Cannot read this part of the diff. ${ String(error) }`, file));
+  if (!viewer || !fileDiff || !visible()) return;
+  current.item = {
+    ...item,
+    fileDiff,
+    version: (item.version ?? 0) + 1,
+  };
+  viewer.updateItem(current.item);
+  if (file.pages?.rows.length === 1) void loadDiffContext(current.item);
+}
+
+function releasePage(current: VersionedItem, file: ChangedFile): void {
+  const { item, page } = current;
+  if (item.type !== "diff" || !file.pages || !current.requestedPage) return;
+  const fileDiff = pagePlaceholder(file.pages.rows[page], file);
+  const placeholder = {
+    ...current,
+    requestedPage: false,
+    requestedContext: false,
+    item            : {
+      ...item,
+      fileDiff,
+      version: (item.version ?? 0) + 1,
+    },
+  };
+  itemsById.set(item.id, placeholder);
+  globalThis.queueMicrotask(() => {
+    if (itemsById.get(item.id) === placeholder && !placeholder.requestedPage) viewer?.updateItem(placeholder.item);
+  });
 }
 
 function mountControls(host: HTMLElement, initial: ReviewEntry): void {
@@ -498,8 +502,7 @@ onMount(() => {
             target: slots.body,
             props : {
               line    : current.line,
-              path    : entry.file.path,
-              patchKey: entry.file.pages.key,
+              file: entry.file,
               get layout() {
                 return layout;
               },

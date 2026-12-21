@@ -39,7 +39,18 @@ it("keeps the target diff for a symlink with an image extension", () => {
   });
 });
 
+const closeResource = vi.hoisted(() => vi.fn());
+
 vi.mock("@tauri-apps/api/core", () => ({
+  Resource: class MockResource {
+
+    public constructor(private readonly id: number) {}
+
+    public async close(): Promise<void> {
+      closeResource(this.id);
+    }
+
+  },
   invoke : vi.fn(),
   Channel: class MockChannel {
 
@@ -757,7 +768,7 @@ it("reuses a PR image when scrolling away and back without a checkout", async ()
   expect(element(target, "#pr-diff-panel").textContent).not.toContain("unavailable from GitHub");
 });
 
-it("expands omitted PR context when GitHub returns a patch without its final newline", async () => {
+it.each([false, true])("expands PR context without a final newline (paged=%s)", async (paged) => {
   const path = "workspace-brand.svelte";
   const before = [
     "<script>",
@@ -789,6 +800,28 @@ it("expands omitted PR context when GitHub returns a patch without its final new
     deletions: 2,
   };
   revisionCommands.mockResolvedValue([]);
+  const patch = {
+    text: file.patch,
+    old : 0,
+    new : 0,
+  };
+  const pageResource = 123;
+  const pagedFile = {
+    ...file,
+    patch: "",
+    pages: {
+      key    : "example",
+      rows   : [5],
+      added  : 1,
+      removed: 1,
+    },
+  };
+  if (paged) {
+    revisionCommands.mockImplementation(async (command) => {
+      if (command === "read_patch_page") return patch;
+      return [];
+    });
+  }
   const context = Promise.withResolvers<unknown>();
   githubCommands.mockImplementation(async (command, parameters) => {
     if (command === "github_session") return githubAccount;
@@ -797,10 +830,12 @@ it("expands omitted PR context when GitHub returns a patch without its final new
     if (command === "github_open_pull") {
       return {
         ...githubReview,
-        files       : [file, truncated],
+        ...paged && { pageResource },
+        files       : [paged ? pagedFile : file, truncated],
         changedFiles: 2,
       };
     }
+    if (command === "github_snapshot_pages") return { example: [patch] };
     if (command === "github_read_file" && parameters.text) return context.promise;
     return null;
   });
@@ -811,6 +846,18 @@ it("expands omitted PR context when GitHub returns a patch without its final new
   diffTab.click();
   await vi.waitFor(() => expect(displayedPatch(target)).toContain("<strong>{name}</strong>"));
   expect(displayedPatch(target)).not.toContain("import desktopPackage");
+  if (paged) {
+    expect(revisionCommands).toHaveBeenCalledWith("read_patch_page", {
+      resource: pageResource,
+      key     : "example",
+      page    : 0,
+    });
+    const key = Object.keys(globalThis.localStorage).find(name => name.endsWith("/diff"));
+    const snapshot = globalThis.localStorage.getItem(key ?? "");
+    expect(snapshot).toContain("<strong>{name}</strong>");
+    expect(snapshot).not.toContain("pageResource");
+    expect(snapshot).not.toContain('"resource"');
+  }
   context.resolve({
     before: {
       path,
@@ -1533,9 +1580,12 @@ it("ignores stale pull request results after changing pull requests, repositorie
   await chooseGitHubPull(target, githubPull.number);
   await chooseGitHubPull(target, anotherPull.number);
   await vi.waitFor(() => expect(target.textContent).toContain("Current work"));
-  first.resolve(githubReview);
-  await first.promise;
-  flushSync();
+  const staleResource = 912;
+  first.resolve({
+    ...githubReview,
+    pageResource: staleResource,
+  });
+  await vi.waitFor(() => expect(closeResource).toHaveBeenCalledWith(staleResource));
   expect(target.textContent).not.toContain(githubReview.description);
 
   await chooseGitHubPull(target, githubPull.number);
@@ -5870,6 +5920,8 @@ it("streams a paged patch when visible and keeps one review control for the file
     expect(displayedPatch(target, "#file-review-0")).toContain("first");
     expect(diffPanes(target).some(pane => pane.textContent.includes("last"))).toBe(true);
   });
+  expect(diffPanes(target).some(pane => pane.textContent.includes("unmodified lines"))).toBe(false);
+  expect(element(target, "#file-review-0").shadowRoot?.textContent).not.toContain("a/file");
   expect(target.querySelectorAll("[aria-label='Reviewed: large.txt']")).toHaveLength(1);
   expect(element(target, "#file-review-0").textContent).toContain("+4");
   element(target, "#file-review-0 h2 button").click();
@@ -5922,4 +5974,34 @@ it("shows a multi-page line once and reads more text as it scrolls horizontally"
   row.dispatchEvent(new Event("scroll"));
   await vi.waitFor(() => expect(row.textContent).toContain("middleend"));
   expect(target.querySelectorAll("[aria-label='Reviewed: wide.txt']")).toHaveLength(1);
+});
+
+it("keeps a file selected while the rest of the comparison is being indexed", async () => {
+  const opening = Promise.withResolvers<unknown>();
+  const paths = ["first.txt", "second.txt"];
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValueOnce(revisions)
+    .mockImplementationOnce(async (command: string, input: { onPaths: Channel<string[]>; }) => {
+      expect(command).toBe("compare_revisions");
+      input.onPaths.onmessage(paths);
+      return opening.promise;
+    });
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow)).then(row => row.click());
+  await vi.waitFor(() => element(target, "#base"));
+  await chooseBase(target, "refs/heads/main");
+  const second = await vi.waitFor(() => sidebarRow(target, "[title='second.txt']"));
+  second.click();
+  await vi.waitFor(() => expect(target.textContent).toContain("Loading diff for second.txt"));
+  opening.resolve({
+    files: paths.map(path => ({
+      status      : "A",
+      path,
+      previousPath: null,
+      patch       : "@@ -0,0 +1 @@\n+added\n",
+    })),
+  });
+  await vi.waitFor(() => {
+    expect(displayedPatch(target, "#file-review-1")).toContain("added");
+    expect(sidebarRow(target, "[aria-selected=true]").title).toBe("second.txt");
+  });
 });

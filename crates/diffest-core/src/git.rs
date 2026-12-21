@@ -80,7 +80,10 @@ fn git_with_storage(
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     // Review patches use the streaming reader below. Do not truncate path lists
     // or the index records needed to verify a staging operation.
-    let listing = args.contains(&"ls-files");
+    let listing = matches!(
+        args,
+        ["ls-files", ..] | ["--literal-pathspecs", "ls-files", ..]
+    );
     run_git(
         directory,
         args,
@@ -820,6 +823,7 @@ pub(crate) fn compare_commits(
         Some(on_paths),
         |raw| {
             files.push(raw.file());
+            Ok(())
         },
     )?;
     Ok(files)
@@ -949,9 +953,10 @@ pub(crate) fn uncommitted_patches_for(
             &mut store,
             None::<fn(Vec<String>)>,
             |raw| {
-                if !conflicts.contains_key(raw.path) {
-                    patches.push(raw.worktree_patch(side));
+                if !conflicts.contains_key(raw.record.path) {
+                    patches.push(raw.worktree_patch(side)?);
                 }
+                Ok(())
             },
         )?;
     }
@@ -1020,7 +1025,8 @@ pub(crate) fn uncommitted_patches_for(
             &mut store,
             None::<fn(Vec<String>)>,
             |raw| {
-                patches.push(raw.worktree_patch(PatchSide::Unstaged));
+                patches.push(raw.worktree_patch(PatchSide::Unstaged)?);
+                Ok(())
             },
         )?;
     }
@@ -1068,7 +1074,7 @@ pub(crate) fn uncommitted_patches_for(
             reviewed: false,
         };
         patch.file.pages = pages;
-        patch.fingerprint = fingerprint(&patch, &stages, &output);
+        patch.fingerprint = fingerprint(&patch, &stages, &output)?;
         patches.push(patch);
     }
     Ok(patches)
@@ -1236,7 +1242,7 @@ pub(crate) fn display_path(path: &[u8]) -> String {
     label
 }
 
-fn fingerprint(patch: &WorktreePatch, extra: &[&[u8]], diff: &[u8]) -> String {
+fn fingerprint(patch: &WorktreePatch, extra: &[&[u8]], diff: &[u8]) -> Result<String, String> {
     let mut hash = Sha256::new();
     hash.update([patch.side as u8, patch.file.status as u8]);
     for field in [
@@ -1260,21 +1266,24 @@ fn fingerprint(patch: &WorktreePatch, extra: &[&[u8]], diff: &[u8]) -> String {
         hash.update(field);
         hash.update([0]);
     }
-    if let Some(pages) = &patch.file.pages
-        && pages.rows.len() > 1
-    {
-        hash.update(pages.key.as_bytes());
+    // Existing marks include Git's exact bytes, independent of how we store them.
+    if let Some(pages) = &patch.file.pages {
+        pages.hash_into(&mut hash)?;
     } else {
         hash.update(diff);
     }
-    format!("{:x}", hash.finalize())
+    Ok(format!("{:x}", hash.finalize()))
 }
 
-struct RawPatch<'a> {
+struct RawRecord<'a> {
     header: &'a str,
     status: char,
     path: &'a [u8],
     previous_path: Option<&'a [u8]>,
+}
+
+struct RawPatch<'a> {
+    record: RawRecord<'a>,
     patch: &'a [u8],
     pages: Option<PatchPages>,
 }
@@ -1291,13 +1300,22 @@ impl RawPatch<'_> {
         } else {
             text.into_owned()
         };
-        let mut file = ChangedFile::new(self.status, self.path, self.previous_path, patch);
+        let mut file = ChangedFile::new(
+            self.record.status,
+            self.record.path,
+            self.record.previous_path,
+            patch,
+        );
         file.pages = self.pages;
         file
     }
 
-    fn worktree_patch(self, side: PatchSide) -> WorktreePatch {
-        let mut fields = self.header.trim_start_matches(':').split_whitespace();
+    fn worktree_patch(self, side: PatchSide) -> Result<WorktreePatch, String> {
+        let mut fields = self
+            .record
+            .header
+            .trim_start_matches(':')
+            .split_whitespace();
         let [old_mode, new_mode, old_id, new_id] =
             std::array::from_fn(|_| fields.next().unwrap_or_default());
         let before = version(old_mode, old_id);
@@ -1327,8 +1345,8 @@ impl RawPatch<'_> {
             after,
             reviewed: false,
         };
-        patch.fingerprint = fingerprint(&patch, &[], diff);
-        patch
+        patch.fingerprint = fingerprint(&patch, &[], diff)?;
+        Ok(patch)
     }
 }
 
@@ -1347,7 +1365,7 @@ fn stream_patches(
     objects: Option<&ReviewObjects>,
     store: &mut PatchStore,
     on_paths: Option<impl FnOnce(Vec<String>)>,
-    mut emit: impl FnMut(RawPatch<'_>),
+    mut emit: impl FnMut(RawPatch<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     run_git(
         checkout,
@@ -1392,33 +1410,35 @@ fn stream_patches(
                 } else {
                     (None, first)
                 };
-                changes.push((header, status, previous_path, path));
+                changes.push(RawRecord {
+                    header,
+                    status,
+                    previous_path,
+                    path,
+                });
             }
             if let Some(send) = on_paths {
                 send(
                     changes
                         .iter()
-                        .map(|change| display_path(change.3))
+                        .map(|change| display_path(change.path))
                         .collect(),
                 );
             }
             let mut line = Vec::new();
-            for (header, status, previous_path, path) in changes {
+            for record in changes {
                 let (bytes, pages) = store
                     .read(
                         &mut input,
                         &mut line,
-                        Some(if status == 'T' { 2 } else { 1 }),
+                        Some(if record.status == 'T' { 2 } else { 1 }),
                     )
                     .map_err(|error| error.to_string())?;
                 emit(RawPatch {
-                    header,
-                    status,
-                    path,
-                    previous_path,
+                    record,
                     patch: &bytes,
                     pages,
-                });
+                })?;
             }
             if !line.is_empty() {
                 return Err(invalid.into());
@@ -1434,6 +1454,23 @@ fn stream_patches(
 mod tests {
     use super::git;
     use std::process::Command;
+
+    #[test]
+    fn paging_keeps_the_original_worktree_fingerprint() {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "--quiet"]).unwrap();
+        std::fs::write(repo.path().join("some.txt"), "added\n".repeat(600)).unwrap();
+        git(repo.path(), &["add", "some.txt"]).unwrap();
+        let mut patch = super::uncommitted_patches(repo.path()).unwrap().remove(0);
+        let pages = patch.file.pages.take().unwrap();
+        let original: String = (0..pages.rows.len())
+            .map(|page| pages.read(page).unwrap().text)
+            .collect();
+        assert_eq!(
+            super::fingerprint(&patch, &[], original.as_bytes()).unwrap(),
+            patch.fingerprint
+        );
+    }
 
     #[test]
     fn git_commands_disable_the_repository_fsmonitor_setting() {

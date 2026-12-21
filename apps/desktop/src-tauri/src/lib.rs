@@ -280,6 +280,20 @@ async fn commit_history_page(
     .map_err(|error| format!("Cannot read commit history: {error}"))?
 }
 
+async fn review_checkout<T: Send + 'static>(
+    handle: AppHandle,
+    checkout: PathBuf,
+    review: impl FnOnce(&Application, &std::path::Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<Application>();
+        let checkout = app.require_registered_checkout(&checkout, false)?;
+        review(&app, &checkout)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn compare_revisions(
     handle: AppHandle,
@@ -290,11 +304,9 @@ async fn compare_revisions(
     refresh: Option<bool>,
     on_paths: Channel<Vec<String>>,
 ) -> Result<ComparisonSession, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let app = handle.state::<Application>();
-        let checkout = app.require_registered_checkout(&checkout, false)?;
+    review_checkout(handle, checkout, move |app, checkout| {
         app.open_comparison_with_paths(
-            &checkout,
+            checkout,
             &base,
             &target,
             mode,
@@ -305,7 +317,6 @@ async fn compare_revisions(
         )
     })
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -315,23 +326,29 @@ async fn open_commit(
     commit: String,
     on_paths: Channel<Vec<String>>,
 ) -> Result<ComparisonSession, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let app = handle.state::<Application>();
-        let checkout = app.require_registered_checkout(&checkout, false)?;
-        app.open_commit_with_paths(&checkout, &commit, |paths| {
+    review_checkout(handle, checkout, move |app, checkout| {
+        app.open_commit_with_paths(checkout, &commit, |paths| {
             let _ = on_paths.send(paths);
         })
     })
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 async fn read_patch_page(
+    webview: tauri::Webview,
+    resource: Option<tauri::ResourceId>,
     app: State<'_, Application>,
     key: String,
     page: usize,
 ) -> Result<diffest_core::PatchPage, String> {
+    if let Some(id) = resource {
+        let pages = webview
+            .resources_table()
+            .get::<github::pulls::PullPages>(id)
+            .map_err(|error| error.to_string())?;
+        return pages.read(&key, page);
+    }
     app.read_patch_page(&key, page)
 }
 
@@ -345,19 +362,16 @@ async fn start_commit_review(
     file_index: Option<usize>,
     file_indices: Option<Vec<usize>>,
 ) -> Result<CommitReviewProgress, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let app = handle.state::<Application>();
-        let checkout = app.require_registered_checkout(&checkout, false)?;
+    review_checkout(handle, checkout, move |app, checkout| {
         let indices = review_items(file_index, file_indices)?;
         for file in &mut comparison.files {
             if let Some(pages) = &file.pages {
                 file.pages = Some(app.active_pages(&pages.key)?);
             }
         }
-        app.start_comparison_review_with_files(&checkout, &selection, &comparison, layout, &indices)
+        app.start_comparison_review_with_files(checkout, &selection, &comparison, layout, &indices)
     })
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -409,13 +423,10 @@ async fn open_worktree_review(
     handle: AppHandle,
     checkout: PathBuf,
 ) -> Result<Vec<WorktreePatch>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let app = handle.state::<Application>();
-        let checkout = app.require_registered_checkout(&checkout, false)?;
-        app.open_worktree_review(&checkout)
+    review_checkout(handle, checkout, move |app, checkout| {
+        app.open_worktree_review(checkout)
     })
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -441,18 +452,15 @@ async fn set_worktree_patch_reviewed(
     fingerprints: Option<Vec<String>>,
     reviewed: bool,
 ) -> Result<Vec<WorktreePatch>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let app = handle.state::<Application>();
-        let checkout = app.require_registered_checkout(&checkout, false)?;
+    review_checkout(handle, checkout, move |app, checkout| {
         let fingerprints = review_items(fingerprint, fingerprints)?;
         app.set_worktree_patches_reviewed(
-            &checkout,
+            checkout,
             fingerprints.iter().map(String::as_str),
             reviewed,
         )
     })
     .await
-    .map_err(|error| error.to_string())?
 }
 
 fn review_items<T>(single: Option<T>, multiple: Option<Vec<T>>) -> Result<Vec<T>, String> {
@@ -469,13 +477,10 @@ async fn stage_worktree_patch(
     checkout: PathBuf,
     fingerprint: String,
 ) -> Result<StageWorktreePatchResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let app = handle.state::<Application>();
-        let checkout = app.require_registered_checkout(&checkout, false)?;
-        app.stage_worktree_patch(&checkout, &fingerprint)
+    review_checkout(handle, checkout, move |app, checkout| {
+        app.stage_worktree_patch(checkout, &fingerprint)
     })
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -637,6 +642,7 @@ pub fn run() {
             github::github_project_repository,
             github::pulls::github_pulls,
             github::pulls::github_open_pull,
+            github::pulls::github_snapshot_pages,
             github::pulls::file_contents::github_read_file,
             github::pulls::file_contents::github_open_image_viewer,
             github::pulls::github_viewed,
