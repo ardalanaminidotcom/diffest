@@ -2174,6 +2174,50 @@ it("fetches from the working checkout when the preferred checkout is unavailable
   }));
 });
 
+it("returns control to the PR review while a Settings animation is still pending", async () => {
+  const target = await openPullOverview(githubReview);
+  const gear = element(target, "#projects button[title=Settings]");
+  const toggle = element(target, "button[aria-controls=projects]");
+  gear.click();
+  const settings = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
+  const dismiss = element(target, "button[aria-label='Dismiss settings']");
+  const duration = 150;
+  const animation = settings.animate({ opacity: [1, 0] }, duration);
+  animation.pause();
+  onTestFinished(() => animation.finish());
+
+  githubButton(settings, "Return to review").click();
+  await tick();
+  expect(element(target, "main:has(#projects)").inert).toBe(false);
+  expect(settings.inert).toBe(true);
+  expect(dismiss.closest("[inert]")).not.toBeNull();
+  await vi.waitFor(() => expect(document.activeElement).toBe(gear));
+  toggle.click();
+  flushSync();
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  await vi.waitFor(() => expect(settings.isConnected).toBe(false));
+});
+
+it("reopens Settings during dismissal with a fresh, focused General page", async () => {
+  revisionCommands.mockResolvedValue([]);
+  const target = render();
+  const settings = await openSettingsSection(target, "About");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  element(settings, "button[aria-label='Close settings']").click();
+  await tick();
+  element(target, "#projects button[title=Settings]").click();
+  flushSync();
+  await vi.runOnlyPendingTimersAsync();
+
+  const reopened = element(target, "main[aria-label=Settings]:not([inert])");
+  expect(element(reopened, "h1").textContent).toBe("General");
+  expect(document.activeElement).toBe(githubButton(reopened, "General"));
+  await returnToReview(reopened);
+});
+
 it("dismisses Settings from outside the sheet after the active field saves", async () => {
   revisionCommands.mockResolvedValueOnce([]);
   const saved = Promise.withResolvers<GitFetchSettings>();

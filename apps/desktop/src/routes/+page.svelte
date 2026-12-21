@@ -389,7 +389,7 @@ let preferredFilesWidth = $state(filesDefaultWidth);
 const projectsWidth = $derived(Math.min(preferredProjectsWidth, projectsMaxWidth));
 const filesWidth = $derived(Math.min(preferredFilesWidth, filesMaxWidth));
 let settingsOpen = $state(false);
-let settingsSection = $state<"general" | "github">("general");
+let settingsDialog = $state.raw<{ section: "general" | "github"; } | null>(null);
 let addProjectDialog = $state<"github" | "clone" | null>(null);
 let addProjectButton = $state<HTMLButtonElement>();
 let theme = $state<Theme>("system");
@@ -608,7 +608,7 @@ async function loadGitFetchSettings(): Promise<void> {
 function openSettings(section: "general" | "github" = "general"): void {
   if (!gitFetchSettings && gitFetchSettingsError) void loadGitFetchSettings();
   settingsFileIndex = files.length > 0 ? selectedIndex : null;
-  settingsSection = section;
+  settingsDialog = { section };
   projectSidebar.dismiss();
   fileSidebar.dismiss();
   settingsOpen = true;
@@ -2252,8 +2252,10 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     onclose={() => void closeAddProject()} onsettings={() => { void closeAddProject(); openSettings("github"); }}
     onexpired={() => githubConnection.expire()} />
 {/if}
-{#if settingsOpen}
-  <CategorySettings projects={checkoutProjects} {drafts} onshortcuts={() => { showShortcuts = true; }} initialSection={settingsSection} onback={closeSettings} onsaved={refreshReviewSettings}
+{#key settingsDialog}
+{#if settingsDialog}
+  <CategorySettings projects={checkoutProjects} {drafts} onshortcuts={() => { showShortcuts = true; }} initialSection={settingsDialog.section}
+    onback={closeSettings} onclosed={() => settingsDialog = null} onsaved={refreshReviewSettings}
     onsavefetchinterval={saveGitFetchInterval}>
     {#snippet github()}
       {#snippet accountHeading()}
@@ -2322,3 +2324,4 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     {/snippet}
   </CategorySettings>
 {/if}
+{/key}

@@ -17,7 +17,8 @@ import sun from "@iconify-icons/lucide/sun";
 import x from "@iconify-icons/lucide/x";
 import githubIcon from "@iconify-icons/thesvg/github";
 import { invoke } from "@tauri-apps/api/core";
-import { type Snippet, onMount, tick, untrack } from "svelte";
+import { type Snippet, onMount, untrack } from "svelte";
+import { prefersReducedMotion } from "svelte/motion";
 import CategoryRuleForm from "./category-rule-form.svelte";
 import GitFetchInterval from "./git-fetch-interval.svelte";
 import Button from "./ui/button.svelte";
@@ -29,6 +30,7 @@ interface Properties {
   drafts: Record<string, CategoryRuleDraft | null>;
   onshortcuts(): void;
   onback(): void;
+  onclosed(): void;
   onsaved(): Promise<void>;
   onsavefetchinterval(projectId: number | null, seconds: number | null, version: string): Promise<void>;
   about?: Snippet;
@@ -37,7 +39,7 @@ interface Properties {
 }
 
 let {
-  projects, drafts, onshortcuts, onback, onsaved, about, github,
+  projects, drafts, onshortcuts, onback, onclosed, onsaved, about, github,
   onsavefetchinterval, initialSection = "general",
 }: Properties = $props();
 let scope = $state("");
@@ -65,7 +67,7 @@ const validDays = $derived(typeof retentionDays === "number" && Number.isInteger
 let pendingRead = 0;
 let saving = $state(false);
 let closing = $state(false);
-let sheet: HTMLElement;
+const exitDuration = 150;
 let generalButton: HTMLButtonElement | undefined = $state();
 let scopePicker: HTMLButtonElement | undefined = $state();
 const currentSettings = $derived(canConfigureReview && loadedCheckout === checkout ? settings : null);
@@ -109,7 +111,7 @@ async function load(mainCheckout: string | null): Promise<void> {
 }
 
 function refresh(): void {
-  if (!saving && canConfigureReview) void load(checkout);
+  if (!closing && !saving && canConfigureReview) void load(checkout);
 }
 
 $effect(() => {
@@ -204,13 +206,22 @@ async function afterSettingsSave(action: () => void): Promise<void> {
   action();
 }
 
-async function dismiss(): Promise<void> {
+function dismiss(): void {
   if (closing) return;
   closing = true;
-  await tick();
-  await Promise.allSettled(sheet.getAnimations().map(animation => animation.finished));
   onback();
 }
+
+// Only the visual cleanup waits for the fade. Reopening cancels the old sheet's timer.
+$effect(() => {
+  if (!closing) return;
+  if (prefersReducedMotion.current) {
+    onclosed();
+    return;
+  }
+  const timer = globalThis.setTimeout(onclosed, exitDuration);
+  return () => globalThis.clearTimeout(timer);
+});
 
 function changeScope(value: string): void {
   void afterSettingsSave(() => {
@@ -309,20 +320,20 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
 {/snippet}
 
 <svelte:window onfocus={refresh} onkeydown={(event) => {
-  if (globalThis.document.querySelector("dialog[open]") || saving || event.defaultPrevented || event.key !== "Escape") return;
+  if (closing || globalThis.document.querySelector("dialog[open]") || saving || event.defaultPrevented || event.key !== "Escape") return;
 
   if (event.target instanceof HTMLInputElement) event.target.blur();
   void afterSettingsSave(dismiss);
 }} />
 
-<div class="backdrop fixed inset-0 z-30 bg-black/20 backdrop-blur-[4px]" class:closing>
+<div class="backdrop fixed inset-0 z-30 bg-black/20 backdrop-blur-[4px]" inert={closing} style:--exit-duration={`${ exitDuration }ms`}>
   <Button class="absolute inset-0 size-full scale-none rounded-none opacity-0 enabled:cursor-default disabled:opacity-0"
-    aria-label="Dismiss settings" tabindex={-1} disabled={closing || (saving && !fetchIntervalWrite)}
+    aria-label="Dismiss settings" tabindex={-1} disabled={saving && !fetchIntervalWrite}
     onclick={() => afterSettingsSave(dismiss)} />
 </div>
 <main class="fixed inset-0 z-30 m-auto grid h-[min(580px,100dvh-88px)] w-[min(840px,100vw-32px)] grid-cols-[min(188px,25vw)_minmax(0,1fr)]
   grid-rows-[minmax(0,1fr)] overflow-clip rounded-2xl border border-divider bg-canvas shadow-(--ui-shadow)" aria-label="Settings"
-  bind:this={sheet} inert={closing}>
+  inert={closing} style:--exit-duration={`${ exitDuration }ms`}>
   <aside class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] bg-[image:var(--ui-projects)]" aria-label="Settings sidebar">
     <div class="grid min-w-0 gap-[15px] px-[12px] pt-[21px] pb-[12px] compact:px-1">
       <strong class="ps-2 text-[17px] tracking-tight">Settings</strong>
@@ -502,9 +513,9 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
 <style>
   @media (prefers-reduced-motion: no-preference) {
     .backdrop { animation: fade 180ms ease-out; }
-    .backdrop.closing { animation: none; opacity: 0; transition: opacity 150ms ease-in; }
+    .backdrop[inert] { animation: none; opacity: 0; transition: opacity var(--exit-duration) ease-in; }
     main { animation: enter 200ms var(--ease-sidebar); }
-    main[inert] { animation: leave 150ms ease-in both; }
+    main[inert] { animation: leave var(--exit-duration) ease-in both; }
     @keyframes fade { from { opacity: 0; } }
     @keyframes enter { from { opacity: 0; translate: 0 6px; } }
     @keyframes leave { to { opacity: 0; translate: 0 5px; } }
