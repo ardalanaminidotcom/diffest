@@ -57,7 +57,6 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
   class:macos={chrome === "macos"} class:windows={chrome === "windows"}
   aria-label="Window title bar" data-window-chrome={chrome} data-tauri-drag-region>
   {@render projects()}
-  <span class="shrink-0 font-[650] [.windows_&]:[app-region:drag]" data-tauri-drag-region>Diffest</span>
   <div class="h-full min-w-0 flex-1 [.windows_&]:[app-region:drag]" data-tauri-drag-region></div>
   {@render files()}
   {#if controls}

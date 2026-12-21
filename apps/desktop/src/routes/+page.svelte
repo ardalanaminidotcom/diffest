@@ -18,6 +18,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type Update, check as checkUpdate } from "@tauri-apps/plugin-updater";
 import { onMount, tick, untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
+import AboutSettings from "../lib/about-settings.svelte";
+import { type AppUpdate, updateStatus } from "../lib/app-update.js";
 import {
   type Categorization,
   type CategoryRuleDraft,
@@ -340,24 +342,17 @@ const selectedWorktreePatch = $derived(worktreeReview?.[selectedIndex]);
 let error = $state("");
 let busy = $state(false);
 
-let updatesEnabled = $state(false);
 let pendingUpdate = $state<Update | null>(null);
-type UpdatePhase = "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "restart" | "retry";
-let updatePhase = $state<UpdatePhase>("idle");
-let updateMessage = $state("");
+let updatePhase = $state<AppUpdate["phase"]>("unavailable");
 let updateError = $state("");
 let updatePercent = $state<number | null>(null);
-const updateAction = $derived.by(() => {
-  switch (updatePhase) {
-    case "available": return `Download Diffest ${ pendingUpdate?.version ?? "" }`;
-    case "downloading": return updatePercent === null ? "Downloading update" : `Downloading update (${ updatePercent }%)`;
-    case "ready": return "Install and Restart";
-    case "installing": return "Installing update";
-    case "restart": return "Restart Diffest";
-    case "retry": return "Check for Updates Again";
-    default: return "";
-  }
-});
+const updateInfo = $derived(updateStatus({
+  phase  : updatePhase,
+  version: pendingUpdate?.version,
+  percent: updatePercent,
+  error  : updateError,
+}));
+const updateAction = $derived(updateInfo.footerAction);
 let comparisonUpdate = $state<ComparisonUpdate>("current");
 let localReviewUpdate = $state(false);
 const canRefreshReview = $derived(comparisonUpdate === "available" || localReviewUpdate);
@@ -365,6 +360,9 @@ const comparisonUpdateInterval = 5000;
 const localReviewUpdateInterval = 30_000;
 let checkingUpdate = $state(false);
 let checkingLocalUpdate = $state(false);
+const installPending = $derived(updatePhase === "ready" || updatePhase === "restart");
+const installBlocked = $derived(installPending && (busy || checkingUpdate || checkingLocalUpdate));
+const updateDisabled = $derived(updatePhase === "unavailable" || updateInfo.working || installBlocked);
 let refreshingReview = $state(false);
 const projectSidebar = new Sidebar("projects");
 const fileSidebar = new Sidebar("changed-files");
@@ -691,33 +689,30 @@ async function run(action: () => Promise<void>): Promise<void> {
 
 async function checkForAppUpdate(manual: boolean): Promise<void> {
   const retrying = updatePhase === "retry";
-  if (!updatesEnabled) return;
-  if (!retrying && updatePhase !== "idle") return;
-
   updatePhase = "checking";
-  updateMessage = "";
   updateError = "";
   try {
     pendingUpdate = await checkUpdate({ timeout: 10_000 });
-    updatePhase = pendingUpdate ? "available" : "idle";
-    if (manual) {
-      updateMessage = pendingUpdate
-        ? `Diffest ${ pendingUpdate.version } is available. Open the Projects sidebar to download.`
-        : "Diffest is up to date.";
-    }
+    updatePhase = pendingUpdate ? "available" : manual ? "current" : "idle";
   } catch {
     updatePhase = retrying ? "retry" : "idle";
-    if (retrying) updateError = "Could not check for updates. Try again.";
-    if (manual) updateMessage = "Could not check for updates. Try again.";
+    if (manual) updateError = "Could not check for updates. Try again.";
   }
 }
 
 async function applyAppUpdate(): Promise<void> {
+  if (updateDisabled) return;
+
+  if (updatePhase === "idle" || updatePhase === "current" || updatePhase === "retry") {
+    await checkForAppUpdate(true);
+    return;
+  }
+
   const update = pendingUpdate;
+  if (!update) return;
+
   updateError = "";
-  if (updatePhase === "retry") {
-    await checkForAppUpdate(false);
-  } else if (update && updatePhase === "available") {
+  if (updatePhase === "available") {
     updatePhase = "downloading";
     updatePercent = null;
     const fullPercent = 100;
@@ -736,8 +731,7 @@ async function applyAppUpdate(): Promise<void> {
       updatePhase = "available";
       updateError = "Could not download the update. Try again.";
     }
-  } else if (!busy && !checkingUpdate && !checkingLocalUpdate && update
-    && (updatePhase === "ready" || updatePhase === "restart")) {
+  } else if (installPending) {
     await run(async () => {
       try {
         if (updatePhase === "ready") {
@@ -1452,8 +1446,7 @@ async function selectProject(...choices: Project[]): Promise<void> {
 onMount(() => {
   const restoringGitHub = githubConnection.restore();
   void invoke<boolean>("desktop_updates_enabled").then((enabled) => {
-    updatesEnabled = enabled;
-    void checkForAppUpdate(false);
+    if (enabled) void checkForAppUpdate(false);
   })
     .catch(() => false);
   void run(async () => {
@@ -1958,14 +1951,19 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   <div class="col-start-1 row-start-1 overflow-hidden" aria-hidden="true">
     <div class="box-border h-full border-e border-be border-divider bg-(--ui-projects-cap)"></div>
   </div>
+  <main class="contents" inert={settingsOpen}>
   <WindowTitleBar>
-    {#snippet projects()}{@render sidebarToggle(projectSidebar)}{/snippet}
+    {#snippet projects()}
+      {@render sidebarToggle(projectSidebar)}
+      {#if projectSidebar.docked}
+        <span class="shrink-0 font-[650] [.windows_&]:[app-region:drag]" data-tauri-drag-region>Projects</span>
+      {/if}
+    {/snippet}
     {#snippet files()}
       {#if revisions || githubProject}{@render sidebarToggle(fileSidebar)}{/if}
     {/snippet}
   </WindowTitleBar>
 
-  <main class="contents" inert={settingsOpen}>
   <!-- Only the bundled Pierre symbols are inserted. Project paths never enter the SVG markup. -->
   <div class="absolute size-0 overflow-hidden" aria-hidden="true">{@html getBuiltInSpriteSheet("complete")}</div>
   <header class="app-bar @container/toolbar relative z-4 col-start-2 row-start-2 box-border flex min-h-(--ui-toolbar-height) min-w-0
@@ -2092,22 +2090,27 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       <div class="flex min-w-0 items-center gap-[0.3rem]">
         <h1 class="m-0 text-[1rem]"><WorkspaceBrand /></h1>
         {#if updateAction}
-          <Button variant="quiet" title={updateError || updateAction} aria-label={updateError ? `${ updateAction }. ${ updateError }` : updateAction}
-            class={["relative", updateError ? "text-removed-ink" : "text-accent"]}
-            disabled={updatePhase === "downloading" || updatePhase === "installing"
-              || ((updatePhase === "ready" || updatePhase === "restart") && (busy || checkingUpdate || checkingLocalUpdate))}
-            onclick={() => void applyAppUpdate()}>
-            <Icon icon={updatePhase === "available" ? downloadIcon : rotateCw}
-              class={["ui-icon", (updatePhase === "downloading" || updatePhase === "installing") && "motion-safe:animate-spin"]}
-              aria-hidden="true" />
-            {#if updatePhase === "downloading" && updatePercent !== null}
-              <span class="absolute inset-x-1 bottom-0.5 h-0.5 overflow-hidden rounded bg-divider" aria-hidden="true">
-                <span class="block h-full rounded bg-accent" style:width={`${ updatePercent }%`}></span>
-              </span>
-            {/if}
-          </Button>
+          <div class="group/update grid shrink-0 place-items-center">
+            <Button variant="quiet" aria-label={updateError ? `${ updateAction }. ${ updateError }` : updateAction}
+              class={["relative disabled:opacity-[0.83]", updateError ? "text-removed-ink" : "text-accent"]}
+              disabled={updateDisabled} onclick={applyAppUpdate}>
+              <Icon icon={updatePhase === "available" ? downloadIcon : rotateCw}
+                class={["ui-icon", updateInfo.working && "motion-safe:animate-spin"]} aria-hidden="true" />
+              {#if updatePhase === "downloading" && updatePercent !== null}
+                <span class="absolute inset-x-1 bottom-0.5 h-0.5 overflow-hidden rounded bg-divider" aria-hidden="true">
+                  <span class="block h-full rounded bg-accent motion-safe:transition-[width] motion-safe:duration-80"
+                    style:width={`${ updatePercent }%`}></span>
+                </span>
+              {/if}
+            </Button>
+            <span aria-hidden="true" class="pointer-events-none absolute inset-x-0 bottom-full mx-auto box-border w-max
+              max-w-[calc(100%-16px)] rounded-md bg-foreground
+              px-[9px] py-[5px] text-center text-[11.5px] leading-4 text-canvas tabular-nums opacity-0 shadow-md
+              group-focus-within/update:opacity-100 group-hover/update:opacity-100 motion-safe:transition-opacity
+              motion-safe:group-hover/update:delay-280">{updateError || updateAction}</span>
+          </div>
         {/if}
-        <span class="sr-only" role="status">{updateError || (updatePhase === "downloading" ? "Downloading update" : updateAction)}</span>
+        <span class="sr-only" role="status">{updateAction && (updateError || (updatePhase === "downloading" ? "Downloading update" : updateAction))}</span>
       </div>
       <Button variant="quiet" class={[
         "relative",
@@ -2247,6 +2250,29 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   <CategorySettings projects={checkoutProjects} {drafts} onshortcuts={() => { showShortcuts = true; }} initialSection={settingsSection} onback={closeSettings} onsaved={refreshReviewSettings}
     onsavefetchinterval={saveGitFetchInterval}>
     {#snippet github()}
+      {#snippet accountHeading()}
+        <div class="mt-[15px] mb-[20px] flex items-center gap-[14px]" role="status">
+          <span class="grid size-[48px] shrink-0 place-items-center rounded-full bg-group">
+            <Icon icon={githubIcon} width="26" aria-hidden="true" />
+          </span>
+          <div class="min-w-0">
+            <strong class="text-[15px] tracking-tight wrap-anywhere">
+              {#if githubConnection.account}
+                <span class="sr-only">Connected as </span>@{githubConnection.account.login}
+              {:else}
+                Connect GitHub
+              {/if}
+            </strong>
+            <p class="m-0 mt-[3px] text-muted">
+              {#if githubConnection.account}
+                {githubConnection.account.privateRepositories ? "Public and private repositories" : "Public repositories"}
+              {:else}
+                You can review public pull requests without signing in. Connect GitHub to sync viewed marks.
+              {/if}
+            </p>
+          </div>
+        </div>
+      {/snippet}
       {#if githubConnection.device}
         <p class="m-0 text-muted">Enter this code in your browser and authorize Diffest as the account you want to use.</p>
         <p class="my-2 font-mono font-semibold" aria-label="GitHub device code">{githubConnection.device.userCode}</p>
@@ -2259,10 +2285,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           {githubConnection.action === "signingOut" ? "Signing out…" : "Connecting to GitHub…"}
         </p>
       {:else if githubConnection.account}
-        <p class="m-0 wrap-anywhere" role="status">Connected as <strong>@{githubConnection.account.login}</strong></p>
-        <p class="mt-1 mb-3 text-muted">
-          {githubConnection.account.privateRepositories ? "Public and private repositories" : "Public repositories"} · Viewed marks sync with GitHub when permitted.
-        </p>
+        {@render accountHeading()}
         <div class="flex flex-wrap gap-2">
           <Button onclick={() => void githubConnection.connect(githubConnection.account?.privateRepositories)}>Switch account</Button>
           <Button variant="text" onclick={() => void githubConnection.disconnect()}>Sign out</Button>
@@ -2270,8 +2293,11 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             <Button variant="text" onclick={() => void githubConnection.connect(true)}>Enable private repository access</Button>
           {/if}
         </div>
+        <p class="mt-[24px] border-bs border-divider pt-[14px] text-muted">
+          This account applies to all projects. Viewed marks sync with GitHub when permitted.
+        </p>
       {:else}
-        <p class="mt-0 mb-3 text-muted">You can browse and review public pull requests without signing in. Connect GitHub to sync viewed marks.</p>
+        {@render accountHeading()}
         <label class="mb-3 flex items-start gap-2">
           <span class="ui-checkbox-control">
             <input class="ui-checkbox" type="checkbox" bind:checked={includePrivateRepositories} />
@@ -2285,16 +2311,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
       {/if}
       {#if githubConnection.error}<p class="mb-0 mt-2 wrap-anywhere text-removed-ink" role="alert">{githubConnection.error}</p>{/if}
     {/snippet}
-    {#snippet updates()}
-      {#if updatesEnabled}
-        <div class="mt-5 flex flex-wrap items-center gap-3 border-t border-divider pt-4">
-          <Button disabled={updatePhase === "checking"} onclick={() => {
-            if (updatePhase === "idle" || updatePhase === "retry") void checkForAppUpdate(true);
-            else updateMessage = "Open the Projects sidebar for the update.";
-          }}>Check for Updates</Button>
-          <span class="text-[0.85rem] text-muted" role="status">{updatePhase === "checking" ? "Checking for updates…" : updateMessage}</span>
-        </div>
-      {/if}
+    {#snippet about()}
+      <AboutSettings phase={updatePhase} status={updateInfo} percent={updatePercent} error={updateError}
+        disabled={updateDisabled} onupdate={applyAppUpdate} />
     {/snippet}
   </CategorySettings>
 {/if}

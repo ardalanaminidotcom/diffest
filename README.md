@@ -47,7 +47,9 @@ See the [settings file reference](apps/desktop/README.md#settings-files) to conf
 
 ## Update Diffest
 
-On macOS, Windows, and Linux AppImage installs, look for the update button beside the Diffest name when a new version is available. For Debian and RPM installs, download the newer package from GitHub Releases and install it with your system package tools.
+Open **Settings**, select **Global**, and choose **About** to see your version. On macOS, Windows, and Linux AppImage installs, choose **Check for Updates**. When an update is available, download it from About or use the button beside the version in the Projects sidebar. Choose **Install and Restart** when you're ready.
+
+For Debian and RPM installs, download the newer package from GitHub Releases and install it with your system package tools.
 
 ## Contribute
 

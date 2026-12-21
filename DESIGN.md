@@ -21,6 +21,8 @@ Use the system sans-serif for interface labels and filenames. Reserve monospace 
 
 Start with a 234px Projects sidebar and a 300px Files sidebar. Keep both independently resizable. Below 1000px, float Projects over the review. Hovering over a collapsed sidebar button temporarily reveals the panel. Keep the diff in place while the panel floats. A pin restores the docked view when space permits. Respect reduced motion for panel transitions and feedback.
 
+Label the docked sidebar Projects beside its toggle. Keep the app icon, name, and version together as static information in the footer. The update action and Settings gear are separate buttons. In Settings, put the scope picker above the navigation. Show GitHub and About only for Global, with About just above Return to review.
+
 Show the detected project icon or the user’s choice. A click on the icon previews changes in a popover. Keep the pinned drag handle separate. Below 191px, hide the icon to give names and paths room and keep the picker available through the project menu. Only projects with a GitHub repository show the GitHub mark, which opens the repository in a browser. Keep the local path on linked checkouts and show the full repository name for GitHub-only projects.
 
 Keep the review toolbar on one 54px row. When space is tight, show icons for Unified and Split and shorten the Pull label to the action and count. Keep the full labels accessible. Use the same Files heading and grouped line totals in the PR overview and sidebar.

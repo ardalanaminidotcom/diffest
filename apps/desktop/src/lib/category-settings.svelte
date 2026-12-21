@@ -9,6 +9,7 @@ import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowLeft from "@iconify-icons/lucide/arrow-left";
 import folder from "@iconify-icons/lucide/folder";
 import globe from "@iconify-icons/lucide/globe";
+import info from "@iconify-icons/lucide/info";
 import monitor from "@iconify-icons/lucide/monitor";
 import moon from "@iconify-icons/lucide/moon";
 import slidersHorizontal from "@iconify-icons/lucide/sliders-horizontal";
@@ -30,17 +31,23 @@ interface Properties {
   onback(): void;
   onsaved(): Promise<void>;
   onsavefetchinterval(projectId: number | null, seconds: number | null, version: string): Promise<void>;
-  updates?: Snippet;
+  about?: Snippet;
   github?: Snippet;
   initialSection?: "general" | "github";
 }
 
 let {
-  projects, drafts, onshortcuts, onback, onsaved, updates, github,
+  projects, drafts, onshortcuts, onback, onsaved, about, github,
   onsavefetchinterval, initialSection = "general",
 }: Properties = $props();
 let scope = $state("");
-let section = $state<"general" | "categories" | "github">(untrack(() => initialSection));
+const titles = {
+  general   : "General",
+  categories: "File categories",
+  github    : "GitHub",
+  about     : "About",
+};
+let section = $state<keyof typeof titles>(untrack(() => initialSection));
 const checkout = $derived(projects.find(project => project.id.toString() === scope)?.mainCheckout ?? null);
 const canConfigureReview = $derived(scope === "" || checkout !== null);
 
@@ -51,7 +58,7 @@ let retention = $state<ReviewRetention>();
 let retentionDays = $state<number>();
 let retentionError = $state("");
 let retentionWrite = $state<Promise<ReviewRetention> | null>(null);
-let fetchIntervalWrite: Promise<void> | null = null;
+let fetchIntervalWrite = $state<Promise<void> | null>(null);
 const maxRetentionDays = 4_294_967_295;
 const validDays = $derived(typeof retentionDays === "number" && Number.isInteger(retentionDays)
   && retentionDays >= 1 && retentionDays <= maxRetentionDays);
@@ -65,6 +72,7 @@ const currentSettings = $derived(canConfigureReview && loadedCheckout === checko
 const tier = $derived(checkout === null ? currentSettings?.global : currentSettings?.project);
 const showGeneral = $derived(section === "general");
 const showGitHub = $derived(section === "github");
+const globalSection = $derived(showGitHub || section === "about");
 
 let githubButton = $state<HTMLButtonElement>();
 onMount(() => {
@@ -204,6 +212,13 @@ async function dismiss(): Promise<void> {
   onback();
 }
 
+function changeScope(value: string): void {
+  void afterSettingsSave(() => {
+    if (value !== "" && globalSection) section = "general";
+    scope = value;
+  });
+}
+
 async function changeTheme(theme: Theme): Promise<void> {
   const version = tier?.version;
   if (saving || retentionWrite || !version || theme === currentSettings?.theme) return;
@@ -300,13 +315,26 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
   void afterSettingsSave(dismiss);
 }} />
 
-<div class="backdrop fixed inset-0 z-5 bg-black/20 backdrop-blur-[4px]" class:closing aria-hidden="true"></div>
-<main class="fixed inset-0 z-5 m-auto grid h-[min(580px,100dvh-88px)] w-[min(840px,100vw-32px)] grid-cols-[min(188px,25vw)_minmax(0,1fr)]
+<button type="button" class="backdrop fixed inset-0 z-30 border-0 bg-black/20 p-0 backdrop-blur-[4px]" class:closing
+  aria-label="Dismiss settings" tabindex="-1" disabled={closing || (saving && !fetchIntervalWrite)}
+  onclick={() => afterSettingsSave(dismiss)}></button>
+<main class="fixed inset-0 z-30 m-auto grid h-[min(580px,100dvh-88px)] w-[min(840px,100vw-32px)] grid-cols-[min(188px,25vw)_minmax(0,1fr)]
   grid-rows-[minmax(0,1fr)] overflow-clip rounded-2xl border border-divider bg-canvas shadow-(--ui-shadow)" aria-label="Settings"
   bind:this={sheet} inert={closing}>
   <aside class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] bg-[image:var(--ui-projects)]" aria-label="Settings sidebar">
-    <strong class="flex h-[72px] items-center px-6 text-[17px] tracking-tight">Settings</strong>
-    <nav class="grid content-start gap-1 overflow-auto overscroll-none px-[12px] compact:px-1" aria-label="Settings sections">
+    <div class="grid min-w-0 gap-[15px] px-[12px] pt-[21px] pb-[12px] compact:px-1">
+      <strong class="ps-2 text-[17px] tracking-tight">Settings</strong>
+      <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350} align="start"
+        bind:trigger={scopePicker} disabled={saving} onselect={changeScope}>
+        {#snippet icon()}
+          {@render scopeIcon(scope !== "")}
+        {/snippet}
+        {#snippet optionIcon(choice)}
+          {@render scopeIcon(choice.value !== "")}
+        {/snippet}
+      </Picker>
+    </div>
+    <nav class="flex min-h-0 flex-col gap-1 overflow-auto overscroll-none px-[12px] compact:px-1" aria-label="Settings sections">
       <Button variant="row" class={navButton} bind:element={generalButton} aria-current={showGeneral ? "page" : undefined}
         disabled={saving} onclick={() => section = "general"}>
         <Icon icon={slidersHorizontal} class="ui-icon" aria-hidden="true" />
@@ -317,11 +345,18 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
         <Icon icon={folder} class="ui-icon" aria-hidden="true" />
         File categories
       </Button>
-      {#if github}
+      {#if scope === "" && github}
         <Button variant="row" class={navButton} bind:element={githubButton} aria-current={showGitHub ? "page" : undefined}
           disabled={saving} onclick={() => afterSettingsSave(() => section = "github")}>
           <Icon icon={githubIcon} class="ui-icon" aria-hidden="true" />
           GitHub
+        </Button>
+      {/if}
+      {#if scope === "" && about}
+        <Button variant="row" class={[navButton, "mt-auto"]} aria-current={section === "about" ? "page" : undefined}
+          disabled={saving} onclick={() => afterSettingsSave(() => section = "about")}>
+          <Icon icon={info} class="ui-icon" aria-hidden="true" />
+          About
         </Button>
       {/if}
     </nav>
@@ -338,20 +373,8 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
   <div class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)]">
     <header class="flex min-h-[72px] items-center gap-3 px-7">
       <h1 id="settings-section-title" class="m-0 me-auto text-[17px] tracking-tight">
-        {showGeneral ? "General" : showGitHub ? "GitHub" : "File categories"}
+        {titles[section]}
       </h1>
-      {#if !showGitHub}
-        <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350}
-          class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
-          onselect={value => void afterSettingsSave(() => scope = value)}>
-          {#snippet icon()}
-            {@render scopeIcon(scope !== "")}
-          {/snippet}
-          {#snippet optionIcon(choice)}
-            {@render scopeIcon(choice.value !== "")}
-          {/snippet}
-        </Picker>
-      {/if}
       <Button variant="quiet" aria-label="Close settings" title="Close settings" disabled={saving} onclick={() => afterSettingsSave(dismiss)}>
         <Icon icon={x} class="ui-icon" aria-hidden="true" />
       </Button>
@@ -434,10 +457,11 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
               <h2 class="m-0 text-[1rem]">Keyboard shortcuts</h2>
               <Button onclick={onshortcuts}>Show shortcuts</Button>
             </div>
-            {@render updates?.()}
           {/if}
         {:else if showGitHub}
           {@render github?.()}
+        {:else if section === "about"}
+          {@render about?.()}
         {:else}
           <p class={description}>Assign changed files to categories using glob patterns.</p>
           {#if tier}
@@ -453,7 +477,7 @@ const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark",
             {/key}
           {/if}
         {/if}
-        {#if !showGitHub}
+        {#if !globalSection}
           {#if error}
             <p class={errorMessage} role="alert">{error}</p>
           {:else if !canConfigureReview}

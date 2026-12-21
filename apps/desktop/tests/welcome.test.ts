@@ -1,8 +1,9 @@
 import type { GitHubDevicePoll, GitHubPull, GitHubPullCatalog, GitHubReview } from "../src/lib/github.js";
 import type { GitFetchSettings } from "../src/lib/project-fetch.js";
 import type { CommitHistoryPage, WorktreePatch } from "../src/lib/revisions.js";
+import type { DownloadEvent } from "@tauri-apps/plugin-updater";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { parseReviewPatch } from "../src/lib/patch.js";
 import { ssr } from "../src/routes/+layout.js";
@@ -377,14 +378,15 @@ it("restores the theme from settings after reopening Diffest", async () => {
   expect(document.documentElement.dataset.theme).toBe("dark");
 });
 
-it("keeps the window title and Projects toggle together when the sidebar closes and reopens", () => {
+it("labels the docked Projects sidebar and keeps the app identity in its footer", () => {
   revisionCommands.mockResolvedValue([]);
   const target = render();
   const titleBar = element(target, "[aria-label='Window title bar']");
   const toggle = element(titleBar, "[aria-controls='projects']");
   const projects = element(target, "#projects");
 
-  expect(toggle.nextElementSibling?.textContent).toBe("Diffest");
+  expect(toggle.nextElementSibling?.textContent).toBe("Projects");
+  expect(element(projects, "footer h1").closest("button, a")).toBeNull();
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
 
   toggle.click();
@@ -392,11 +394,14 @@ it("keeps the window title and Projects toggle together when the sidebar closes 
   expect(projects.inert).toBe(true);
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(titleBar.contains(toggle)).toBe(true);
+  expect(titleBar.textContent.trim()).toBe("");
+  expect(titleBar.querySelector("[title=Settings]")).toBeNull();
 
   toggle.click();
   flushSync();
   expect(projects.inert).toBe(false);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(toggle.nextElementSibling?.textContent).toBe("Projects");
 });
 
 it("previews a collapsed sidebar and lets the reviewer dismiss or pin it", async () => {
@@ -1022,6 +1027,7 @@ it("manages GitHub in Settings and browses repositories from Projects", async ()
 
   const accountSettings = await openGitHubSettings(target);
   expect(accountSettings.textContent).toContain("@reviewer");
+  expect(accountSettings.textContent).toContain("This account applies to all projects.");
   githubButton(accountSettings, "Switch account").click();
   await vi.waitFor(() => expect(accountSettings.textContent).toContain("@work-reviewer"));
   expect(projects.querySelector("#project-open-110")).toBeNull();
@@ -2143,6 +2149,65 @@ it("fetches from the working checkout when the preferred checkout is unavailable
   }));
 });
 
+it("dismisses Settings from outside the sheet after the active field saves", async () => {
+  revisionCommands.mockResolvedValueOnce([]);
+  const saved = Promise.withResolvers<GitFetchSettings>();
+  const target = render();
+  const gear = element(target, "#projects button[title=Settings]");
+  gear.click();
+  const settings = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
+  const field = await vi.waitFor(() => {
+    const input = settings.querySelector<HTMLInputElement>("#git-fetch-interval");
+    if (!input) throw new Error("Missing Git fetch interval");
+    return input;
+  });
+  gitFetchSettings.mockReturnValueOnce(saved.promise);
+  field.focus();
+  field.value = "60";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.blur();
+  flushSync();
+  element(target, "button[aria-label='Dismiss settings']").click();
+  await tick();
+  expect(settings.isConnected).toBe(true);
+  saved.resolve({
+    globalSeconds : 60,
+    projectSeconds: {},
+  });
+  await vi.waitFor(() => expect(settings.isConnected).toBe(false));
+  expect(document.activeElement).toBe(gear);
+});
+
+it("keeps GitHub and About in Global settings and returns to General when choosing a project", async () => {
+  revisionCommands.mockResolvedValueOnce([project]);
+  const target = render();
+  await vi.waitFor(() => element(target, projectRow));
+  const settings = await openGitHubSettings(target);
+  const sidebar = element(settings, "aside");
+  const sections = element(sidebar, "nav");
+
+  for (const section of ["GitHub", "About"]) {
+    githubButton(sections, section).click();
+    flushSync();
+    expect(element(settings, "h1").textContent).toBe(section);
+    if (section === "About") {
+      expect(settings.textContent).toContain(`Version ${ tauriConfig.version }`);
+      expect(githubButton(settings, "Check for Updates").disabled).toBe(true);
+      expect(settings.textContent).toContain("Updates are unavailable");
+    }
+
+    selectPickerOption(sidebar, "#settings-scope", String(project.id));
+    expect(element(settings, "h1").textContent).toBe("General");
+    expect(sections.textContent).not.toContain("GitHub");
+    expect(sections.textContent).not.toContain("About");
+    githubButton(sections, "File categories").click();
+    selectPickerOption(sidebar, "#settings-scope", "");
+    expect(element(settings, "h1").textContent).toBe("File categories");
+    expect(sections.textContent).toContain("GitHub");
+    expect(sections.textContent).toContain("About");
+  }
+});
+
 it("saves an interval override of zero and can restore inheritance", async () => {
   const interval = 60;
   const inherited = {
@@ -3204,6 +3269,84 @@ it("moves a dragged project only when it is dropped within the pinned section", 
     pinnedProjectIds        : [2, 1],
     visibility              : null,
   });
+});
+
+async function openAbout(target: HTMLElement): Promise<HTMLElement> {
+  element(target, "#projects button[title=Settings]").click();
+  const settings = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
+  githubButton(settings, "About").click();
+  flushSync();
+  return settings;
+}
+
+it("opens the About links in the system browser", async () => {
+  revisionCommands.mockResolvedValue([]);
+  const about = await openAbout(render());
+  const repository = "https://github.com/ardalanaminidotcom/diffest";
+  for (const path of ["/releases", "#readme", "/issues"]) {
+    const url = repository + path;
+    element(about, `a[href="${ url }"]`).click();
+    expect(invoke).toHaveBeenCalledWith("open_external_url", { url });
+  }
+});
+
+it("shares manual checks, download progress and the separate install action between About and Projects", async () => {
+  updatesEnabled = true;
+  revisionCommands.mockResolvedValueOnce([]);
+  const download = Promise.withResolvers<null>();
+  const update = {
+    version : "0.2.0",
+    download: vi.fn(async (progress: (event: DownloadEvent) => void) => {
+      progress({
+        event: "Started",
+        data : { contentLength: 100 },
+      });
+      progress({
+        event: "Progress",
+        data : { chunkLength: 42 },
+      });
+      await download.promise;
+    }),
+    install: vi.fn().mockResolvedValue(null),
+  };
+  checkUpdate.mockResolvedValueOnce(null).mockResolvedValueOnce(update);
+  const target = render();
+  const about = await openAbout(target);
+  const footer = element(target, "#projects footer");
+  expect(footer.querySelectorAll("button")).toHaveLength(1);
+  githubButton(about, "Check for Updates").click();
+  const start = await vi.waitFor(() => githubButton(about, "Download 0.2.0"));
+  expect(about.textContent).toContain("Version 0.2.0 is available.");
+  start.click();
+  flushSync();
+  expect(element(about, "progress").getAttribute("value")).toBe("42");
+  expect(githubButton(about, "Downloading 42%").disabled).toBe(true);
+  await returnToReview(about);
+  expect(element(footer, "button[aria-label='Downloading update (42%)']").hasAttribute("disabled")).toBe(true);
+  download.resolve(null);
+  await vi.waitFor(() => element(footer, "button[aria-label='Install and Restart']"));
+  const reopened = await openAbout(target);
+  expect(update.install).not.toHaveBeenCalled();
+  githubButton(reopened, "Install and Restart").click();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("restart_after_update"));
+  expect(update.install).toHaveBeenCalledOnce();
+  expect(checkUpdate).toHaveBeenCalledTimes(2);
+});
+
+it("retries an unsuccessful manual check in About without showing a spurious footer update", async () => {
+  updatesEnabled = true;
+  revisionCommands.mockResolvedValueOnce([]);
+  checkUpdate.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(null);
+  const target = render();
+  const about = await openAbout(target);
+  githubButton(about, "Check for Updates").click();
+  const retry = await vi.waitFor(() => githubButton(about, "Try Again"));
+  expect(about.textContent).toContain("Could not check for updates.");
+  retry.click();
+  await vi.waitFor(() => expect(about.textContent).toContain("Diffest is up to date."));
+  expect(target.querySelectorAll("#projects footer button")).toHaveLength(1);
+  expect(githubButton(about, "Check for Updates").disabled).toBe(false);
 });
 
 it("downloads an offered update and waits for a separate install and restart action", async () => {
