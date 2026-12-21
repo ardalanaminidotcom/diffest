@@ -1259,6 +1259,135 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   await vi.waitFor(() => expect(element(target, "#pr-overview-panel").textContent).toContain(remoteDescription));
 });
 
+it.each([
+  {
+    result  : "new marks",
+    revision: secondRevision,
+    viewed  : ["docs.txt"],
+    expected: ["docs.txt"],
+  },
+  {
+    result  : "a new revision without viewed data",
+    revision: secondRevision,
+    viewed  : null,
+    expected: [],
+  },
+  {
+    result  : "the original revision without viewed data",
+    revision: firstRevision,
+    viewed  : null,
+    expected: ["widget.png"],
+  },
+])("keeps the pinned PR's viewed marks until Refresh returns $result", async ({ revision, viewed, expected }) => {
+  revisionCommands.mockResolvedValue([]);
+  let updated = false;
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        revision: updated ? revision : firstRevision,
+        viewed  : updated ? viewed : ["widget.png"],
+      };
+    }
+    if (command === "github_viewed") {
+      return {
+        revision       : updated ? secondRevision : firstRevision,
+        revisionChecked: true,
+        viewed         : null,
+        syncError      : null,
+        overview       : githubReview,
+      };
+    }
+    return null;
+  });
+
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const sidebar = element(target, "#changed-files");
+  const widget = "input[aria-label='Viewed: widget.png']";
+  await vi.waitFor(() => expect(element(sidebar, widget)).toHaveProperty("checked", true));
+
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(sidebar.textContent).toContain("Saved on this device"));
+  expect(element(sidebar, "progress").getAttribute("value")).toBe("1");
+  expect(element(sidebar, widget)).toHaveProperty("checked", true);
+
+  updated = true;
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(target, "#github-refresh-review"));
+  expect(element(sidebar, "progress").getAttribute("value")).toBe("1");
+  expect(element(sidebar, widget)).toHaveProperty("checked", true);
+  expect(element(sidebar, widget).getAttribute("aria-disabled")).toBe("true");
+  element(sidebar, widget).click();
+  expect(element(sidebar, widget)).toHaveProperty("checked", true);
+
+  refresh.click();
+  await vi.waitFor(() => expect(target.querySelector("#github-refresh-review")).toBeNull());
+  expect(element(sidebar, widget).getAttribute("aria-disabled")).toBe("false");
+  expect(element(sidebar, widget)).toHaveProperty("checked", expected.includes("widget.png"));
+  const documentation = element(sidebar, "input[aria-label='Viewed: docs.txt']");
+  expect(documentation).toHaveProperty("checked", expected.includes("docs.txt"));
+  expect(sidebar.textContent.includes("Saved on this device")).toBe(viewed === null);
+  expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
+});
+
+it("queues local marks while viewed data is unavailable and accepts an empty list on recovery", async () => {
+  revisionCommands.mockResolvedValue([]);
+  let available = false;
+  const write = Promise.withResolvers<typeof syncedGithubViewed>();
+  onTestFinished(() => write.resolve(syncedGithubViewed));
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        viewed: ["docs.txt"],
+      };
+    }
+    if (command === "github_viewed") {
+      return {
+        revision       : firstRevision,
+        revisionChecked: true,
+        viewed         : available ? [] : null,
+        overview       : githubReview,
+      };
+    }
+    if (command === "github_set_viewed") return write.promise;
+    return null;
+  });
+
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const sidebar = element(target, "#changed-files");
+  const documentation = "input[aria-label='Viewed: docs.txt']";
+  const widget = "input[aria-label='Viewed: widget.png']";
+  await vi.waitFor(() => expect(element(sidebar, documentation)).toHaveProperty("checked", true));
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(sidebar.textContent).toContain("Saved on this device"));
+  element(sidebar, widget).click();
+  await vi.waitFor(() => expect(element(sidebar, "progress").getAttribute("value")).toBe("2"));
+  expect(githubCommands).not.toHaveBeenCalledWith("github_set_viewed", expect.anything());
+
+  available = true;
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(element(sidebar, documentation)).toHaveProperty("checked", false));
+  expect(element(sidebar, widget)).toHaveProperty("checked", true);
+  expect(githubCommands).toHaveBeenCalledWith("github_set_viewed", expect.objectContaining({
+    revision: firstRevision,
+    paths   : ["widget.png"],
+    viewed  : true,
+  }));
+  write.resolve(syncedGithubViewed);
+  await vi.waitFor(() => expect(sidebar.textContent).not.toContain("Saved on this device"));
+});
+
 it("syncs the newest viewed mark after reopening a PR with a write in flight", async () => {
   revisionCommands.mockResolvedValue([]);
   const firstWrite = Promise.withResolvers<null>();
