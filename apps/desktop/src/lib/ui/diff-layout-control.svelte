@@ -18,10 +18,10 @@ const { value, label, disabled, onselect }: Properties = $props();
 </script>
 
 <div class="ui-segmented" role="group" aria-label={label}>
-  <Button variant="segment" aria-pressed={value === "unified"} {disabled} onclick={() => onselect("unified")}>
-    <Icon icon={rows} class="size-[14px]" aria-hidden="true" />Unified
+  <Button variant="segment" title="Unified" aria-pressed={value === "unified"} {disabled} onclick={() => onselect("unified")}>
+    <Icon icon={rows} class="size-[14px]" aria-hidden="true" /><span class="toolbar-label">Unified</span>
   </Button>
-  <Button variant="segment" aria-pressed={value === "split"} {disabled} onclick={() => onselect("split")}>
-    <Icon icon={columns} class="size-[14px]" aria-hidden="true" />Split
+  <Button variant="segment" title="Split" aria-pressed={value === "split"} {disabled} onclick={() => onselect("split")}>
+    <Icon icon={columns} class="size-[14px]" aria-hidden="true" /><span class="toolbar-label">Split</span>
   </Button>
 </div>

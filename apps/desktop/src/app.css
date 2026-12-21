@@ -348,6 +348,11 @@
     @apply opacity-[0.58];
   }
 
+  :root[data-theme="dark"] .ui-input[type="search"]::placeholder {
+    color: var(--ui-muted);
+    opacity: 1;
+  }
+
   .settings-interval {
     @apply grid grid-cols-[65px_49px] items-center gap-[5px];
   }
@@ -443,6 +448,12 @@
   .app-bar .ui-picker-trigger .ui-icon { color: var(--ui-muted); }
   .app-bar .ui-icon { --ui-icon-size: 14px; }
   .app-bar .ui-picker-chevron { width: 12px; }
+
+  /* The toolbar can be narrow even in a wide window with Projects docked. */
+  @container toolbar (width < 764px) {
+    .toolbar-label { @apply sr-only; }
+    .app-bar .ui-button-segment { width: 34px; padding-inline: 0; }
+  }
   .ui-picker-menu, #project-search-results, dialog { box-shadow: var(--ui-shadow); }
 
   .ui-picker-menu {

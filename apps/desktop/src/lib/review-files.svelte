@@ -7,6 +7,7 @@ import search from "@iconify-icons/lucide/search";
 import x from "@iconify-icons/lucide/x";
 import { type ComponentProps, type Snippet, tick } from "svelte";
 import ReviewFileTree from "./review-file-tree.svelte";
+import ReviewTotals from "./review-totals.svelte";
 import Button from "./ui/button.svelte";
 
 interface Properties extends ComponentProps<typeof ReviewFileTree> {
@@ -56,14 +57,7 @@ async function toggleSearch(): Promise<void> {
 
 <header class="shrink-0 px-[16px] pt-3 pb-4">
   <div class="flex flex-wrap items-center gap-1">
-    <strong class="me-auto text-[14px]">Files <span class="text-[12px] font-normal text-muted">{count}</span></strong>
-    {#if lineTotals.added || lineTotals.removed}
-      <span class="flex gap-1.5 font-mono text-[12px] font-semibold tabular-nums" role="group"
-        aria-label={`Total lines added ${ lineTotals.added }, lines removed ${ lineTotals.removed }`}>
-        {#if lineTotals.added}<span class="text-added-ink" aria-hidden="true">+{lineTotals.added.toLocaleString("en")}</span>{/if}
-        {#if lineTotals.removed}<span class="text-removed-ink" aria-hidden="true">-{lineTotals.removed.toLocaleString("en")}</span>{/if}
-      </span>
-    {/if}
+    <ReviewTotals {count} {...lineTotals} />
     {#if count}
       <div class="flex gap-[4px] text-muted [--ui-icon-size:15px]">
         <Button variant="quiet" title="Search files" aria-label="Search files" aria-expanded={searching}

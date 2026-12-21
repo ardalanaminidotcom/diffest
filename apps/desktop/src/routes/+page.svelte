@@ -1968,9 +1968,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   <main class="contents" inert={settingsOpen}>
   <!-- Only the bundled Pierre symbols are inserted. Project paths never enter the SVG markup. -->
   <div class="absolute size-0 overflow-hidden" aria-hidden="true">{@html getBuiltInSpriteSheet("complete")}</div>
-  <header class="app-bar relative z-4 col-start-2 row-start-2 box-border grid min-h-(--ui-toolbar-height) min-w-0 grid-cols-[minmax(0,1fr)_auto]
-    content-center items-center gap-x-4 border-be border-divider bg-surface px-[1.4rem] py-[0.35rem]">
-    <div class="flex min-w-0 flex-wrap items-center gap-[0.45rem]">
+  <header class="app-bar @container/toolbar relative z-4 col-start-2 row-start-2 box-border flex min-h-(--ui-toolbar-height) min-w-0
+    items-center gap-4 border-be border-divider bg-surface px-[1.4rem] py-[0.35rem]">
+    <div class="flex min-w-0 flex-1 items-center gap-[0.45rem]">
       {#if githubProject && !viewingCheckoutPulls}
         <span class="truncate text-[14px] font-[650] text-foreground" title={githubProject.repository.fullName}>
           {githubProject.repository.fullName}
@@ -1978,9 +1978,9 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         {#if !projectSidebar.docked}<GitHubIndicator repository={githubProject.repository.fullName} />{/if}
       {:else if activeProject}
         {@const project = activeProject}
-        <span class="max-w-[min(14rem,17vw)] truncate text-[14px] font-[650] text-foreground" title={project.name}>{project.name}</span>
+        <span class="max-w-[min(14rem,17vw,23cqi)] truncate text-[14px] font-[650] text-foreground" title={project.name}>{project.name}</span>
         {#if !projectSidebar.docked}<GitHubIndicator repository={project.githubRepository?.fullName} />{/if}
-        <div class="flex min-w-0 max-w-full items-center gap-1 [&>.ui-picker]:min-w-[4.25rem]">
+        <div class="flex min-w-[220px] flex-1 items-center gap-1">
           <WorktreePicker {project} checkout={activeCheckout} {checkoutLabel} {busy}
             onselect={path => { void run(() => openWorktree(path, project.id)); }} />
           {#if revisions}
@@ -1988,7 +1988,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
             <Picker id="branch-picker" label="Branch" value={revisions.currentBranch ?? ""} groups={checkoutBranches}
               placeholder={branchLabel} disabled={busy || checkoutBranches.length === 0} minMenuWidth={224}
               title={revisions.currentBranch ? branchLabel : `Detached HEAD · ${ revisions.headCommit ?? branchLabel }`}
-              class={revisions.currentBranch ? "max-w-[min(16rem,24vw)]" : "max-w-[min(16rem,24vw)] [&_.ui-picker-value]:font-mono"}
+              class={revisions.currentBranch ? "" : "[&_.ui-picker-value]:font-mono"}
               onselect={switchBranch}>
               {#snippet icon()}
                 <Icon icon={revisions?.currentBranch ? gitBranch : gitCommitHorizontal} class="ui-icon" aria-hidden="true" />
@@ -2000,7 +2000,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
         <span class="truncate text-muted">Local Git review</span>
       {/if}
       {#if githubProject}
-        <div class="ms-auto flex items-center gap-[0.45rem]">
+        <div class="ms-auto flex shrink-0 items-center gap-[0.45rem]">
           {#if pullRefreshStatus}
             {@const refreshing = pullRefreshStatus === "refreshing"}
             <span class="sr-only" role="status">{refreshing ? "Refreshing review…" : "New changes available"}</span>
@@ -2017,7 +2017,7 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           }} />
         </div>
       {:else}
-      <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-[0.45rem]">
+      <div class="ms-auto flex shrink-0 items-center gap-[0.45rem]">
         <span class="sr-only" role="status">{canRefreshReview && comparisonUpdate !== "branch_deleted"
           ? "Review update available" : ""}</span>
         {#if comparisonUpdate === "branch_deleted"}

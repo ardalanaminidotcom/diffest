@@ -23,6 +23,8 @@ Start with a 234px Projects sidebar and a 300px Files sidebar. Keep both indepen
 
 Show the detected project icon or the user’s choice. A click on the icon previews changes in a popover. Keep the pinned drag handle separate. Below 191px, hide the icon to give names and paths room and keep the picker available through the project menu. Only projects with a GitHub repository show the GitHub mark, which opens the repository in a browser. Keep the local path on linked checkouts and show the full repository name for GitHub-only projects.
 
+Keep the review toolbar on one 54px row. When space is tight, show icons for Unified and Split and shorten the Pull label to the action and count. Keep the full labels accessible. Use the same Files heading and grouped line totals in the PR overview and sidebar.
+
 Keep the review modes in one row and highlight the selected mode with the selection fill. In Range, place the down arrow between the Target and Source labels so both branch pickers get the full remaining width. Clicking it swaps the branches. Center the file icon, grouped change counts, Git status and checkbox on the same line in both file layouts.
 
 Use a 44px diff header. Below 600px of available diff width, put image controls above their preview. Tighten the header gaps below 460px and use labeled icons when preview controls or badges compete with staging actions. Below 350px, move counts and actions to a second row and use a 76px header. Keep the virtualized viewer’s header measurements in sync with those heights.

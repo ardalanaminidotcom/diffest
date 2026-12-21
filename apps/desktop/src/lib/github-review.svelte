@@ -33,6 +33,7 @@ import MarkdownDocument from "./markdown-document.svelte";
 import { parseGitHubReviewPatch } from "./patch.js";
 import ReviewFiles from "./review-files.svelte";
 import ReviewStream from "./review-stream.svelte";
+import ReviewTotals from "./review-totals.svelte";
 import { selectionIndex } from "./selection-index.js";
 import Button from "./ui/button.svelte";
 import Picker, { type Choice } from "./ui/picker.svelte";
@@ -877,13 +878,9 @@ export async function refresh(): Promise<void> {
               findReferences={findOverviewReferences} />
           {/if}
           <footer class="mt-6 flex flex-wrap items-center justify-between gap-2 border-bs border-divider pt-5">
-            <p class="m-0 text-[12px] font-semibold text-muted">
-              {currentOverview.changedFiles} changed {currentOverview.changedFiles === 1 ? "file" : "files"}
-              {#if currentOverview.additions !== undefined && currentOverview.deletions !== undefined}
-                · <code class="text-added-ink">+{currentOverview.additions}</code>
-                <code class="text-removed-ink">−{currentOverview.deletions}</code>
-              {/if}
-            </p>
+            <div class="flex flex-wrap items-center gap-x-[14px] gap-y-1">
+              <ReviewTotals count={currentOverview.changedFiles} added={currentOverview.additions} removed={currentOverview.deletions} />
+            </div>
             {#if files.length}
               <Button variant="primary" class="inline-flex items-center gap-2 px-4 py-2"
                 onclick={() => void jumpToFile(order.find(index => !viewed.has(index)) ?? order[0])}>

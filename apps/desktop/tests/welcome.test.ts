@@ -640,6 +640,34 @@ function fillField(target: HTMLElement, label: string, value: string): void {
   flushSync();
 }
 
+it("formats PR totals consistently while distinguishing all changed files from loaded files", async () => {
+  revisionCommands.mockResolvedValue([]);
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        additions: 3749,
+        deletions: 1286,
+      };
+    }
+    return null;
+  });
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const overview = await vi.waitFor(() => element(target, "#pr-overview-panel footer"));
+  const files = element(target, "#changed-files header");
+  expect(overview.textContent).toContain("Files 3");
+  expect(files.textContent).toContain("Files 2");
+  for (const summary of [overview, files]) {
+    expect(summary.textContent).toContain("+3,749");
+    expect(summary.textContent).toContain("-1,286");
+  }
+});
+
 it("starts a pull request review at the first unviewed file from the overview", async () => {
   revisionCommands.mockResolvedValue([]);
   githubCommands.mockImplementation(async (command) => {
@@ -1139,6 +1167,8 @@ it("searches authorized repositories and opens a pull request from its GitHub UR
   expect(element(target, "#pr-diff-panel").textContent).not.toMatch(/Base b555555|Head a777777/u);
   element(target, "#pr-diff-tab").click();
   await vi.waitFor(() => expect(displayedPatch(target, "#file-review-0")).toContain("new widget"));
+  expect(githubButton(target, "Unified").title).toBe("Unified");
+  expect(githubButton(target, "Split").title).toBe("Split");
   githubButton(target, "Split").click();
   await vi.waitFor(() => expect(githubButton(target, "Split").getAttribute("aria-pressed")).toBe("true"));
   expect(githubCommands).toHaveBeenCalledWith("github_open_pull", expect.objectContaining({
@@ -1339,7 +1369,7 @@ it("searches both PR groups and keeps a diff pinned while GitHub updates viewed 
   expect(progress.getAttribute("value")).toBe("1");
   expect(sidebarTree(target)?.querySelector("[title='worktree.test.ts']")).toBeNull();
   overview.click();
-  expect(element(target, "#pr-overview-panel").textContent).toContain("4 changed files");
+  expect(element(target, "#pr-overview-panel footer").textContent).toContain("Files 4");
   expect(sidebarTree(target)?.querySelector("[title='worktree.test.ts']")).toBeNull();
   diff.click();
   const listRequests = githubCommands.mock.calls.filter(([command]) => command === "github_pulls").length;
@@ -1944,6 +1974,7 @@ it("promotes Pull when auto-fetch finds incoming commits and restores Fetch afte
     upstreamBehind: 1,
   });
   await vi.waitFor(() => expect(primary.textContent.trim()).toBe("Pull 1 commit"));
+  expect(primary.title).toBe("Pull 1 commit");
   element(target, "#git-actions").click();
   flushSync();
   expect(element(target, "#git-actions-options [value=fetch]").textContent).toContain("Fetch");
@@ -1952,6 +1983,7 @@ it("promotes Pull when auto-fetch finds incoming commits and restores Fetch afte
   const tickMilliseconds = 60_000;
   await vi.advanceTimersByTimeAsync(tickMilliseconds);
   await vi.waitFor(() => expect(primary.textContent.trim()).toBe("Pull 3 commits"));
+  expect(primary.title).toBe("Pull 3 commits");
   primary.click();
   await vi.waitFor(() => expect(primary.textContent.trim()).toBe("Fetch"));
   expect(revisionCommands).toHaveBeenCalledWith("pull_revisions", {
