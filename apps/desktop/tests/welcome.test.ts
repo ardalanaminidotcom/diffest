@@ -686,6 +686,36 @@ async function openPullOverview(review: GitHubReview): Promise<HTMLElement> {
   return target;
 }
 
+it("updates the PR label and distinct status icon on both Overview and Diff", async () => {
+  const target = await openPullOverview(githubReview);
+  const status = element(target, "[data-pr-center] > header p");
+  expect(status.textContent).toContain("Open");
+  const icons = new Set([element(status, "svg").innerHTML]);
+
+  async function update(state: GitHubReview["state"], draft: boolean, label: string): Promise<void> {
+    githubCommands.mockImplementation(async (command) => {
+      if (command !== "github_viewed") return null;
+      return {
+        ...syncedGithubViewed,
+        overview: {
+          ...githubReview,
+          state,
+          draft,
+        },
+      };
+    });
+    globalThis.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(status.textContent).toContain(label));
+    icons.add(element(status, "svg").innerHTML);
+  }
+
+  await update("open", true, "Draft");
+  element(target, "#pr-diff-tab").click();
+  await update("closed", true, "Closed");
+  await update("merged", false, "Merged");
+  expect(icons.size).toBe(4);
+});
+
 it("keeps the author avatar visible when focus refreshes the PR overview", async () => {
   const review = {
     ...githubReview,
@@ -3056,6 +3086,62 @@ it("opens the GitHub mark in the browser without selecting the project", async (
   expect(target.querySelector(".project-open[aria-current]")).toBeNull();
 });
 
+it("shows the saved icon and repository link in the collapsed toolbar for a GitHub-only project", async () => {
+  projectIcons.mockResolvedValue({
+    files : [],
+    choice: {
+      kind : "letters",
+      text : "AW",
+      color: "Violet",
+    },
+  });
+  const target = await openPullOverview(githubReview);
+  const toolbar = element(target, ".app-bar");
+  const toggle = element(target, "button[aria-controls=projects]");
+  const link = "button[aria-label='Open acme/widgets on GitHub']";
+  expect(toolbar.textContent).not.toContain("AW");
+  expect(toolbar.querySelector(link)).toBeNull();
+  toggle.click();
+  flushSync();
+  expect(toolbar.textContent).toContain("AW");
+  expect(toolbar.textContent).toContain("acme/widgets");
+  revisionCommands.mockRejectedValueOnce(new Error("Browser unavailable"));
+  element(toolbar, link).click();
+  expect(invoke).toHaveBeenCalledWith("open_external_url", { url: "https://github.com/acme/widgets" });
+  const error = "Couldn’t open GitHub in your browser.";
+  await vi.waitFor(() => expect(target.textContent).toContain(error));
+  element(toolbar, link).click();
+  await vi.waitFor(() => expect(target.textContent).not.toContain(error));
+  toggle.click();
+  flushSync();
+  expect(toolbar.textContent).not.toContain("AW");
+  expect(toolbar.querySelector(link)).toBeNull();
+  expect(projectIcons).toHaveBeenCalledTimes(1);
+});
+
+it("shows the detected icon without a GitHub button for a local project in the collapsed toolbar", async () => {
+  const source = "data:image/png;base64,AAAA";
+  projectIcons.mockResolvedValue({
+    files: [
+      {
+        path: "favicon.png",
+        src : source,
+      },
+    ],
+    choice: null,
+  });
+  revisionCommands.mockResolvedValueOnce([project]).mockResolvedValue(mainRevisions);
+  const target = render();
+  const row = await vi.waitFor(() => element(target, projectRow));
+  row.click();
+  await vi.waitFor(() => element(target, "#branch-picker"));
+  element(target, "button[aria-controls=projects]").click();
+  flushSync();
+  const toolbar = element(target, ".app-bar");
+  expect(element(toolbar, "img").getAttribute("src")).toBe(source);
+  expect(toolbar.querySelector("button[aria-label$='on GitHub']")).toBeNull();
+});
+
 async function openProjectIconPicker(target: HTMLElement, button: HTMLElement): Promise<HTMLElement> {
   button.click();
   return vi.waitFor(() => element(target, "dialog[open]"));
@@ -4384,8 +4470,11 @@ it("explains required private access and opens the saved repository after author
   githubButton(target, "Open GitHub Settings").click();
 
   const settings = await vi.waitFor(() => element(target, "main[aria-label=Settings]"));
+  expect(settings.textContent).toContain("Repository access");
   githubButton(settings, "Enable private repository access").click();
   await vi.waitFor(() => expect(settings.textContent).toContain("Public and private repositories"));
+  expect(settings.textContent).not.toContain("Repository access");
+  expect(settings.textContent).not.toContain("Enable private repository access");
   await returnToReview(settings);
   await chooseGitHubPull(target, githubPull.number);
   await vi.waitFor(() => expect(target.textContent).toContain(githubReview.description));
@@ -5040,6 +5129,8 @@ it("clones into the chosen folder and adds the checkout to the Projects list", a
   element(target, "button[aria-controls=projects]").click();
   flushSync();
   expect(element(target, toolbarBadge).title).toBe("acme/demo");
+  element(target, ".app-bar button[aria-label='Open acme/demo on GitHub']").click();
+  expect(invoke).toHaveBeenCalledWith("open_external_url", { url: "https://github.com/acme/demo" });
 });
 
 it("opens the added checkout, switches worktrees, and shows size changes only for binary patches", async () => {

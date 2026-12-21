@@ -5,7 +5,7 @@ import folder from "@iconify-icons/lucide/folder";
 import rotateCcw from "@iconify-icons/lucide/rotate-ccw";
 import x from "@iconify-icons/lucide/x";
 import { invoke } from "@tauri-apps/api/core";
-import { onMount } from "svelte";
+import { type Snippet, onMount } from "svelte";
 import GitHubAvatar from "./github-avatar.svelte";
 import ProjectIconLibrary from "./project-icon-library.svelte";
 import {
@@ -190,30 +190,42 @@ async function save(): Promise<void> {
   }
   close();
 }
+
+function toolbarIcon(): Snippet {
+  // eslint-disable-next-line no-undef -- Svelte defines this snippet in the template below.
+  return compactMark;
+}
+
+export { toolbarIcon };
 </script>
 
 <svelte:window onresize={position} />
 
-{#snippet fallback()}
+{#snippet fallback(compact: boolean)}
   <span class="grid size-full place-items-center rounded-[inherit] bg-group text-muted">
-    <Icon icon={folder} class="block size-[19px]" aria-hidden="true" />
+    <Icon icon={folder} class={["block", compact ? "size-[16px]" : "size-[19px]"]} aria-hidden="true" />
   </span>
 {/snippet}
 
-{#snippet mark(choice: Choice)}
+{#snippet compactMark()}
+  {@render mark(saved, true)}
+{/snippet}
+
+{#snippet mark(choice: Choice, compact = false)}
   {@const file = choice?.kind === "file" ? options.find(item => item.path === choice.path) : files[0]}
   {@const src = choice?.kind === "image" ? choice.src : file?.src}
-  <span class="grid size-[27px] shrink-0 place-items-center rounded-[28%]">
+  <span class={["grid shrink-0 place-items-center rounded-[28%]", compact ? "size-[22px] text-[11px]" : "size-[27px]"]}
+    aria-hidden="true">
     {#if choice?.kind === "emoji"}
-      <span class="text-[21px] leading-none">{validIcon(choice) ? choice.emoji : "·"}</span>
+      <span class={["leading-none", compact ? "text-[17px]" : "text-[21px]"]}>{validIcon(choice) ? choice.emoji : "·"}</span>
     {:else if choice?.kind === "lucide" || choice?.kind === "letters"}
       <span class="paint grid size-full place-items-center rounded-[inherit]" style:--paint={colors[choice.color]}>
         {#if choice.kind === "letters"}
           <strong>{choice.text || "·"}</strong>
         {:else if catalog[choice.name]}
-          <Icon icon={{ width: 24, height: 24, ...catalog[choice.name] }} class="size-[17px]" />
+          <Icon icon={{ width: 24, height: 24, ...catalog[choice.name] }} class={compact ? "size-[14px]" : "size-[17px]"} />
         {:else}
-          <Icon icon={folder} class="size-[17px]" />
+          <Icon icon={folder} class={compact ? "size-[14px]" : "size-[17px]"} />
         {/if}
       </span>
     {:else if src?.startsWith("data:image/") && src !== unreadable}
@@ -226,10 +238,10 @@ async function save(): Promise<void> {
         }} />
     {:else if !choice && owner && !loading}
       <GitHubAvatar url={`https://avatars.githubusercontent.com/${ encodeURIComponent(owner) }`}>
-        {@render fallback()}
+        {@render fallback(compact)}
       </GitHubAvatar>
     {:else}
-      {@render fallback()}
+      {@render fallback(compact)}
     {/if}
   </span>
 {/snippet}

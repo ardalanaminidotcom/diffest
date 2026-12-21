@@ -25,6 +25,8 @@
   --color-hover: var(--ui-hover);
   --color-added: var(--ui-added);
   --color-removed: var(--ui-removed);
+  --color-merged: var(--ui-merged);
+  --color-merged-ink: var(--ui-merged-ink);
   --color-added-ink: var(--ui-added-ink);
   --color-removed-ink: var(--ui-removed-ink);
   --color-modified-ink: var(--ui-modified-ink);
@@ -50,6 +52,8 @@
     --ui-hover: #e9edf4;
     --ui-added: #e4f7ec;
     --ui-removed: #ffebec;
+    --ui-merged: #f2eaff;
+    --ui-merged-ink: #7540bf;
     --ui-added-ink: #08764a;
     --ui-removed-ink: #b93648;
     --ui-modified-ink: #85602e;
@@ -84,6 +88,7 @@
     --ui-control-height: 32px;
     --ui-control-radius: 7px;
     --ui-icon-size: 16px;
+    /* On macOS, Tauri adds trafficLightPosition.y to the 14pt native button frame. */
     --ui-title-bar-height: 44px;
     --ui-toolbar-height: 54px;
   }
@@ -106,6 +111,8 @@
     --ui-hover: #30323e;
     --ui-added: #19352f;
     --ui-removed: #40262f;
+    --ui-merged: #392851;
+    --ui-merged-ink: #c8a9ff;
     --ui-added-ink: #73dfb4;
     --ui-removed-ink: #ff99a2;
     --ui-modified-ink: #ffba79;
@@ -446,6 +453,7 @@
   }
 
   .app-bar .ui-picker-trigger .ui-icon { color: var(--ui-muted); }
+  .app-bar .repository-link { margin-inline-start: -4px; }
   .app-bar .ui-icon { --ui-icon-size: 14px; }
   .app-bar .ui-picker-chevron { width: 12px; }
 

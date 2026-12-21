@@ -10,10 +10,9 @@ import pin from "@iconify-icons/lucide/pin";
 import pinOff from "@iconify-icons/lucide/pin-off";
 import trash from "@iconify-icons/lucide/trash-2";
 import x from "@iconify-icons/lucide/x";
-import { invoke } from "@tauri-apps/api/core";
-import { tick } from "svelte";
-import GitHubIndicator from "./github-indicator.svelte";
+import { type Snippet, tick } from "svelte";
 import ProjectIcon from "./project-icon.svelte";
+import RepositoryLink, { repositoryLinkError } from "./repository-link.svelte";
 import { type Project, canOpenProject } from "./revisions.js";
 import Button from "./ui/button.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
@@ -51,6 +50,7 @@ let listElement = $state<HTMLDivElement>();
 let dragged = $state<Project | null>(null);
 let dropTarget = $state<DropTarget | null>(null);
 let linkError = $state<number | null>(null);
+const icons = $state<Record<number, ReturnType<typeof ProjectIcon>>>({});
 let iconId = $state<number | null>(null);
 let renamedId = $state<number | null>(null);
 let displayName = $state("");
@@ -204,15 +204,8 @@ function select(project: Project, index: number, value: string): void {
   if (value === "up" || value === "down") moveByOne(project, index, value === "down");
 }
 
-async function openRepository(project: Project): Promise<void> {
-  const repository = project.githubRepository?.fullName;
-  if (!repository) return;
-  linkError = null;
-  try {
-    await invoke("open_external_url", { url: `https://github.com/${ repository }` });
-  } catch {
-    linkError = project.id;
-  }
+function toolbarIcon(): Snippet | null {
+  return activeProjectId === null ? null : icons[activeProjectId]?.toolbarIcon() ?? null;
 }
 
 function dragStart(event: DragEvent, project: Project): void {
@@ -249,7 +242,7 @@ function drop(event: DragEvent, id: number): void {
   endDrag();
 }
 
-export { focusActions, focusProject };
+export { focusActions, focusProject, toolbarIcon };
 </script>
 
 {#snippet rows(items: Project[], isPinned: boolean)}
@@ -313,7 +306,8 @@ export { focusActions, focusProject };
               <Icon icon={gripVertical} class="ui-icon" aria-hidden="true" />
             </Button>
           {/if}
-          <ProjectIcon {project} {busy} editing={iconId === project.id} onedit={open => { iconId = open ? project.id : null; }} />
+          <ProjectIcon bind:this={icons[project.id]} {project} {busy} editing={iconId === project.id}
+            onedit={open => { iconId = open ? project.id : null; }} />
           <Button id={`project-open-${ project.id }`} variant="row" class="project-open min-w-0 border-transparent [&[aria-current]]:bg-transparent"
             title={checkout ?? repository ?? project.name} aria-current={selected ? "true" : undefined}
             onclick={() => onopen(project)} disabled={busy || !canOpenProject(project)}>
@@ -334,15 +328,12 @@ export { focusActions, focusProject };
             {/snippet}
           </Picker>
           {#if repository}
-            <Button variant="quiet" class="repository-link" aria-label={`Open ${ repository } on GitHub`}
-              title={`Open ${ repository } on GitHub`} onclick={() => void openRepository(project)}>
-              <GitHubIndicator {repository} />
-            </Button>
+            <RepositoryLink {repository} onfailure={failed => { linkError = failed ? project.id : null; }} />
           {/if}
         {/if}
       </div>
       {#if linkError === project.id}
-        <p role="alert" class="m-0 px-2 text-[12px] text-removed-ink">Couldn’t open GitHub in your browser.</p>
+        <p role="alert" class="m-0 px-2 text-[12px] text-removed-ink">{repositoryLinkError}</p>
       {/if}
       {#if project.worktreeError}
         <p class="m-0 px-[0.52rem] text-[0.85rem] wrap-anywhere text-muted">{project.worktreeError}</p>
@@ -421,19 +412,15 @@ export { focusActions, focusProject };
   .project-row:hover :global(.project-grip) { opacity: 1; }
   .project-row :global(.project-grip:is(:hover, :focus-visible, :active)) { opacity: 1; background: var(--ui-hover); }
   .project-row :global(.project-actions) { display: grid; grid-area: 1 / 2; }
+  .project-row :global(.repository-link) {
+    height: 100%;
+    padding-bottom: 5px;
+    grid-area: 2 / 2;
+  }
   .project-row :global(.project-actions > button) {
     --highlight-inset: 5px 3px 1px;
     border-radius: 0;
     outline: none;
-  }
-  .project-row :global(.repository-link) {
-    --highlight-inset: 0 3px 5px;
-    grid-area: 2 / 2;
-    outline-offset: -2px;
-  }
-  /* Fill each hit area and center the icon in its 26 × 21px highlight. */
-  .project-row :global(.project-actions > button),
-  .project-row :global(.repository-link) {
     position: relative;
     isolation: isolate;
     min-height: 0;
@@ -442,8 +429,7 @@ export { focusActions, focusProject };
     border: 0;
     background: transparent;
   }
-  .project-row :global(.project-actions > button)::before,
-  .project-row :global(.repository-link)::before {
+  .project-row :global(.project-actions > button)::before {
     content: "";
     position: absolute;
     inset: var(--highlight-inset);
@@ -453,22 +439,17 @@ export { focusActions, focusProject };
   .project-row :global(.project-actions > button:focus-visible)::before {
     outline: 2px solid var(--ui-accent);
   }
-  .project-row :global(.project-actions > button[aria-disabled="false"]:is(:hover, :focus-visible))::before,
-  .project-row :global(.repository-link:hover)::before {
+  .project-row :global(.project-actions > button[aria-disabled="false"]:is(:hover, :focus-visible))::before {
     background-color: color-mix(in srgb, var(--ui-foreground) 9%, transparent);
   }
   .project-row :global(.project-actions > button[aria-disabled="false"]:is(:active, [aria-expanded="true"]))::before {
     background-color: color-mix(in srgb, var(--ui-foreground) 14%, transparent);
   }
-  .project-row :global(.repository-link:hover .github-indicator) { color: var(--ui-accent); }
-  .project-row :global(.github-indicator) { pointer-events: none; }
-  .project-row :global(.github-indicator svg) { width: 14px; height: 14px; }
   @media (hover: hover) {
     .project-row:not(:hover, :focus-within, .selected) :global(.project-actions > button) { opacity: 0; }
   }
   @media (prefers-reduced-motion: no-preference) {
     .project-row,
-    .project-row :global(.project-actions > button)::before,
-    .project-row :global(.repository-link)::before { transition: background-color 160ms; }
+    .project-row :global(.project-actions > button)::before { transition: background-color 160ms; }
   }
 </style>

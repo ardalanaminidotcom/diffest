@@ -10,7 +10,10 @@ import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowRight from "@iconify-icons/lucide/arrow-right";
 import externalLink from "@iconify-icons/lucide/external-link";
+import gitMerge from "@iconify-icons/lucide/git-merge";
 import gitPullRequest from "@iconify-icons/lucide/git-pull-request";
+import gitPullRequestClosed from "@iconify-icons/lucide/git-pull-request-closed";
+import gitPullRequestDraft from "@iconify-icons/lucide/git-pull-request-draft";
 import loaderCircle from "@iconify-icons/lucide/loader-circle";
 import { invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, tick, untrack } from "svelte";
@@ -103,6 +106,32 @@ let outdated = $state(false);
 let restoringRevision = $state.raw<GitHubRevision | null>(null);
 let needsLatest = $state(false);
 const panels = ["overview", "diff"] as const;
+const pullStates = {
+  open: {
+    label: "Open",
+    icon : gitPullRequest,
+    ink  : "text-added-ink",
+    fill : "bg-added",
+  },
+  draft: {
+    label: "Draft",
+    icon : gitPullRequestDraft,
+    ink  : "text-muted",
+    fill : "bg-group",
+  },
+  closed: {
+    label: "Closed",
+    icon : gitPullRequestClosed,
+    ink  : "text-removed-ink",
+    fill : "bg-removed",
+  },
+  merged: {
+    label: "Merged",
+    icon : gitMerge,
+    ink  : "text-merged-ink",
+    fill : "bg-merged",
+  },
+};
 let panel = $state<(typeof panels)[number]>("overview");
 let openedDiff = $state(false);
 let overview = $state.raw<GitHubPullOverview | null>(null);
@@ -826,15 +855,14 @@ export async function refresh(): Promise<void> {
 ]} style:--files-width={`${ filesWidth }px`}>
   <div class="@container/pull flex min-h-0 min-w-0 flex-col" data-pr-center>
     {#if review && currentOverview}
-      {@const open = currentOverview.state === "open" && !currentOverview.draft}
+      {@const status = pullStates[currentOverview.state === "open" && currentOverview.draft ? "draft" : currentOverview.state]}
       <header class="box-border flex min-h-[44px] shrink-0 flex-wrap items-center gap-[8px] border-be border-divider px-[16px] py-[5.5px]
         @max-[465px]/pull:grid @max-[465px]/pull:grid-cols-[1fr_auto] @max-[465px]/pull:py-[10px]">
         <p class="m-0 flex flex-wrap items-center gap-2">
-          <Icon icon={gitPullRequest} class={["ui-icon", open ? "text-added-ink" : "text-muted"]} aria-hidden="true" />
+          <Icon icon={status.icon} class={["ui-icon", status.ink]} aria-hidden="true" />
           <strong>PR #{review.number}</strong>
-          <span class={["rounded-full px-2 py-0.5 text-[11px] font-semibold", open ? "bg-added text-added-ink" : "bg-group text-muted"]}>
-            {currentOverview.state === "merged" ? "Merged" : currentOverview.state === "closed" ? "Closed"
-              : currentOverview.draft ? "Draft" : "Open"}
+          <span class={["rounded-full px-2 py-0.5 text-[11px] font-semibold", status.fill, status.ink]}>
+            {status.label}
           </span>
         </p>
         <div class="ui-segmented @max-[465px]/pull:col-span-full" bind:this={panelTabs} role="tablist" aria-label="Pull request">

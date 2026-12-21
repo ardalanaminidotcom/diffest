@@ -32,7 +32,6 @@ import { type FileDetails, fileDetailsSource, fileSizeChange } from "../lib/file
 import { reviewFileOrder, samePaths } from "../lib/file-hierarchy.js";
 import GitActions, { type GitAction } from "../lib/git-actions.svelte";
 import { GitHubConnection } from "../lib/github-connection.svelte.js";
-import GitHubIndicator from "../lib/github-indicator.svelte";
 import {
   removeOtherAccountSnapshots, removeProjectSnapshots, saveCheckoutPulls,
   savePullLayout, savedCheckoutPulls, savedPullLayout,
@@ -48,6 +47,7 @@ import ProjectAddDialog from "../lib/project-add-dialog.svelte";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
 import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
+import RepositoryLink, { repositoryLinkError } from "../lib/repository-link.svelte";
 import ReviewFiles from "../lib/review-files.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
 import { type ReviewSession, ReviewSessions, availableReviewRange } from "../lib/review-session.js";
@@ -275,6 +275,9 @@ const branchLabel = $derived(revisions?.currentBranch?.replace(/^refs\/heads\//u
   ?? revisions?.headCommit?.slice(0, 7) ?? "Detached HEAD");
 let gitActionStatus = $state("");
 let gitActionFailed = $state(false);
+let repositoryLinkFailed = $state(false);
+const notification = $derived(repositoryLinkFailed ? repositoryLinkError : gitActionStatus);
+const notificationFailed = $derived(repositoryLinkFailed || gitActionFailed);
 let syncing = $state(false);
 let backgroundFetchError = $state("");
 let fetchScheduleStart = $state(0);
@@ -1971,15 +1974,21 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   <header class="app-bar @container/toolbar relative z-4 col-start-2 row-start-2 box-border flex min-h-(--ui-toolbar-height) min-w-0
     items-center gap-4 border-be border-divider bg-surface px-[1.4rem] py-[0.35rem]">
     <div class="flex min-w-0 flex-1 items-center gap-[0.45rem]">
+      {#snippet projectIdentity(name: string, repository?: string)}
+        {#if !projectSidebar.docked}
+          {@render projectList?.toolbarIcon()?.()}
+        {/if}
+        <span class={["truncate text-[14px] font-[650] text-foreground",
+          (!githubProject || viewingCheckoutPulls) && "max-w-[min(14rem,17vw,23cqi)]"]} title={name}>{name}</span>
+        {#if !projectSidebar.docked && repository}
+          <RepositoryLink {repository} onfailure={failed => { repositoryLinkFailed = failed; }} />
+        {/if}
+      {/snippet}
       {#if githubProject && !viewingCheckoutPulls}
-        <span class="truncate text-[14px] font-[650] text-foreground" title={githubProject.repository.fullName}>
-          {githubProject.repository.fullName}
-        </span>
-        {#if !projectSidebar.docked}<GitHubIndicator repository={githubProject.repository.fullName} />{/if}
+        {@render projectIdentity(githubProject.repository.fullName, githubProject.repository.fullName)}
       {:else if activeProject}
         {@const project = activeProject}
-        <span class="max-w-[min(14rem,17vw,23cqi)] truncate text-[14px] font-[650] text-foreground" title={project.name}>{project.name}</span>
-        {#if !projectSidebar.docked}<GitHubIndicator repository={project.githubRepository?.fullName} />{/if}
+        {@render projectIdentity(project.name, project.githubRepository?.fullName)}
         <div class="flex min-w-[220px] flex-1 items-center gap-1">
           <WorktreePicker {project} checkout={activeCheckout} {checkoutLabel} {busy}
             onselect={path => { void run(() => openWorktree(path, project.id)); }} />
@@ -2045,13 +2054,16 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   <div class="pointer-events-none fixed right-3 bottom-3 z-20 w-fit max-w-[min(24rem,calc(100vw-1.5rem))]">
     <div class={[
       "flex items-start gap-2 rounded-md border bg-surface p-2 shadow-md",
-      gitActionStatus ? "pointer-events-auto" : "sr-only",
-      gitActionFailed ? "border-removed-ink" : "border-divider",
+      notification ? "pointer-events-auto" : "sr-only",
+      notificationFailed ? "border-removed-ink" : "border-divider",
     ]}>
       <p id="git-action-status" class="m-0 max-h-40 min-w-0 flex-1 overflow-auto overscroll-none px-1 py-1.5 whitespace-pre-wrap wrap-anywhere"
-        role={gitActionFailed ? "alert" : "status"}>{gitActionStatus}</p>
-      {#if gitActionStatus}
-        <Button variant="quiet" aria-label="Dismiss Git notification" onclick={() => { gitActionStatus = ""; }}>
+        role={notificationFailed ? "alert" : "status"}>{notification}</p>
+      {#if notification}
+        <Button variant="quiet" aria-label="Dismiss Git notification" onclick={() => {
+          if (repositoryLinkFailed) repositoryLinkFailed = false;
+          else gitActionStatus = "";
+        }}>
           <Icon icon={x} class="ui-icon" aria-hidden="true" />
         </Button>
       {/if}
@@ -2259,19 +2271,20 @@ function stageWorktreePatch(patch: WorktreePatch): void {
     onsavefetchinterval={saveGitFetchInterval}>
     {#snippet github()}
       {#snippet accountHeading()}
-        <div class="mt-[15px] mb-[20px] flex items-center gap-[14px]" role="status">
-          <span class="grid size-[48px] shrink-0 place-items-center rounded-full bg-group">
+        <div class="flex min-w-0 items-center gap-[13px] @max-[490px]/account:gap-2" role="status">
+          <span class="grid size-[48px] shrink-0 place-items-center rounded-full bg-group
+            @max-[490px]/account:size-[37px] @max-[490px]/account:[&>svg]:size-[22px]">
             <Icon icon={githubIcon} width="26" aria-hidden="true" />
           </span>
           <div class="min-w-0">
-            <strong class="text-[15px] tracking-tight wrap-anywhere">
+            <strong class="text-[15px] tracking-tight wrap-anywhere @max-[490px]/account:text-[13px]">
               {#if githubConnection.account}
                 <span class="sr-only">Connected as </span>@{githubConnection.account.login}
               {:else}
                 Connect GitHub
               {/if}
             </strong>
-            <p class="m-0 mt-[3px] text-muted">
+            <p class="m-0 mt-[3px] text-muted @max-[490px]/account:text-[12px]">
               {#if githubConnection.account}
                 {githubConnection.account.privateRepositories ? "Public and private repositories" : "Public repositories"}
               {:else}
@@ -2293,19 +2306,29 @@ function stageWorktreePatch(patch: WorktreePatch): void {
           {githubConnection.action === "signingOut" ? "Signing out…" : "Connecting to GitHub…"}
         </p>
       {:else if githubConnection.account}
-        {@render accountHeading()}
-        <div class="flex flex-wrap gap-2">
-          <Button onclick={() => void githubConnection.connect(githubConnection.account?.privateRepositories)}>Switch account</Button>
-          <Button variant="text" onclick={() => void githubConnection.disconnect()}>Sign out</Button>
+        <div class="@container/account mt-[15px]">
+          <div class="flex items-center justify-between gap-[13px] @max-[490px]/account:grid @max-[490px]/account:justify-normal
+            @max-[490px]/account:gap-2">
+            {@render accountHeading()}
+            <div class="flex shrink-0 flex-wrap items-center justify-between gap-[13px] @max-[490px]/account:gap-2">
+              <Button onclick={() => void githubConnection.connect(githubConnection.account?.privateRepositories)}>Switch account</Button>
+              <Button variant="text" class="min-h-[32px] px-[8px]" onclick={() => void githubConnection.disconnect()}>Sign out</Button>
+            </div>
+          </div>
           {#if !githubConnection.account.privateRepositories}
-            <Button variant="text" onclick={() => void githubConnection.connect(true)}>Enable private repository access</Button>
+            <div class="mt-[13px] flex items-center justify-between gap-2 border-bs border-divider pt-[12px] @max-[490px]/account:mt-[10px]">
+              <span class="text-[13px] font-semibold @max-[490px]/account:hidden">Repository access</span>
+              <Button variant="text" class="min-h-[32px] px-[8px]" onclick={() => void githubConnection.connect(true)}>
+                Enable private repository access
+              </Button>
+            </div>
           {/if}
         </div>
         <p class="mt-[24px] border-bs border-divider pt-[14px] text-muted">
           This account applies to all projects. Viewed marks sync with GitHub when permitted.
         </p>
       {:else}
-        {@render accountHeading()}
+        <div class="mt-[15px] mb-[20px]">{@render accountHeading()}</div>
         <label class="mb-3 flex items-start gap-2">
           <span class="ui-checkbox-control">
             <input class="ui-checkbox" type="checkbox" bind:checked={includePrivateRepositories} />

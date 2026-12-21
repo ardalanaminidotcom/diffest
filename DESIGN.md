@@ -13,6 +13,8 @@ The semantic `--ui-*` properties in [app.css](apps/desktop/src/app.css) are the 
 
 Use the accent for focus, active tabs, and review progress. Use a soft selection fill and stronger text for the active project or file. Viewed checkboxes indicate file or group progress independently of selection. A dash marks a partially viewed group. Added and removed counts pair their colors with explicit signs.
 
+Give each pull request state a distinct icon and a matching label in both Overview and Diff. Use green for Open, muted gray for Draft, purple for Merged, and red for Closed.
+
 ## Typography
 
 Use the system sans-serif for interface labels and filenames. Reserve monospace for paths when shown as code, revision identifiers, and change counts. Use stronger weight for section headers and filenames, and muted text for secondary metadata.
@@ -24,6 +26,8 @@ Start with a 234px Projects sidebar and a 300px Files sidebar. Keep both indepen
 Label the docked sidebar Projects beside its toggle. Keep the app icon, name, and version together as static information in the footer. The update action and Settings gear are separate buttons. In Settings, put the scope picker above the navigation. Show GitHub and About only for Global, with About just above Return to review.
 
 Show the detected project icon or the user’s choice. A click on the icon previews changes in a popover. Keep the pinned drag handle separate. Below 191px, hide the icon to give names and paths room and keep the picker available through the project menu. Only projects with a GitHub repository show the GitHub mark, which opens the repository in a browser. Keep the local path on linked checkouts and show the full repository name for GitHub-only projects.
+
+Center the native macOS window controls in the 44px title bar. When Projects is collapsed or floating, show the selected project’s icon before its name in the toolbar and the GitHub button after it for linked repositories.
 
 Keep the review toolbar on one 54px row. When space is tight, show icons for Unified and Split and shorten the Pull label to the action and count. Keep the full labels accessible. Use the same Files heading and grouped line totals in the PR overview and sidebar.
 
