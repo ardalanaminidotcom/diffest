@@ -656,6 +656,40 @@ async function openPullOverview(review: GitHubReview): Promise<HTMLElement> {
   return target;
 }
 
+it("keeps the author avatar visible when focus refreshes the PR overview", async () => {
+  const review = {
+    ...githubReview,
+    authorAvatarUrl: "https://avatars.githubusercontent.com/u/123?v=4",
+  };
+  const target = await openPullOverview(review);
+  const overview = element(target, "#pr-overview-panel");
+  const avatar = await vi.waitFor(() => element(overview, "article > p img"));
+  const description = "Updated during review.";
+  githubCommands.mockImplementation(async (command) => {
+    if (command === "github_viewed") {
+      return {
+        ...syncedGithubViewed,
+        overview: {
+          ...review,
+          description,
+        },
+      };
+    }
+    return null;
+  });
+  vi.mocked(invoke).mockClear();
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(overview.textContent).toContain(description));
+  expect(element(overview, "article > p img")).toBe(avatar);
+  expect(invoke).not.toHaveBeenCalledWith("load_markdown_image", expect.anything());
+
+  avatar.dispatchEvent(new Event("error"));
+  flushSync();
+  expect(element(overview, "article > p").textContent).toContain("C @contributor");
+  globalThis.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => element(overview, "article > p img"));
+});
+
 it("formats PR totals consistently while distinguishing all changed files from loaded files", async () => {
   const target = await openPullOverview({
     ...githubReview,
