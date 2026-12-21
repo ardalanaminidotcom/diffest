@@ -17,7 +17,9 @@
   flex: none;
   max-width: calc(100% - 124px);
 }
-[data-column-number] { font-size: 12px; }
+
+/* Pierre sizes both in ch. A larger spacer shifts the code when it scrolls out of the DOM. */
+[data-column-number], [data-gutter-buffer] { font-size: 12px; }
 
 :host([data-header-layout="compact"]) [data-diffs-header] {
   padding-inline: 4px 6px;
