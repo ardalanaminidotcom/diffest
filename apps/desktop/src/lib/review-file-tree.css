@@ -63,6 +63,11 @@
   --trees-scrollbar-thumb-current: var(--trees-scrollbar-thumb);
   overscroll-behavior-y: none;
 }
+/* Keep WebKit painting the scrollbar with the tree as Pierre recycles rows. */
+:host(.webkit) [data-file-tree-virtualized-scroll] {
+  background-image: linear-gradient(transparent, transparent);
+  background-attachment: fixed;
+}
 [data-item-section="spacing-item"] { opacity: 0.6; }
 [data-review-kind="folder"] > [data-item-section="icon"] { color: var(--ui-muted); }
 @media (prefers-reduced-motion: no-preference) {

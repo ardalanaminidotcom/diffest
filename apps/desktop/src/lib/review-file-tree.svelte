@@ -11,6 +11,7 @@ import { formatSizeChange } from "./file-details.js";
 import treeStyles from "./review-file-tree.css?raw";
 import { type ReviewTreeData, type ReviewTreeRow, reviewTreeData } from "./review-tree-data.js";
 import ViewedCheckbox from "./ui/viewed-checkbox.svelte";
+import { usesWebKit } from "./window-chrome.js";
 
 interface Properties {
   layout: FileSidebarLayout;
@@ -353,7 +354,8 @@ $effect(() => {
 
 <nav aria-label="Changed files" class="relative isolate mb-[8px] min-h-24 flex-1">
   {#key structure}
-    <file-tree-container {@attach mountTree} class="review-tree-host absolute inset-0 isolate" data-review-tree>
+    <file-tree-container {@attach mountTree} class="review-tree-host absolute inset-0 isolate"
+      class:webkit={usesWebKit()} data-review-tree>
       {#each controls as { key, row, top, sticky } (key)}
         {@const count = row.indices.filter(index => viewed.has(index)).length}
         {@const staging = row.index === undefined ? undefined : stagingLabel(row.index)}
