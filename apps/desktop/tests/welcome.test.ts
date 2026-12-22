@@ -4163,8 +4163,15 @@ it.each(["hierarchy", "flat"])("places viewed checkboxes in the scrolling file r
 
   // Happy DOM has no layout. Check the scrolling content, excluding the sticky folder overlay.
   const group = element(rows, "[role=group][aria-label='Mark files and groups as viewed']");
-  const content = [...group.querySelectorAll("slot")].flatMap(slot => slot.assignedElements());
-  expect(content.some(node => node.contains(checkbox))).toBe(true);
+  const slot = group.querySelector("slot");
+  if (!slot) throw new Error("Missing viewed controls slot");
+  const content = slot.assignedElements().find(node => node.contains(checkbox));
+  expect(content).toBeDefined();
+
+  // Changing the slot assignment while rows are recycled interrupts WebKit scrollbar drags.
+  sidebarRow(target, "[aria-label=Source]").click();
+  await vi.waitFor(() => expect(checkbox.isConnected).toBe(false));
+  expect(slot.assignedElements()).toContain(content);
 });
 
 it("applies WebKit wheel movement in one diff frame, including small steps up from the bottom", async () => {

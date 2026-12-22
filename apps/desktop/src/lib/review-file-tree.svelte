@@ -356,15 +356,20 @@ $effect(() => {
   {#key structure}
     <file-tree-container {@attach mountTree} class="review-tree-host absolute inset-0 isolate"
       class:webkit={usesWebKit()} data-review-tree>
-      {#each controls as { key, row, top, sticky } (key)}
-        {@const count = row.indices.filter(index => viewed.has(index)).length}
-        {@const staging = row.index === undefined ? undefined : stagingLabel(row.index)}
-        {@const label = staging ? `${ row.viewedLabel } (${ staging })` : row.viewedLabel}
-        <span slot={sticky ? "viewed-sticky" : "viewed-rows"} style:top={`${ top }px`}>
-          <ViewedCheckbox label={`Viewed: ${ label }`}
-            checked={count === row.indices.length} mixed={count > 0 && count < row.indices.length}
-            {disabled} onchange={checked => onreview(row.indices, checked)} />
-        </span>
+      <!-- Reassigning slots as rows scroll past interrupts WebKit's scrollbar drag. -->
+      {#each [false, true] as sticky (sticky)}
+        <div slot={sticky ? "viewed-sticky" : "viewed-rows"}>
+          {#each controls.filter(control => control.sticky === sticky) as { key, row, top } (key)}
+            {@const count = row.indices.filter(index => viewed.has(index)).length}
+            {@const staging = row.index === undefined ? undefined : stagingLabel(row.index)}
+            {@const label = staging ? `${ row.viewedLabel } (${ staging })` : row.viewedLabel}
+            <span class="pointer-events-auto absolute end-0 flex -translate-y-1/2" style:top={`${ top }px`}>
+              <ViewedCheckbox label={`Viewed: ${ label }`}
+                checked={count === row.indices.length} mixed={count > 0 && count < row.indices.length}
+                {disabled} onchange={checked => onreview(row.indices, checked)} />
+            </span>
+          {/each}
+        </div>
       {/each}
     </file-tree-container>
   {/key}
