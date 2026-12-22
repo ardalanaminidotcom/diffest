@@ -6,7 +6,7 @@ import type { ChangedFile, WorktreePatch } from "./revisions.js";
 import folder from "@iconify-icons/lucide/folder";
 import folderOpen from "@iconify-icons/lucide/folder-open";
 import { type FileTreeRowDecoration, type GitStatus, type GitStatusEntry, FileTree } from "@pierre/trees";
-import { untrack } from "svelte";
+import { tick, untrack } from "svelte";
 import { formatSizeChange } from "./file-details.js";
 import treeStyles from "./review-file-tree.css?raw";
 import { type ReviewTreeData, type ReviewTreeRow, reviewTreeData } from "./review-tree-data.js";
@@ -227,7 +227,21 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): {
         sticky,
       });
     }
+
+    // Pinning a folder moves its checkbox between keyed lists. Restore focus
+    // only if the focused control was replaced and nothing else took focus.
+    const document = viewport.ownerDocument;
+    const focused = document.activeElement?.closest<HTMLElement>("[data-viewed-key]");
+    const focusedKey = focused?.dataset.viewedKey;
     controls = [...next.values()];
+    if (focused && focusedKey && next.has(focusedKey)) {
+      const host = focused.closest("[data-review-tree]");
+      void tick().then(() => {
+        if (focused.isConnected || document.activeElement !== document.body) return;
+        const selector = `[data-viewed-key="${ globalThis.CSS.escape(focusedKey) }"] input`;
+        host?.querySelector<HTMLInputElement>(selector)?.focus({ preventScroll: true });
+      });
+    }
   };
   const observer = new globalThis.MutationObserver(update);
   observer.observe(viewport, {
@@ -363,7 +377,7 @@ $effect(() => {
             {@const count = row.indices.filter(index => viewed.has(index)).length}
             {@const staging = row.index === undefined ? undefined : stagingLabel(row.index)}
             {@const label = staging ? `${ row.viewedLabel } (${ staging })` : row.viewedLabel}
-            <span class="pointer-events-auto absolute end-0 flex -translate-y-1/2" style:top={`${ top }px`}>
+            <span data-viewed-key={key} class="pointer-events-auto absolute end-0 flex -translate-y-1/2" style:top={`${ top }px`}>
               <ViewedCheckbox label={`Viewed: ${ label }`}
                 checked={count === row.indices.length} mixed={count > 0 && count < row.indices.length}
                 {disabled} onchange={checked => onreview(row.indices, checked)} />
