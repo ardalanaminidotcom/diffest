@@ -19,7 +19,7 @@ interface Properties {
   files: ChangedFile[];
   worktree: WorktreePatch[] | null;
   patchSummaries: ReviewPatch[];
-  selected: number;
+  selected: number | null;
   viewed: ReadonlySet<number>;
   disabled: boolean;
   sizeChange(index: number): number | null;
@@ -46,6 +46,8 @@ const {
 const hierarchyItemHeight = 32;
 const flatItemHeight = 40;
 const checkboxInset = 6;
+const compactCountDigits = 2;
+const countDigitWidth = 8;
 const statusByCode: Readonly<Record<string, GitStatus>> = {
   A: "added",
   D: "deleted",
@@ -64,6 +66,20 @@ const structure = $derived.by(() => {
   const categories = [...groups].map(([category, subgroups]) => [category, [...subgroups]]);
   return JSON.stringify([layout, paths, categories]);
 });
+
+const sharedPaths = $derived.by(() => {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const path of paths) {
+    if (seen.has(path)) duplicates.add(path);
+    seen.add(path);
+  }
+  return duplicates;
+});
+
+function showStaging(row: ReviewTreeRow): boolean {
+  return !row.directory && (layout === "flat" || sharedPaths.has(row.title));
+}
 
 function stagingLabel(index: number): string | undefined {
   const patch = worktree?.[index];
@@ -85,7 +101,7 @@ function decoration(row: ReviewTreeRow): FileTreeRowDecoration | null {
   let tooltip = "";
   if (typeof index === "number") {
     const staging = stagingLabel(index);
-    const metadataStaging = row.directory ? "" : staging;
+    const metadataStaging = showStaging(row) ? staging : "";
     if (metadataStaging) append(metadataStaging, "--ui-muted");
     const delta = patchSummaries[index]?.binary ? sizeChange(index) : null;
     if (delta !== null) {
@@ -111,6 +127,11 @@ function decoration(row: ReviewTreeRow): FileTreeRowDecoration | null {
     title: tooltip || text,
     parts,
   };
+}
+
+function selectedKey(data: ReviewTreeData): string | undefined {
+  if (selected === null) return;
+  return data.fileKeys[selected];
 }
 
 function setSelection(tree: FileTree, key: string | undefined): void {
@@ -153,10 +174,13 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): {
       const before = typeof index === "number" ? files[index]?.previousPath : null;
       const title = before ? `${ before } → ${ row.title }` : row.title;
       if (element.title !== title) element.title = title;
-      element.toggleAttribute("data-review-staging", Boolean(staging && !row.directory));
+      element.toggleAttribute("data-review-staging", Boolean(staging && showStaging(row)));
 
       // Pierre reuses row elements when the visible range changes.
       const content = element.querySelector("[data-item-section='content']");
+      const fileCount = row.kind === "file" ? null : row.indices.length;
+      if (fileCount === null) content?.removeAttribute("data-file-count");
+      else content?.setAttribute("data-file-count", String(fileCount));
       const attribute = "data-review-directory";
       if (row.directory) {
         const subtitle = staging ? `${ staging } · ${ row.directory }` : row.directory;
@@ -169,11 +193,14 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): {
         const diff = typeof index === "number" ? element.ownerDocument.querySelector(`#file-review-${ index }`) : null;
         if ((element.ariaControlsElements?.[0] ?? null) !== diff) element.ariaControlsElements = diff ? [diff] : null;
       }
-      const git = element.querySelector<HTMLElement>("[data-item-section='git'] [title]")?.title;
       const annotation = element.querySelector<HTMLElement>("[data-item-section='decoration'] [title]")?.title;
-      const status = typeof index === "number" && files[index]?.status === "T" ? "Type changed" : git;
+      const defaultSummary = fileCount === null
+        ? element.querySelector<HTMLElement>("[data-item-section='git'] [title]")?.title
+        : `${ fileCount } changed file${ fileCount === 1 ? "" : "s" }`;
+      const rowSummary = typeof index === "number" && files[index]?.status === "T" ? "Type changed" : defaultSummary;
       const filePath = typeof index === "number" && title !== row.name ? title : "";
-      const description = [filePath, status, row.directory && staging, annotation].filter(Boolean).join(", ");
+      const stage = showStaging(row) ? "" : staging;
+      const description = [filePath, rowSummary, stage, annotation].filter(Boolean).join(", ");
       element.setAttribute("aria-description", description);
 
       const bounds = element.getBoundingClientRect();
@@ -227,7 +254,7 @@ $effect(() => {
     const data = reviewTreeData(groups, paths, layout);
     const itemHeight = layout === "flat" ? flatItemHeight : hierarchyItemHeight;
     const positions = new Map([...data.rows.keys()].map((key, index) => [key, index]));
-    const initial = data.fileKeys[selected];
+    const initial = selectedKey(data);
     const tree = new FileTree({
       paths                  : data.paths,
       sort                   : (left, right) => (positions.get(left.path) ?? 0) - (positions.get(right.path) ?? 0),
@@ -243,13 +270,18 @@ $effect(() => {
         gitStatusTitles: { untracked: "Conflicted" },
       },
       onSelectionChange() {
-        if (!syncingSelection) setSelection(tree, data.fileKeys[untrack(() => selected)]);
+        if (!syncingSelection) setSelection(tree, untrack(() => selectedKey(data)));
       },
     });
     tree.render({ containerWrapper: container });
     const hostElement = tree.getFileTreeContainer();
     hostElement?.style.setProperty("--review-folder-icon", folderImage(folder));
     hostElement?.style.setProperty("--review-open-folder-icon", folderImage(folderOpen));
+
+    // Size the shared column for the full review so filtering never moves the status letters.
+    const digits = String(paths.length).length;
+    if (digits > compactCountDigits) hostElement?.style.setProperty("--trees-git-lane-width-override", `${ digits * countDigitWidth }px`);
+
     const viewport = hostElement?.shadowRoot?.querySelector<HTMLElement>("[data-file-tree-virtualized-scroll]");
     const rows = viewport && followRows(viewport, data);
     const activateFile = (event: Event): void => {
@@ -296,7 +328,7 @@ $effect(() => {
 $effect(() => {
   if (!mounted) return;
   const { tree, data } = mounted;
-  const key = data.fileKeys[selected];
+  const key = selectedKey(data);
   setSelection(tree, key);
   if (key) {
     tree.scrollToPath(key, {
@@ -337,7 +369,7 @@ $effect(() => {
 });
 </script>
 
-<nav aria-label="Changed files" class="relative isolate min-h-0 flex-1">
+<nav aria-label="Changed files" class="relative isolate mb-[8px] min-h-24 flex-1">
   <div bind:this={host} class="review-tree-host absolute inset-0 isolate" data-review-tree></div>
   <div bind:this={viewedLayer} class="pointer-events-none absolute inset-0 z-1 overflow-clip" role="group"
     aria-label="Mark files and groups as viewed">

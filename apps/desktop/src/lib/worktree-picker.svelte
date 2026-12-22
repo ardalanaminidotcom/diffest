@@ -33,7 +33,7 @@ const groups = $derived([
 </script>
 
 <Picker id="worktree-picker" label="Worktree" value={checkout} {groups} disabled={busy} title={checkout}
-  {displayValue} class="max-w-[min(20rem,28vw)]" minMenuWidth={286} {onselect}>
+  {displayValue} class="max-w-[min(20rem,28vw,45%)] shrink-0" minMenuWidth={286} {onselect}>
   {#snippet icon()}
     <Icon icon={folderGit} class="ui-icon" aria-hidden="true" />
   {/snippet}

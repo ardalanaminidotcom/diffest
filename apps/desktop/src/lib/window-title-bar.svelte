@@ -9,8 +9,7 @@ import x from "@iconify-icons/lucide/x";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type Snippet, onMount } from "svelte";
 import Button from "./ui/button.svelte";
-
-type Chrome = "macos" | "windows" | "gnome" | "linux";
+import { windowChrome } from "./window-chrome.js";
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 interface Properties {
@@ -20,7 +19,7 @@ interface Properties {
 /* eslint-enable @stylistic/key-spacing */
 
 const { projects, files }: Properties = $props();
-const chrome = (globalThis as typeof globalThis & { diffestWindowChrome?: Chrome; }).diffestWindowChrome;
+const chrome = windowChrome();
 const controls = chrome && chrome !== "macos";
 let maximized = $state(false);
 const maximizeAction = $derived(maximized ? "Restore window" : "Maximize window");
@@ -58,7 +57,6 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
   class:macos={chrome === "macos"} class:windows={chrome === "windows"}
   aria-label="Window title bar" data-window-chrome={chrome} data-tauri-drag-region>
   {@render projects()}
-  <span class="shrink-0 font-[650] [.windows_&]:[app-region:drag]" data-tauri-drag-region>Diffest</span>
   <div class="h-full min-w-0 flex-1 [.windows_&]:[app-region:drag]" data-tauri-drag-region></div>
   {@render files()}
   {#if controls}
@@ -82,9 +80,9 @@ async function controlWindow(action: "minimize" | "toggleMaximize" | "close"): P
 </header>
 
 <style>
-  header { padding-inline: 7px; }
-  .macos { padding-inline-start: 76px; }
-  header :global(.sidebar-toggle) { width: 30px; height: 30px; min-height: 30px; }
+  header { padding-inline: 12px; gap: 6px; }
+  .macos { padding-inline-start: 86px; }
+  header :global(.sidebar-toggle) { --ui-icon-size: 18px; width: 30px; height: 30px; min-height: 30px; }
   .macos :global(.sidebar-toggle) { width: 26px; height: 26px; min-height: 26px; }
   .caption :global(button) { width: 28px; height: 28px; min-height: 28px; }
   .windows { padding-inline-end: 0; }

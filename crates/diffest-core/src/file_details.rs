@@ -403,7 +403,7 @@ fn version_details(
     }
 }
 
-fn image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+pub(crate) fn image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     match bytes {
         [0xff, 0xd8, 0xff, ..] => Some(("JPEG", "image/jpeg")),
         [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some(("PNG", "image/png")),

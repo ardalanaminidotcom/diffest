@@ -23,9 +23,15 @@ Register a GitHub **OAuth App** and enable **Device Flow**. Use the Diffest repo
 DIFFEST_GITHUB_CLIENT_ID=YOUR_CLIENT_ID pnpm --filter @diffest/desktop dev
 ```
 
-In **Settings → GitHub**, choose **Connect GitHub** and enter the device code in the browser. The default `public_repo` scope supports syncing viewed marks on public pull requests, including repositories where the reviewer only has read access. Select **Include private repositories** before signing in to request the broader `repo` scope. Organization access policies may restrict OAuth writes or require approval.
+In **Settings → Global → GitHub**, choose **Connect GitHub** and enter the device code in the browser. The default `public_repo` scope supports syncing viewed marks on public pull requests, including repositories where the reviewer only has read access. Select **Include private repositories** before signing in to request the broader `repo` scope. Organization access policies may restrict OAuth writes or require approval.
 
-Existing Diffest users reconnect once after the OAuth migration. Saved projects, review positions, and locally queued viewed marks still use the same GitHub identities and repository IDs. In Projects, choose **Add Project → Add a GitHub repository**. Search by owner or repository name, or paste a repository or pull request URL. Confirm the selection to save the repository in Projects and open its pull requests without cloning. Open a small PR, mark a file viewed in Diffest, and confirm the change in GitHub. Unmark it in GitHub, then focus Diffest and check that progress updates. Push to the test PR and confirm the original diff stays visible until you choose **Refresh**.
+Users upgrading from before the OAuth migration need to reconnect once. Saved projects, review positions, and locally queued viewed marks still use the same GitHub identities and repository IDs.
+
+In Projects, choose **+ → Add a GitHub repository**. Search by owner or repository name, or paste a repository or pull request URL. Confirm the selection to open the review without cloning.
+
+To check viewed-mark sync, mark a file in Diffest and confirm the change on GitHub. Unmark it on GitHub, then focus Diffest and check that progress updates. Mark a file again and push a commit to the test PR. The original diff and its viewed marks should stay visible until you choose **Refresh**. If GitHub temporarily omits viewed data, Diffest keeps confirmed marks for the same account and revision. An empty list clears them.
+
+To check hot reload in a development build, save a small markup edit in `src/lib/github-review.svelte` while **Refresh** is visible. After Vite reloads the review, choose **Refresh**. The button should read **Refreshing…** and stay disabled while the request runs, then disappear when the new diff loads. Repeat from both **Overview** and **Diff**.
 
 ## Build and test
 
@@ -38,9 +44,24 @@ Run these commands from the repository root.
 | `pnpm test:coverage --reporter=minimal` | Run the JavaScript and TypeScript tests with coverage. |
 | `cargo test -p diffest-core` | Test the Rust core against temporary Git repositories and SQLite databases. |
 
+### Project icons
+
+Click a project icon or choose **Change project icon…** from the project menu. **Automatic** looks for a favicon, app icon, or logo in common project directories. GitHub-only projects use the repository owner’s avatar. You can also pick a file, a colored Lucide icon, an emoji, or initials. Preview changes in the sidebar and select **Done** to keep them on this device.
+
+**Choose image…** accepts images up to 512 KiB. Diffest remembers a file in the main checkout by its relative path and reads it again when the project list loads. For an image outside the checkout, Diffest saves a local copy. The grip at the left of a pinned row reorders projects. The GitHub mark opens the repository in your browser.
+
+### Review scrolling
+
+Open a review with a long diff and enough files to scroll through several categories.
+
+1. In **Files**, keep the first category pinned and scroll the next category up and down a few rows below the pointer. Its background should stay steady. Move the pointer onto the category to check the hover highlight.
+2. In the diff, scroll in short bursts with the pointer over the code. **Copy file path** should stay visible in the pinned header. Use it after scrolling and check that it copies the displayed file’s project-relative path.
+3. Near the end of a long file, scroll up slowly and then quickly. The pinned filename, change counts, and copy icon should stay level until the previous file takes over. Check that the first small scroll up from the end of the review moves the diff.
+4. In both unified and split views, scroll quickly across several long files and reverse direction while they load. Check a screen recording frame by frame. The outgoing header should remain visible until the incoming header pushes it out. Code should never flash through a pinned header.
+
 ### App icon
 
-Edit [app-icon.svg](app-icon.svg) and run `pnpm icons:generate` from the repository root. This refreshes the native desktop icons and the shared 128px PNG used by both sidebars, the website, and both favicons.
+Edit [app-icon.svg](app-icon.svg) and run `pnpm icons:generate` from the repository root. This refreshes the native desktop icons and the shared 128px PNG used on the welcome screen, in the Projects footer and About, on the website, and for both favicons.
 
 The generator orders the macOS icon images from 1024px down to 16px so prompts that display the first image, including 1Password SSH prompts, get the highest resolution. Run `node --test scripts/icons.test.mjs` to check the committed icon and a fresh export.
 

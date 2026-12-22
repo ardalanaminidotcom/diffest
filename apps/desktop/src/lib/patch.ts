@@ -11,6 +11,7 @@ interface PatchSummary {
 
 interface ReviewPatch extends PatchSummary {
   binary: boolean;
+  document?: "markdown" | "svg" | undefined;
   omittedChanges?: boolean;
   item: Omit<Extract<CodeViewItem<undefined>, { type: "diff"; }>, "id">
     | Omit<Extract<CodeViewItem<undefined>, { type: "file"; }>, "id">;
@@ -21,6 +22,18 @@ const rawHunkHeader = /(?<=^|\n)(@{2,}) (?:-\d+(?:,\d+)? )+\+\d+(?:,\d+)? \1(?: 
 
 function parseFiles(patch: string): FileDiffMetadata[] {
   return parsePatchFiles(patch, { throwOnError: true }).flatMap(result => result.files);
+}
+
+function previewItem({ path, previousPath }: ChangedFile): ReviewPatch["item"] {
+  return {
+    type: "file",
+    file: {
+      name: fileName(path),
+      ...previousPath && { prevName: previousPath },
+      contents: "",
+      lang    : "text",
+    },
+  };
 }
 
 function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): ReviewPatch {
@@ -37,17 +50,15 @@ function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): Rev
       binary,
       added  : 0,
       removed: 0,
-      item   : {
-        type: "file",
-        file: {
-          name,
-          ...previousPath && { prevName: previousPath },
-          contents: "",
-          lang    : "text",
-        },
-      },
+      item   : previewItem(file),
       modes,
     };
+  }
+
+  let document: ReviewPatch["document"];
+  if (!symlink && file.status !== "U") {
+    if (/\.svg$/iu.test(path)) document = "svg";
+    else if (/\.(?:md|markdown)$/iu.test(path)) document = "markdown";
   }
 
   // Older snapshots can contain only hunks. The original path is applied to the parsed result.
@@ -86,6 +97,7 @@ function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): Rev
     else delete fileDiff.prevName;
     return {
       binary,
+      document,
       added,
       removed,
       item: {
@@ -98,6 +110,7 @@ function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): Rev
 
   return {
     binary,
+    document,
     added,
     removed,
     item: {
@@ -152,5 +165,5 @@ function parseGitHubReviewPatch(file: GitHubReview["files"][number]): ReviewPatc
   };
 }
 
-export { hydrateReviewDiff, parseGitHubReviewPatch, parseReviewPatch };
+export { hydrateReviewDiff, parseGitHubReviewPatch, parseReviewPatch, previewItem };
 export type { ReviewPatch };

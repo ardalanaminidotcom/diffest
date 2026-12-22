@@ -19,6 +19,7 @@ interface Properties {
 const { checkout, history, commit, busy, oncommit, onpages }: Properties = $props();
 
 const rowHeight = 42;
+const maxHeight = rowHeight * 4;
 const overscan = 3;
 const maxScrollHeight = 8_000_000;
 const commitDate = new Intl.DateTimeFormat([], { dateStyle: "medium" });
@@ -31,7 +32,7 @@ let active = true;
 let pageError = $state("");
 
 const height = $derived(Math.min(history.total * rowHeight, maxScrollHeight));
-const viewport = $derived(measuredHeight || rowHeight * overscan);
+const viewport = $derived(measuredHeight || maxHeight);
 
 // Preserve access to both ends even when the full list exceeds the browser's layout limit.
 const logicalHeight = $derived(history.total * rowHeight);
@@ -177,22 +178,22 @@ onMount(() => {
 });
 </script>
 
-<div class="-mx-[0.2rem] mt-1 max-h-36 overflow-auto overscroll-none px-[0.2rem] [overflow-anchor:none]"
+<div class="-mx-[8px] mt-[8px] overflow-auto overscroll-none px-px [overflow-anchor:none]" style:max-height={`${ maxHeight }px`}
   role="radiogroup" aria-labelledby="commit-history" tabindex={selectedVisible ? -1 : 0}
   bind:this={list} bind:clientHeight={measuredHeight} onscroll={scroll}
   onkeydown={event => { if (event.target === list) void moveCommit(event, first); }}>
   <div class="relative overflow-y-clip" style:height={`${ height }px`}>
     {#each rows as { item, position } (item.id)}
       {@const date = formatCommitDate(item.timestamp)}
-      <Button variant="row" class="absolute inset-x-0 w-full px-1.5 py-1"
+      <Button variant="row" class="absolute inset-x-0 w-full px-[7px] py-1 focus-visible:-outline-offset-2"
         style={`top: ${ scrollTop + position * rowHeight - logicalTop }px; height: ${ rowHeight - 1 }px`}
         data-commit-index={position} role="radio" title={item.subject} aria-checked={commit === item.id}
         aria-disabled={busy} aria-posinset={position + 1} aria-setsize={history.total}
         tabindex={commit === item.id ? 0 : -1}
         onclick={() => { if (!busy) oncommit(item.id); }} onkeydown={event => void moveCommit(event, position)}>
-        <span class="block truncate text-[0.9rem]">{item.subject}</span>
-        <span class="flex items-baseline gap-1.5 text-[0.78rem] text-muted">
-          <code class="shrink-0">{item.id.slice(0, 7)}</code>
+        <span class="block truncate text-[0.9rem] font-[550]">{item.subject}</span>
+        <span class="flex items-center gap-1.5 text-[0.78rem] text-muted">
+          <code class="shrink-0 rounded-[4px] bg-group px-[4px]">{item.id.slice(0, 7)}</code>
           <span class="shrink-0" aria-hidden="true">·</span>
           <span class="truncate" title={item.author}>{item.author}</span>
           {#if date}

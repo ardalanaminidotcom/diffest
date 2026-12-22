@@ -65,11 +65,11 @@ function keydown(event: KeyboardEvent): void {
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (A window splitter is a focusable separator.) -->
 <div class={[
-  "relative z-3 w-2.5 cursor-col-resize touch-none select-none after:pointer-events-none after:absolute after:inset-y-0 after:start-1/2",
+  "relative w-2.5 cursor-col-resize touch-none select-none after:pointer-events-none after:absolute after:inset-y-0 after:start-1/2",
   "after:w-0.5 after:-translate-x-1/2 hover:after:bg-accent focus-visible:after:bg-accent data-resizing:after:bg-accent",
   side === "left"
-    ? "col-start-1 row-[1/-1] translate-x-1/2 justify-self-end"
-    : "col-start-2 row-start-1 -translate-x-1/2 justify-self-start",
+    ? "z-5 col-start-1 row-[1/-1] translate-x-1/2 justify-self-end"
+    : "z-3 col-start-2 row-start-1 -translate-x-1/2 justify-self-start",
 ]} role="separator" tabindex="0" aria-orientation="vertical" aria-label={label} aria-controls={controls}
   aria-valuenow={width} aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuetext={`${ width } pixels`}
   title="Drag to resize. Double-click to reset." data-resizing={drag ? "" : undefined}

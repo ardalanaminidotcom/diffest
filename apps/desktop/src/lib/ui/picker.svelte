@@ -44,6 +44,7 @@ interface Properties {
   title?: string;
   class?: string;
   minMenuWidth?: number;
+  align?: "start" | "end";
   iconOnly?: boolean | "quiet";
   actionMenu?: boolean;
   portalMenu?: boolean;
@@ -65,7 +66,7 @@ interface Properties {
 
 let {
   id, label, value, groups, search, placeholder = "", disabled = false, title, class: classes,
-  minMenuWidth = 0, iconOnly = false, actionMenu = false, portalMenu = false, displayValue,
+  minMenuWidth = 0, align, iconOnly = false, actionMenu = false, portalMenu = false, displayValue,
   icon, optionIcon, reload, loadMore, keepOpenOn, onopen, trigger = $bindable(), onselect,
 }: Properties = $props();
 const selected = $derived(groups.flatMap(group => group.choices).find(choice => choice.value === value));
@@ -114,7 +115,8 @@ function position(): void {
   const above = rect.top - gap - margin;
   const availableWidth = globalThis.innerWidth - margin - margin;
   width = Math.min(Math.max(rect.width, minMenuWidth), availableWidth);
-  const anchor = searchConfig ? rect.right - width : rect.left;
+  const alignment = align ?? (searchConfig ? "end" : "start");
+  const anchor = alignment === "end" ? rect.right - width : rect.left;
   left = Math.max(margin, Math.min(anchor, globalThis.innerWidth - width - margin));
   const available = Math.max(below, above);
   const limit = Math.min(maxMenuHeight, Math.max(0, available));

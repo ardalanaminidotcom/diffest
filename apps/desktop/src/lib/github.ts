@@ -54,6 +54,7 @@ interface GitHubPullOverview extends GitHubPull {
   description: string | null;
   descriptionHtml?: string | null;
   author: string;
+  authorAvatarUrl?: string | null;
   baseBranch: string;
   headBranch: string;
   state: "open" | "closed" | "merged";
