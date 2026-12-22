@@ -30,14 +30,14 @@ interface Properties {
 interface MountedTree {
   tree: FileTree;
   data: ReviewTreeData;
-  scheduleRows?(): void;
+  updateRows?(): void;
 }
 
 interface ViewedControl {
   key: string;
   row: ReviewTreeRow;
   top: number;
-  end: number;
+  sticky: boolean;
 }
 
 const {
@@ -45,7 +45,6 @@ const {
 }: Properties = $props();
 const hierarchyItemHeight = 32;
 const flatItemHeight = 40;
-const checkboxInset = 6;
 const compactCountDigits = 2;
 const countDigitWidth = 8;
 const statusByCode: Readonly<Record<string, GitStatus>> = {
@@ -55,8 +54,6 @@ const statusByCode: Readonly<Record<string, GitStatus>> = {
   R: "renamed",
   U: "untracked",
 };
-let host = $state<HTMLDivElement>();
-let viewedLayer = $state<HTMLDivElement>();
 let mounted = $state.raw<MountedTree>();
 let controls = $state.raw<ViewedControl[]>([]);
 let syncingSelection = false;
@@ -154,15 +151,21 @@ function folderImage(icon: typeof folder): string {
 }
 
 function followRows(viewport: HTMLElement, data: ReviewTreeData): {
-  schedule(): void;
+  update(): void;
   stop(): void;
 } {
-  let frame = 0;
-  const position = (): void => {
-    frame = 0;
-    const { top, bottom, right } = viewport.getBoundingClientRect();
+  // Slot the controls beside the buttons so the browser scrolls them together.
+  // Sticky rows live in an aria-hidden overlay, so give their controls a separate sticky slot.
+  const scrolling = viewport.ownerDocument.createElement("slot");
+  scrolling.name = "viewed-rows";
+  viewport.querySelector("[data-file-tree-virtualized-sticky]")?.append(scrolling);
+  const pinned = viewport.ownerDocument.createElement("slot");
+  pinned.name = "viewed-sticky";
+  viewport.prepend(pinned);
+
+  const update = (): void => {
     const next = new Map<string, ViewedControl>();
-    let coveredTop = top;
+    let coveredTop = 0;
     const buttons = viewport.querySelectorAll<HTMLButtonElement>("button[data-item-path]:not([data-item-parked])");
     for (const element of buttons) {
       const key = element.dataset.itemPath ?? "";
@@ -203,53 +206,38 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): {
       const description = [filePath, rowSummary, stage, annotation].filter(Boolean).join(", ");
       element.setAttribute("aria-description", description);
 
-      const bounds = element.getBoundingClientRect();
-      const halfHeight = bounds.height / 2;
-      const center = bounds.top + halfHeight;
-      const minimum = coveredTop;
-      if (element.hasAttribute("data-file-tree-sticky-row")) coveredTop = Math.max(coveredTop, bounds.bottom);
-      if (center < minimum || center >= bottom || next.has(key)) continue;
-      const remaining = right - bounds.right;
+      if (next.has(key)) continue;
+      const sticky = element.hasAttribute("data-file-tree-sticky-row");
+      const halfHeight = element.offsetHeight / 2;
+      const top = element.offsetTop + halfHeight;
+      if (sticky && top < coveredTop) continue;
+      if (sticky) coveredTop = top + halfHeight;
       next.set(key, {
         key,
         row,
-        top: center - top,
-        end: remaining + checkboxInset,
+        top,
+        sticky,
       });
     }
     controls = [...next.values()];
   };
-  const schedule = (): void => {
-    frame ||= globalThis.requestAnimationFrame(position);
-  };
-  const observer = new globalThis.MutationObserver(schedule);
+  const observer = new globalThis.MutationObserver(update);
   observer.observe(viewport, {
     childList      : true,
     subtree        : true,
     attributes     : true,
     attributeFilter: ["style", "data-item-path", "title"],
   });
-  const resize = new globalThis.ResizeObserver(schedule);
-  resize.observe(viewport);
-  viewport.addEventListener("scroll", schedule, { passive: true });
-
-  // Read and mark the initial rows before the first paint, then follow virtualized and sticky rows.
-  position();
+  update();
   return {
-    schedule,
+    update,
     stop() {
-      globalThis.cancelAnimationFrame(frame);
       observer.disconnect();
-      resize.disconnect();
-      viewport.removeEventListener("scroll", schedule);
     },
   };
 }
 
-$effect(() => {
-  if (!host || !viewedLayer || !structure) return;
-  const container = host;
-  const overlay = viewedLayer;
+function mountTree(hostElement: HTMLElement): () => void {
   return untrack(() => {
     const data = reviewTreeData(groups, paths, layout);
     const itemHeight = layout === "flat" ? flatItemHeight : hierarchyItemHeight;
@@ -273,16 +261,15 @@ $effect(() => {
         if (!syncingSelection) setSelection(tree, untrack(() => selectedKey(data)));
       },
     });
-    tree.render({ containerWrapper: container });
-    const hostElement = tree.getFileTreeContainer();
-    hostElement?.style.setProperty("--review-folder-icon", folderImage(folder));
-    hostElement?.style.setProperty("--review-open-folder-icon", folderImage(folderOpen));
+    tree.render({ fileTreeContainer: hostElement });
+    hostElement.style.setProperty("--review-folder-icon", folderImage(folder));
+    hostElement.style.setProperty("--review-open-folder-icon", folderImage(folderOpen));
 
     // Size the shared column for the full review so filtering never moves the status letters.
     const digits = String(paths.length).length;
-    if (digits > compactCountDigits) hostElement?.style.setProperty("--trees-git-lane-width-override", `${ digits * countDigitWidth }px`);
+    if (digits > compactCountDigits) hostElement.style.setProperty("--trees-git-lane-width-override", `${ digits * countDigitWidth }px`);
 
-    const viewport = hostElement?.shadowRoot?.querySelector<HTMLElement>("[data-file-tree-virtualized-scroll]");
+    const viewport = hostElement.shadowRoot?.querySelector<HTMLElement>("[data-file-tree-virtualized-scroll]");
     const rows = viewport && followRows(viewport, data);
     const activateFile = (event: Event): void => {
       if (event instanceof globalThis.KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
@@ -297,33 +284,21 @@ $effect(() => {
       event.stopPropagation();
       onselect(index);
     };
-    const scrollViewed = (event: WheelEvent): void => {
-      if (!viewport || event.ctrlKey || !event.deltaY) return;
-      const previous = viewport.scrollTop;
-      const unit = event.deltaMode === globalThis.WheelEvent.DOM_DELTA_LINE
-        ? itemHeight
-        : event.deltaMode === globalThis.WheelEvent.DOM_DELTA_PAGE ? viewport.clientHeight : 1;
-      viewport.scrollTop += event.deltaY * unit;
-      if (viewport.scrollTop !== previous) event.preventDefault();
-    };
     viewport?.addEventListener("click", activateFile, true);
     viewport?.addEventListener("keydown", activateFile, true);
-    overlay.addEventListener("wheel", scrollViewed, { passive: false });
     mounted = {
       tree,
       data,
-      scheduleRows: rows?.schedule,
+      updateRows: rows?.update,
     };
     return () => {
       rows?.stop();
       viewport?.removeEventListener("click", activateFile, true);
       viewport?.removeEventListener("keydown", activateFile, true);
-      overlay.removeEventListener("wheel", scrollViewed);
       tree.cleanUp();
-      hostElement?.remove();
     };
   });
-});
+}
 
 $effect(() => {
   if (!mounted) return;
@@ -365,23 +340,23 @@ $effect(() => {
   tree.setRowDecoration(({ item }) => decorations.get(item.path) ?? null);
 
   // Worktree staging labels can change while the file and its decoration stay the same.
-  mounted.scheduleRows?.();
+  mounted.updateRows?.();
 });
 </script>
 
 <nav aria-label="Changed files" class="relative isolate mb-[8px] min-h-24 flex-1">
-  <div bind:this={host} class="review-tree-host absolute inset-0 isolate" data-review-tree></div>
-  <div bind:this={viewedLayer} class="pointer-events-none absolute inset-0 z-1 overflow-clip" role="group"
-    aria-label="Mark files and groups as viewed">
-    {#each controls as { key, row, top, end } (key)}
-      {@const count = row.indices.filter(index => viewed.has(index)).length}
-      {@const staging = row.index === undefined ? undefined : stagingLabel(row.index)}
-      {@const label = staging ? `${ row.viewedLabel } (${ staging })` : row.viewedLabel}
-      <span class="pointer-events-auto absolute flex -translate-y-1/2" style:top={`${ top }px`} style:inset-inline-end={`${ end }px`}>
-        <ViewedCheckbox label={`Viewed: ${ label }`}
-          checked={count === row.indices.length} mixed={count > 0 && count < row.indices.length}
-          {disabled} onchange={checked => onreview(row.indices, checked)} />
-      </span>
-    {/each}
-  </div>
+  {#key structure}
+    <file-tree-container {@attach mountTree} class="review-tree-host absolute inset-0 isolate" data-review-tree>
+      {#each controls as { key, row, top, sticky } (key)}
+        {@const count = row.indices.filter(index => viewed.has(index)).length}
+        {@const staging = row.index === undefined ? undefined : stagingLabel(row.index)}
+        {@const label = staging ? `${ row.viewedLabel } (${ staging })` : row.viewedLabel}
+        <span slot={sticky ? "viewed-sticky" : "viewed-rows"} style:top={`${ top }px`}>
+          <ViewedCheckbox label={`Viewed: ${ label }`}
+            checked={count === row.indices.length} mixed={count > 0 && count < row.indices.length}
+            {disabled} onchange={checked => onreview(row.indices, checked)} />
+        </span>
+      {/each}
+    </file-tree-container>
+  {/key}
 </nav>

@@ -4153,6 +4153,19 @@ it("uses the Files sidebar's file type colors in diff headers", async () => {
   });
 });
 
+it.each(["hierarchy", "flat"])("scrolls viewed checkboxes with their file rows in %s", async (layout) => {
+  fileSidebarLayout = layout;
+  const target = await openPatchReview(["a.ts", "b.ts", "c.ts"]);
+  const row = await vi.waitFor(() => sidebarRow(target, "[title='b.ts']"));
+  const checkbox = element(target, "#changed-files input[aria-label^='Viewed: b.ts']");
+  const rows = row.parentElement;
+  if (!rows) throw new Error("Missing Files rows");
+
+  // Happy DOM has no layout. Check the scrolling content, excluding the sticky folder overlay.
+  const content = [...rows.querySelectorAll("slot")].flatMap(slot => slot.assignedElements());
+  expect(rows.contains(checkbox) || content.some(node => node.contains(checkbox))).toBe(true);
+});
+
 it("applies WebKit wheel movement in one diff frame, including small steps up from the bottom", async () => {
   vi.stubGlobal("diffestWindowChrome", "macos");
   onTestFinished(() => {
