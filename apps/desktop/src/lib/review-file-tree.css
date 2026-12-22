@@ -151,3 +151,21 @@
 [data-review-kind="folder"]:is([aria-expanded="true"], [data-file-tree-sticky-row]) > [data-item-section="icon"]::before {
   mask-image: var(--review-open-folder-icon);
 }
+
+.viewed-rows {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4; /* Above Pierre's selected file. */
+}
+.viewed-sticky {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 5; /* Above Pierre's sticky folder overlay. */
+}
+slot::slotted([slot^="viewed-"]) {
+  position: absolute;
+  top: 0;
+  inset-inline-end: calc(var(--trees-item-margin-x) + 6px);
+}

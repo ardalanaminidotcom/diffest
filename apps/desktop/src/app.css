@@ -151,6 +151,10 @@
   button, input, select { letter-spacing: inherit; }
   * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ui-muted) 35%, transparent) transparent; }
 
+  /* Let Pierre measure and draw its fixed-width scrollbar. An inherited color
+     makes WebKit use an overlay that changes width as the pointer crosses rows. */
+  .review-tree-host.webkit { scrollbar-color: auto; }
+
   body {
     @apply m-0;
   }
