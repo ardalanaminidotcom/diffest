@@ -1,5 +1,6 @@
 import { component$, useSignal, useVisibleTask$ } from "@builder.io/qwik";
 
+import darkReviewImage from "../../../../docs/diffest-review-dark.png";
 import reviewImage from "../../../../docs/diffest-review.png";
 import logo from "../../../desktop/static/favicon.png";
 import {
@@ -187,7 +188,7 @@ export default component$(() => {
             </h1>
 
             <p class="mt-5 max-w-sm text-lg leading-relaxed text-pretty text-slate-300">
-              Diffest is a Git diff viewer for macOS, Windows, and Linux.
+              Review local changes and GitHub pull requests in one desktop app for macOS, Windows, and Linux.
             </p>
 
             <div class="mt-8">
@@ -219,14 +220,18 @@ export default component$(() => {
           </div>
 
           <div class={productFrame}>
-            <img
-              class="w-full rounded-lg max-sm:aspect-3/2 max-sm:object-cover max-sm:object-right"
-              src={reviewImage}
-              alt="A Git diff in Diffest with two of four files marked as viewed."
-              width="1360"
-              height="860"
-              fetchPriority="high"
-            />
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset={darkReviewImage} />
+
+              <img
+                class="w-full rounded-lg"
+                src={reviewImage}
+                alt="Diffest showing a unified Worktree diff and three of eight files reviewed."
+                width="2720"
+                height="1688"
+                fetchPriority="high"
+              />
+            </picture>
           </div>
         </section>
 
@@ -236,21 +241,24 @@ export default component$(() => {
 
             <ul class="mt-8 grid gap-6 sm:grid-cols-3 lg:mt-12 lg:gap-12">
               <li class={featureItem}>
-                <h3 class={featureHeading}>Branches and commits</h3>
+                <h3 class={featureHeading}>Local changes</h3>
 
                 <p class={detail}>
-                  Compare local or remote branches. Open a commit or view staged and unstaged changes.
+                  Compare branches, inspect a commit or review staged and unstaged changes side by side.
                 </p>
               </li>
 
               <li class={featureItem}>
-                <h3 class={featureHeading}>File groups and diff views</h3>
-                <p class={detail}>Group files by path. View each diff in one column or side by side.</p>
+                <h3 class={featureHeading}>GitHub pull requests</h3>
+
+                <p class={detail}>
+                  Paste a pull request URL to review without cloning. Connect GitHub to sync viewed marks.
+                </p>
               </li>
 
               <li class={featureItem}>
-                <h3 class={featureHeading}>Viewed files</h3>
-                <p class={detail}>Mark files or groups as viewed. Diffest saves those marks on your computer.</p>
+                <h3 class={featureHeading}>Review progress</h3>
+                <p class={detail}>Group files by path, check off a folder or filter the list to see what’s left.</p>
               </li>
             </ul>
           </div>
@@ -262,7 +270,7 @@ export default component$(() => {
               <h2 class={sectionHeading} id="download-title">Download Diffest</h2>
 
               <p class={detail}>
-                {release ? `Version ${ release.version }. Diffest needs Git to open a repository.` : releaseMessage}
+                {release ? `Version ${ release.version }. Local projects use your installed copy of Git.` : releaseMessage}
               </p>
 
               {state.value.kind === "unavailable"

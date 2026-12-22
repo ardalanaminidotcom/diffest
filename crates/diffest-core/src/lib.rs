@@ -5,6 +5,7 @@ mod diff_layout;
 mod file_details;
 mod git;
 mod patches;
+mod project_icons;
 mod project_sources;
 mod review_sessions;
 mod reviews;
@@ -16,6 +17,7 @@ pub use comparison_reviews::{ComparisonUpdate, ReviewRetention, ReviewSelection}
 pub use diff_layout::DiffLayout;
 pub use file_details::{FileDetails, FileDetailsSource, FileRead, FileVersionDetails};
 pub use patches::{PatchPage, PatchPages, PatchStore, PullFilePair};
+pub use project_icons::{IconFile, ProjectIcon, ProjectIcons};
 pub use project_sources::{GitHubRemote, GitHubRepository};
 pub use review_sessions::{ReviewSession, ReviewTab, SavedReviewSessions};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
@@ -680,6 +682,7 @@ impl Application {
             connection.execute_batch(worktree_review::SCHEMA)?;
             connection.execute_batch(settings::SCHEMA)?;
             connection.execute_batch(project_sources::SCHEMA)?;
+            connection.execute_batch(project_icons::SCHEMA)?;
             Ok::<_, rusqlite::Error>(connection)
         };
         open_database().map_err(|error| format!("Cannot open {}: {error}", self.database.display()))

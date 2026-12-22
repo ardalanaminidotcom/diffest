@@ -12,6 +12,7 @@ interface PatchSummary {
 
 interface ReviewPatch extends PatchSummary {
   binary: boolean;
+  document?: "markdown" | "svg" | undefined;
   omittedChanges?: boolean;
   item: Omit<Extract<CodeViewItem<undefined>, { type: "diff"; }>, "id">
     | Omit<Extract<CodeViewItem<undefined>, { type: "file"; }>, "id">;
@@ -24,12 +25,31 @@ function parseFiles(patch: string): FileDiffMetadata[] {
   return parsePatchFiles(patch, { throwOnError: true }).flatMap(result => result.files);
 }
 
+function previewItem({ path, previousPath }: ChangedFile): ReviewPatch["item"] {
+  return {
+    type: "file",
+    file: {
+      name: fileName(path),
+      ...previousPath && { prevName: previousPath },
+      contents: "",
+      lang    : "text",
+    },
+  };
+}
+
 function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): ReviewPatch {
   const { patch, path, previousPath } = file;
   const name = fileName(path);
   const modes = patch.match(/^(?:old|new) mode [0-7]{6}$/gmu)?.join("\n") ?? "";
+  const symlink = /^(?:(?:(?:old|new) mode|(?:new|deleted) file mode)|index [\da-f]+\.\.[\da-f]+) 120000$/mu.test(patch);
+  let document: ReviewPatch["document"];
+  if (!symlink && file.status !== "U") {
+    if (/\.svg$/iu.test(path)) document = "svg";
+    else if (/\.(?:md|markdown)$/iu.test(path)) document = "markdown";
+  }
   if (file.pages) {
     return {
+      document,
       added  : file.pages.added,
       removed: file.pages.removed,
       binary : false,
@@ -41,7 +61,6 @@ function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): Rev
     };
   }
   const previewFile = /\.(?:gif|jpe?g|pdf|png|webp)$/iu;
-  const symlink = /^(?:(?:(?:old|new) mode|(?:new|deleted) file mode)|index [\da-f]+\.\.[\da-f]+) 120000$/mu.test(patch);
   const previewByExtension = inferBinaryByExtension && !symlink
     && (previewFile.test(path) || previewFile.test(previousPath ?? ""));
   const binary = /^(?:Binary files .* differ|GIT binary patch)$/mu.test(patch) || previewByExtension;
@@ -50,15 +69,7 @@ function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): Rev
       binary,
       added  : 0,
       removed: 0,
-      item   : {
-        type: "file",
-        file: {
-          name,
-          ...previousPath && { prevName: previousPath },
-          contents: "",
-          lang    : "text",
-        },
-      },
+      item   : previewItem(file),
       modes,
     };
   }
@@ -99,6 +110,7 @@ function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): Rev
     else delete fileDiff.prevName;
     return {
       binary,
+      document,
       added,
       removed,
       item: {
@@ -111,6 +123,7 @@ function parseReviewPatch(file: ChangedFile, inferBinaryByExtension = true): Rev
 
   return {
     binary,
+    document,
     added,
     removed,
     item: {
@@ -165,5 +178,5 @@ function parseGitHubReviewPatch(file: GitHubReview["files"][number]): ReviewPatc
   };
 }
 
-export { hydrateReviewDiff, parseGitHubReviewPatch, parseReviewPatch };
+export { hydrateReviewDiff, parseGitHubReviewPatch, parseReviewPatch, previewItem };
 export type { ReviewPatch };

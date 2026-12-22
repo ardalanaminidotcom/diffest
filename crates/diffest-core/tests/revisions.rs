@@ -1,5 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use diffest_core::{Application, ComparisonMode, FileDetailsSource, PatchSide, ProjectVisibility};
+use diffest_core::{
+    Application, ComparisonMode, FileDetailsSource, IconFile, PatchSide, ProjectIcon, ProjectVisibility,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -753,6 +755,124 @@ fn cloning_registers_a_checkout_and_preserves_existing_destinations() {
     assert!(!parent.path().join("failed").exists());
     assert!(registered.checkout.join(".git").is_dir());
     assert_eq!(app.list_projects().unwrap().len(), 1);
+}
+
+#[test]
+fn project_icons_follow_checkout_files_across_restarts_and_reset_to_automatic() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    let database = temp.path().join("diffest.sqlite3");
+    let app = Application::new(database.clone());
+    let id = app.register_project(&checkout).unwrap().project.id;
+    let folder = checkout.join("apps/desktop/static");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("favicon.svg"), "<svg/>").unwrap();
+    fs::write(checkout.join("favicon.png"), "invalid").unwrap();
+    fs::write(
+        checkout.join("logo.svg"),
+        format!("<svg/>{}", " ".repeat(512 * 1024)),
+    )
+    .unwrap();
+    let icons = app.project_icons(id).unwrap();
+    assert!(icons.choice.is_none());
+    assert_eq!(icons.files.len(), 1);
+    assert_eq!(icons.files[0].path, "apps/desktop/static/favicon.svg");
+
+    let custom = folder.join("brand.svg");
+    fs::write(&custom, "<svg/>").unwrap();
+    let picked = IconFile::from_selection(Some(&checkout), &custom).unwrap();
+    assert!(!picked.external);
+    assert_eq!(picked.path, "apps/desktop/static/brand.svg");
+    app.save_project_icon(id, Some(ProjectIcon::File { path: picked.path }))
+        .unwrap();
+    let reopened = Application::new(database);
+    fs::write(&custom, "<svg><circle/></svg>").unwrap();
+    let icons = reopened.project_icons(id).unwrap();
+    assert_ne!(icons.selected.unwrap().src, picked.src);
+    assert_eq!(icons.files.len(), 1);
+    fs::remove_file(custom).unwrap();
+    let missing = reopened.project_icons(id).unwrap();
+    assert!(missing.selected.is_none());
+    assert!(matches!(missing.choice, Some(ProjectIcon::File { .. })));
+    reopened.save_project_icon(id, None).unwrap();
+    assert!(reopened.project_icons(id).unwrap().choice.is_none());
+}
+
+#[test]
+fn project_icons_keep_local_copies_and_symbol_choices_per_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let local = app.register_project(&checkout).unwrap().project.id;
+    let remote = app
+        .register_github_project(None, 42, "acme/demo")
+        .unwrap()
+        .id;
+    let external = temp.path().join("other.svg");
+    fs::write(&external, "<svg/>").unwrap();
+    let file = IconFile::from_selection(Some(&checkout), &external).unwrap();
+    assert!(file.external);
+    assert_eq!(file.path, "other.svg");
+    app.save_project_icon(
+        local,
+        Some(ProjectIcon::Image {
+            name: file.path,
+            src: file.src.clone(),
+        }),
+    )
+    .unwrap();
+    fs::remove_file(external).unwrap();
+    app.save_project_icon(
+        remote,
+        Some(ProjectIcon::Lucide {
+            name: "rocket".into(),
+            color: "Teal".into(),
+        }),
+    )
+    .unwrap();
+    app.save_project_sidebar(&[], &[remote, local], None)
+        .unwrap();
+    assert!(
+        matches!(app.project_icons(local).unwrap().choice, Some(ProjectIcon::Image { src, .. }) if src == file.src)
+    );
+    assert!(
+        matches!(app.project_icons(remote).unwrap().choice, Some(ProjectIcon::Lucide { name, color }) if name == "rocket" && color == "Teal")
+    );
+    assert!(
+        app.save_project_icon(
+            local,
+            Some(ProjectIcon::File {
+                path: "../other.svg".into()
+            })
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn project_icons_ignore_a_folder_that_replaced_the_checkout() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let id = app.register_project(&checkout).unwrap().project.id;
+    fs::rename(&checkout, temp.path().join("moved")).unwrap();
+    fs::create_dir(&checkout).unwrap();
+    fs::write(checkout.join("favicon.svg"), "<svg/>").unwrap();
+    assert!(app.project_icon_root(id).unwrap().is_none());
+    assert!(app.project_icons(id).unwrap().files.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_icons_skip_links_outside_the_checkout() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = init_project(temp.path());
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let id = app.register_project(&checkout).unwrap().project.id;
+    let external = temp.path().join("outside.svg");
+    fs::write(&external, "<svg/>").unwrap();
+    std::os::unix::fs::symlink(&external, checkout.join("favicon.svg")).unwrap();
+    assert!(app.project_icons(id).unwrap().files.is_empty());
 }
 
 #[test]
