@@ -4153,7 +4153,7 @@ it("uses the Files sidebar's file type colors in diff headers", async () => {
   });
 });
 
-it.each(["hierarchy", "flat"])("scrolls viewed checkboxes with their file rows in %s", async (layout) => {
+it.each(["hierarchy", "flat"])("places viewed checkboxes in the scrolling file rows in %s", async (layout) => {
   fileSidebarLayout = layout;
   const target = await openPatchReview(["a.ts", "b.ts", "c.ts"]);
   const row = await vi.waitFor(() => sidebarRow(target, "[title='b.ts']"));
@@ -4162,8 +4162,9 @@ it.each(["hierarchy", "flat"])("scrolls viewed checkboxes with their file rows i
   if (!rows) throw new Error("Missing Files rows");
 
   // Happy DOM has no layout. Check the scrolling content, excluding the sticky folder overlay.
-  const content = [...rows.querySelectorAll("slot")].flatMap(slot => slot.assignedElements());
-  expect(rows.contains(checkbox) || content.some(node => node.contains(checkbox))).toBe(true);
+  const group = element(rows, "[role=group][aria-label='Mark files and groups as viewed']");
+  const content = [...group.querySelectorAll("slot")].flatMap(slot => slot.assignedElements());
+  expect(content.some(node => node.contains(checkbox))).toBe(true);
 });
 
 it("applies WebKit wheel movement in one diff frame, including small steps up from the bottom", async () => {

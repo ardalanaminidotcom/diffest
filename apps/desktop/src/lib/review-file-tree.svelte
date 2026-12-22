@@ -156,12 +156,19 @@ function followRows(viewport: HTMLElement, data: ReviewTreeData): {
 } {
   // Slot the controls beside the buttons so the browser scrolls them together.
   // Sticky rows live in an aria-hidden overlay, so give their controls a separate sticky slot.
-  const scrolling = viewport.ownerDocument.createElement("slot");
-  scrolling.name = "viewed-rows";
-  viewport.querySelector("[data-file-tree-virtualized-sticky]")?.append(scrolling);
-  const pinned = viewport.ownerDocument.createElement("slot");
-  pinned.name = "viewed-sticky";
-  viewport.prepend(pinned);
+  function viewedGroup(name: string, label: string): HTMLDivElement {
+    const group = viewport.ownerDocument.createElement("div");
+    group.className = name;
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", label);
+    const slot = viewport.ownerDocument.createElement("slot");
+    slot.name = name;
+    group.append(slot);
+    return group;
+  }
+  const rows = viewport.querySelector("[data-file-tree-virtualized-sticky]");
+  rows?.append(viewedGroup("viewed-rows", "Mark files and groups as viewed"));
+  viewport.prepend(viewedGroup("viewed-sticky", "Mark pinned groups as viewed"));
 
   const update = (): void => {
     const next = new Map<string, ViewedControl>();
