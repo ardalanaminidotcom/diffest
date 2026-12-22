@@ -5,8 +5,8 @@ import favicon from "../../desktop/static/favicon.png";
 import "./site.css";
 
 export default component$(() => {
-  const title = "Diffest Git diff viewer";
-  const description = "Compare local or remote Git branches in Diffest. Review commits and mark files as viewed.";
+  const title = "Diffest · Git diff viewer for local changes and GitHub pull requests";
+  const description = "Compare branches, inspect commits and review GitHub pull requests on macOS, Windows and Linux.";
 
   return (
     <QwikCityProvider>

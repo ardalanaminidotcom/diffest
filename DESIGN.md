@@ -1,6 +1,6 @@
 ---
 name: Diffest
-description: Studio, the desktop workspace for Git and GitHub reviews.
+description: Design guidelines for reviewing Git changes and GitHub pull requests in Diffest.
 ---
 
 ## Overview
