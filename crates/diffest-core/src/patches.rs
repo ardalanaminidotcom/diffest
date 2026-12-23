@@ -188,6 +188,9 @@ impl PatchStore {
         let mut bytes = Vec::new();
         let mut header = Vec::new();
         let mut hash = Sha256::new();
+        // Match the text stored by inline reviews. Worktree fingerprints still
+        // use the original bytes from the backing file.
+        let mut hash_page = |data: &[u8]| hash.update(String::from_utf8_lossy(data).as_bytes());
         let mut cursor = Cursor::default();
         let mut start = cursor;
         let mut rows = 0;
@@ -222,7 +225,7 @@ impl PatchStore {
             if rows > 0
                 && (fragment || wide || rows >= PAGE_ROWS || bytes.len() + line.len() > PAGE_BYTES)
             {
-                hash.update(&bytes);
+                hash_page(&bytes);
                 pages.push(self.append(&bytes, start)?);
                 summary.rows.push(if body { rows } else { 0 });
                 body = false;
@@ -289,7 +292,7 @@ impl PatchStore {
             self.inline += bytes.len();
             return Ok((bytes, None));
         }
-        hash.update(&bytes);
+        hash_page(&bytes);
         pages.push(self.append(&bytes, start)?);
         summary.rows.push(rows);
         summary.key = format!("{:x}", hash.finalize());

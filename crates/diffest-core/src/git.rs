@@ -1000,6 +1000,7 @@ pub(crate) fn uncommitted_patches_for(
                 "--literal-pathspecs",
                 "add",
                 "--intent-to-add",
+                "--sparse",
                 "--pathspec-file-nul",
                 "--pathspec-from-file",
             ],

@@ -1776,6 +1776,28 @@ fn many_small_untracked_files_are_reviewable_without_changing_the_index() {
 }
 
 #[test]
+fn worktree_review_includes_untracked_files_outside_the_sparse_checkout() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    fs::create_dir(main.join("inside")).unwrap();
+    fs::write(main.join("inside/tracked"), "original\n").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-m", "Initial"]);
+    git(&main, &["sparse-checkout", "set", "--cone", "inside"]);
+    fs::write(main.join("inside/tracked"), "modified\n").unwrap();
+    fs::create_dir(main.join("outside")).unwrap();
+    fs::write(main.join("outside/new.txt"), "outside the cone\n").unwrap();
+    let index = git(&main, &["ls-files", "--stage"]);
+
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    let patches = app.open_worktree_review(&main).unwrap();
+    assert_eq!(patches.len(), 2);
+    assert_eq!(patches[1].file.path, "outside/new.txt");
+    assert!(patches[1].file.patch.contains("+outside the cone"));
+    assert_eq!(git(&main, &["ls-files", "--stage"]), index);
+}
+
+#[test]
 fn fetch_discovers_remote_targets_without_switching_the_checkout() {
     let temp = tempfile::tempdir().unwrap();
     let upstream = init_project(temp.path());
@@ -2514,7 +2536,7 @@ fn moving_an_unchanged_patch_out_of_the_initial_payload_keeps_its_review_mark() 
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());
     git(&main, &["commit", "--allow-empty", "-m", "Initial"]);
-    fs::write(main.join("note"), "x".repeat(59_000)).unwrap();
+    fs::write(main.join("note"), b"caf\xe9 ".repeat(12_000)).unwrap();
     let app = Application::new(temp.path().join("diffest.sqlite3"));
     let patches = app.open_worktree_review(&main).unwrap();
     app.set_worktree_patch_reviewed(&main, &patches[0].fingerprint, true)
@@ -2523,6 +2545,7 @@ fn moving_an_unchanged_patch_out_of_the_initial_payload_keeps_its_review_mark() 
         fs::write(main.join(format!("earlier-{i}")), "a".repeat(59_000)).unwrap();
     }
     let patches = app.open_worktree_review(&main).unwrap();
+    assert!(patches.last().unwrap().file.pages.is_some());
     assert!(patches.last().unwrap().reviewed);
 }
 
@@ -2550,7 +2573,7 @@ fn commit_discovery_exposes_paths_before_loading_patches() {
 fn an_inline_review_matches_the_same_patch_after_paging() {
     let temp = tempfile::tempdir().unwrap();
     let main = init_project(temp.path());
-    fs::write(main.join("file.txt"), "added\n".repeat(1_000)).unwrap();
+    fs::write(main.join("file.txt"), b"caf\xe9\n".repeat(1_000)).unwrap();
     git(&main, &["add", "."]);
     git(&main, &["commit", "-m", "New file"]);
     let app = Application::new(temp.path().join("diffest.sqlite3"));
@@ -2564,4 +2587,39 @@ fn an_inline_review_matches_the_same_patch_after_paging() {
     let paged = app.open_commit(&main, "HEAD").unwrap().comparison;
     let matched = app.find_commit_review(&main, &paged).unwrap().unwrap();
     assert_eq!(matched.summary.id, id);
+}
+
+#[test]
+fn comparison_marks_survive_paging_latin1_but_clear_on_a_byte_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = init_project(temp.path());
+    git(&main, &["commit", "--allow-empty", "-m", "Initial"]);
+    git(&main, &["switch", "-c", "topic"]);
+    fs::write(main.join("note.txt"), b"caf\xe9 ".repeat(10_000)).unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-m", "Latin-1 note"]);
+    let app = Application::new(temp.path().join("diffest.sqlite3"));
+    app.register_project(&main).unwrap();
+    let open = |refresh| {
+        app.open_comparison(&main, "main", "topic", ComparisonMode::Between, refresh)
+            .unwrap()
+    };
+    let initial = open(false);
+    assert!(initial.comparison.files[0].pages.is_none());
+    app.start_comparison_review(&main, &initial.selection, &initial.comparison, None, 0)
+        .unwrap();
+    for i in 0..9 {
+        fs::write(main.join(format!("earlier-{i}")), "a".repeat(56_000)).unwrap();
+    }
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-m", "Earlier files"]);
+    let refreshed = open(true);
+    assert_eq!(refreshed.comparison.files[9].path, "note.txt");
+    assert!(refreshed.comparison.files[9].pages.is_some());
+    assert_eq!(refreshed.progress.unwrap().reviewed_files, [9]);
+
+    // Both accents display as the replacement character, but Git's index line changes.
+    fs::write(main.join("note.txt"), b"caf\xe8 ".repeat(10_000)).unwrap();
+    git(&main, &["commit", "-am", "Change accent"]);
+    assert!(open(true).progress.is_none());
 }
