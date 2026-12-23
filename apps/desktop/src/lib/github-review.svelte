@@ -22,7 +22,7 @@ import { reviewFileOrder, samePaths } from "./file-hierarchy.js";
 import GitHubAvatar from "./github-avatar.svelte";
 import { githubMarkdownImages } from "./github-markdown-images.js";
 import { githubMarkdownReferences } from "./github-markdown-references.js";
-import { savePull, savedPull, savedSnapshot } from "./github-review-session.js";
+import { savePull, saveSnapshot, savedPull, savedSnapshot } from "./github-review-session.js";
 import {
   type ViewedChange, claimLocalViewed, clearLocalViewed, pendingViewed, saveLocalViewed, serializeViewedWrites,
 } from "./github-viewed-storage.js";
@@ -183,6 +183,10 @@ const publicCheckInterval = 2 * catalogFreshnessMs;
 const scope = $derived({
   accountId : account?.id ?? null,
   repository: project.repository,
+});
+const snapshotMarks = $derived({
+  viewedBy: scope.accountId,
+  viewed  : viewedPaths,
 });
 const catalogKey = $derived(`${ scope.repository.id }/${ scope.accountId ?? "public" }`);
 function pullChoice(pull: GitHubPull): Choice {
@@ -380,6 +384,12 @@ function updateViewedPaths(latest: string[] | null, fallback: string[] = []): vo
   viewedPaths = latest ?? fallback;
 }
 
+function matchingSnapshot(current: GitHubReview): GitHubReview | null {
+  const snapshot = savedSnapshot(project, scope.accountId);
+  if (snapshot?.id !== current.id || !sameGitHubRevision(snapshot.revision, current.revision)) return null;
+  return snapshot;
+}
+
 function applyViewed(current: GitHubReview, latest: GitHubViewedState, checked = true): void {
   // A probe without access can echo the pinned revision. Keep an update notice until Refresh.
   const changed = !sameGitHubRevision(current.revision, latest.revision);
@@ -387,7 +397,13 @@ function applyViewed(current: GitHubReview, latest: GitHubViewedState, checked =
   if (!outdated) {
     if (preserveLayoutOnSync) stream?.keepViewedLayout();
     preserveLayoutOnSync = false;
-    updateViewedPaths(latest.viewed, viewedPaths);
+    const previous = viewedPaths;
+    updateViewedPaths(latest.viewed, previous);
+    if (!samePaths(previous, viewedPaths)) {
+      // Reuse exported pages. A pending export will pick up these marks when it finishes.
+      const snapshot = current.pageResource == null ? current : matchingSnapshot(current);
+      if (snapshot) saveSnapshot(project, snapshot, snapshotMarks);
+    }
   }
 }
 
@@ -623,7 +639,10 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
     lastPublicCheck = Date.now();
     localViewed = new Map();
     outdated = false;
-    void savePull(project, opened, () => !disposed && review === opened && account === openingAccount);
+    void savePull(project, opened, () => {
+      if (disposed || review !== opened || account !== openingAccount) return null;
+      return snapshotMarks;
+    });
     loadLocalMarks();
   } catch (error) {
     if (disposed || request !== reviewRequest) return;
@@ -691,11 +710,12 @@ function restorePull(): void {
   const requested = project.number ?? saved?.number;
   if (typeof requested === "number") {
     const expected = saved?.number === requested ? saved.revision : null;
-    const snapshot = expected ? savedSnapshot(project) : null;
+    const snapshot = expected ? savedSnapshot(project, scope.accountId) : null;
     if (snapshot?.number === requested && expected && sameGitHubRevision(snapshot.revision, expected)) {
       number = requested;
       review = snapshot;
       overview = snapshot;
+      updateViewedPaths(null, snapshot.viewed ?? []);
       loadLocalMarks();
       void syncViewed();
     } else {
@@ -729,7 +749,9 @@ $effect(() => {
       catalogLoadedAt = null;
       writing = false;
       retryingViewed = false;
-      updateViewedPaths(null, current?.id === previousAccount?.id ? viewedPaths : []);
+      const sameAccount = current?.id === previousAccount?.id;
+      const saved = !sameAccount && current && review && project.repository.public ? matchingSnapshot(review) : null;
+      updateViewedPaths(null, sameAccount ? viewedPaths : saved?.viewed ?? []);
       writeDenied = null;
       readApprovalRequired = false;
       privateAccessDenied = false;

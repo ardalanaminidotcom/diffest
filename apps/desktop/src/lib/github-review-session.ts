@@ -8,6 +8,11 @@ interface ReviewPosition {
   revision: GitHubRevision;
 }
 
+interface SnapshotMarks {
+  viewedBy: number | null;
+  viewed: string[];
+}
+
 interface CheckoutPulls {
   fullName: string;
   active: boolean;
@@ -86,52 +91,27 @@ function savedPull(project: GitHubProject): ReviewPosition | null {
   return read(sessionKey(project), isPosition);
 }
 
-function savedSnapshot(project: GitHubProject): GitHubReview | null {
-  return read(`${ sessionKey(project) }${ snapshotSuffix }`, isSnapshot);
+function savedSnapshot(project: GitHubProject, accountId: number | null): GitHubReview | null {
+  const snapshot = read(`${ sessionKey(project) }${ snapshotSuffix }`, isSnapshot);
+  if (!snapshot) return null;
+
+  // Public diffs are shared across accounts, but their viewed marks are personal.
+  const ownsMarks = accountId !== null && "viewedBy" in snapshot && snapshot.viewedBy === accountId;
+  const validPaths = Array.isArray(snapshot.viewed) && snapshot.viewed.every(path => typeof path === "string");
+  if (!ownsMarks || !validPaths) snapshot.viewed = null;
+
+  return snapshot;
 }
 
-async function savePull(project: GitHubProject, review: GitHubReview, current: () => boolean): Promise<void> {
-  const key = sessionKey(project);
-  save(key, {
-    number  : review.number,
-    revision: review.revision,
-  });
+function saveSnapshot(project: GitHubProject, review: GitHubReview, marks: SnapshotMarks): void {
   try {
     const storage = globalThis.localStorage;
-    const snapshotKey = `${ key }${ snapshotSuffix }`;
-
-    // The resource belongs to this webview. Save self-contained pages only
-    // when the original patch fits the existing offline snapshot budget.
-    const { pageResource, ...data } = review;
-    if (pageResource != null) {
-      const pages = await invoke<Partial<Record<string, PatchPage[]>> | null>("github_snapshot_pages", {
-        resource: pageResource,
-      });
-      if (!current()) return;
-      if (!pages) {
-        storage.removeItem(snapshotKey);
-        return;
-      }
-      data.files = review.files.map((file) => {
-        if (!file.pages) return file;
-        const saved = pages[file.pages.key];
-        if (saved?.length !== file.pages.rows.length) throw new Error("Incomplete pull request snapshot");
-        const copy = {
-          ...file.pages,
-          saved,
-        };
-        delete copy.resource;
-        return {
-          ...file,
-          pages: copy,
-        };
-      });
-    }
+    const snapshotKey = `${ sessionKey(project) }${ snapshotSuffix }`;
     const snapshot = JSON.stringify({
-      ...data,
+      ...review,
       descriptionHtml: null,
       sessionExpired : false,
-      viewed         : null,
+      ...marks,
     });
     if (snapshot.length > snapshotBudget) {
       storage.removeItem(snapshotKey);
@@ -151,6 +131,53 @@ async function savePull(project: GitHubProject, review: GitHubReview, current: (
     storage.setItem(snapshotKey, snapshot);
   } catch {
     // A saved revision can still be shown when GitHub returns the same commit pair.
+  }
+}
+
+async function savePull(
+  project: GitHubProject,
+  review: GitHubReview,
+  current: () => SnapshotMarks | null,
+): Promise<void> {
+  const key = sessionKey(project);
+  save(key, {
+    number  : review.number,
+    revision: review.revision,
+  });
+  try {
+    // The resource belongs to this webview. Save self-contained pages only
+    // when the original patch fits the existing offline snapshot budget.
+    const { pageResource, ...data } = review;
+    const pages = pageResource == null
+      ? null
+      : await invoke<Partial<Record<string, PatchPage[]>> | null>("github_snapshot_pages", { resource: pageResource });
+
+    // GitHub may have confirmed more marks while the patch was being exported.
+    const marks = current();
+    if (!marks) return;
+    if (pageResource != null) {
+      if (!pages) {
+        globalThis.localStorage.removeItem(`${ key }${ snapshotSuffix }`);
+        return;
+      }
+      data.files = review.files.map((file) => {
+        if (!file.pages) return file;
+        const saved = pages[file.pages.key];
+        if (saved?.length !== file.pages.rows.length) throw new Error("Incomplete pull request snapshot");
+        const copy = {
+          ...file.pages,
+          saved,
+        };
+        delete copy.resource;
+        return {
+          ...file,
+          pages: copy,
+        };
+      });
+    }
+    saveSnapshot(project, data, marks);
+  } catch {
+    // The page resource may have been released while switching reviews.
   }
 }
 
@@ -193,6 +220,6 @@ function saveCheckoutPulls(projectId: number, choice: CheckoutPulls): void {
 }
 
 export {
-  removeOtherAccountSnapshots, removeProjectSnapshots, saveCheckoutPulls, savePull, savePullLayout,
+  removeOtherAccountSnapshots, removeProjectSnapshots, saveCheckoutPulls, savePull, savePullLayout, saveSnapshot,
   savedCheckoutPulls, savedPull, savedPullLayout, savedSnapshot,
 };
