@@ -149,16 +149,19 @@ pub struct PatchStore {
 }
 
 impl PatchStore {
-    fn append(&mut self, data: &[u8], cursor: Cursor) -> io::Result<Page> {
+    fn backing_file(&mut self) -> io::Result<std::sync::MutexGuard<'_, File>> {
         if self.storage.is_none() {
             self.storage = Some(Arc::new(Mutex::new(tempfile::tempfile()?)));
         }
-        let mut file = self
-            .storage
+        self.storage
             .as_ref()
             .unwrap()
             .lock()
-            .map_err(|_| io::Error::other("Patch storage unavailable"))?;
+            .map_err(|_| io::Error::other("Patch storage unavailable"))
+    }
+
+    fn append(&mut self, data: &[u8], cursor: Cursor) -> io::Result<Page> {
+        let mut file = self.backing_file()?;
         let offset = file.seek(SeekFrom::End(0))?;
         file.write_all(data)?;
         Ok(Page {
@@ -426,8 +429,13 @@ impl PatchStore {
         pair: &PullFilePair,
         remaining: &mut u64,
     ) -> Result<(String, Option<PatchPages>), String> {
+        let inline = self.inline;
+        let offset = self
+            .backing_file()
+            .and_then(|mut file| file.seek(SeekFrom::End(0)))
+            .map_err(|error| error.to_string())?;
         let mut result = None;
-        crate::git::stream_git(
+        let status = crate::git::stream_git(
             pair.0.path(),
             &[
                 "diff",
@@ -443,17 +451,25 @@ impl PatchStore {
             |stdout| {
                 let limit = remaining.saturating_add(1);
                 let mut input = stdout.take(limit);
-                let diff = self.index(io::BufReader::new(&mut input))?;
+                let diff = self.index(io::BufReader::new(&mut input));
                 let consumed = limit - input.limit();
                 if consumed > *remaining {
                     *remaining = 0;
                     return Err("The remaining patch needs an explicit download.".into());
                 }
                 *remaining -= consumed;
-                result = Some(diff);
+                result = Some(diff?);
                 Ok(())
             },
-        )?;
+        );
+        if let Err(error) = status {
+            // Discard every partial page from this attempt, preserving earlier files.
+            self.inline = inline;
+            self.backing_file()
+                .and_then(|file| file.set_len(offset))
+                .map_err(|error| error.to_string())?;
+            return Err(error);
+        }
         result.ok_or_else(|| "No file comparison available".to_owned())
     }
 
@@ -470,5 +486,25 @@ impl PatchStore {
             String::from_utf8_lossy(&bytes).into_owned()
         };
         Ok((text, pages))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_reconstruction_discards_only_its_own_pages() {
+        let mut store = PatchStore::default();
+        let first = b"original\n".repeat(600);
+        let (_, pages) = store.index(first.as_slice()).unwrap();
+        let pair = PullFilePair::new().unwrap();
+        std::fs::write(pair.after(), b"added\n".repeat(10_000)).unwrap();
+        let mut available = 32 * 1024;
+        assert!(store.compare_pair(&pair, &mut available).is_err());
+        assert_eq!(available, 0);
+        let length = store.backing_file().unwrap().metadata().unwrap().len();
+        assert_eq!(length, first.len() as u64);
+        assert!(pages.unwrap().read(0).unwrap().text.starts_with("original\n"));
     }
 }

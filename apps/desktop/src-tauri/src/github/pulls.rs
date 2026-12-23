@@ -963,15 +963,18 @@ pub async fn github_open_pull(
             }
         }
     }
-    let mut remaining = if load_missing.is_some() {
-        u64::MAX
+    // Leave room for smaller files if one automatic reconstruction is too large.
+    let (mut remaining, per_file) = if load_missing.is_some() {
+        (u64::MAX, u64::MAX)
     } else {
-        AUTOMATIC_RECOVERY_BYTES
+        (AUTOMATIC_RECOVERY_BYTES, AUTOMATIC_RECOVERY_BYTES / 2)
     };
     for file in files.iter_mut().filter(|file| file.missing()) {
         if remaining == 0 {
             break;
         }
+        let allowance = remaining.min(per_file);
+        let mut available = allowance;
         if let Ok(pair) = github
             .missing_patch(
                 &repository,
@@ -980,10 +983,10 @@ pub async fn github_open_pull(
                 &revision.head,
                 head_repository.as_ref(),
                 file,
-                &mut remaining,
+                &mut available,
             )
             .await
-            && let Ok((text, pages)) = store.compare_pair(&pair, &mut remaining)
+            && let Ok((text, pages)) = store.compare_pair(&pair, &mut available)
         {
             let totals = counts(&text, pages.as_ref());
             if totals == (file.additions, file.deletions) {
@@ -991,6 +994,7 @@ pub async fn github_open_pull(
                 file.pages = pages;
             }
         }
+        remaining -= allowance - available;
     }
     let pages: HashMap<_, _> = files
         .iter()
