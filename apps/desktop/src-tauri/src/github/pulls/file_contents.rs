@@ -147,14 +147,19 @@ impl GitHub {
         revision: &str,
         path: &str,
         destination: PathBuf,
+        remaining: &mut u64,
     ) -> Result<()> {
         use std::io::Write;
-        if !valid_path(path) || !commit_id(revision) {
+        if *remaining == 0 || !valid_path(path) || !commit_id(revision) {
             return Err(GitHubError::new(FILE_UNAVAILABLE));
         }
         let mut response = self
             .file_response(repository, token, revision, path)
             .await?;
+        if response.content_length().is_some_and(|size| size > *remaining) {
+            *remaining = 0;
+            return Err(GitHubError::new(FILE_UNAVAILABLE));
+        }
         let mut output =
             std::fs::File::create(destination).map_err(|_| GitHubError::new(FILE_UNAVAILABLE))?;
         while let Some(bytes) = response
@@ -162,6 +167,11 @@ impl GitHub {
             .await
             .map_err(|_| GitHubError::new(FILE_UNAVAILABLE))?
         {
+            let Some(left) = remaining.checked_sub(bytes.len() as u64) else {
+                *remaining = 0;
+                return Err(GitHubError::new(FILE_UNAVAILABLE));
+            };
+            *remaining = left;
             output
                 .write_all(&bytes)
                 .map_err(|_| GitHubError::new(FILE_UNAVAILABLE))?;

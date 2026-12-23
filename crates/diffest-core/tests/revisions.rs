@@ -58,6 +58,10 @@ fn pull_file_fallback_reads_the_pinned_comparison_without_switching_branches() {
         .prepare_pull_comparison(&checkout, "acme/widgets", 42, [&base, &head], None, 'M')
         .unwrap();
     assert_eq!(start, ancestor);
+    let files = app
+        .compare_pull_files(&checkout, "acme/widgets", 42, [&base, &head], None)
+        .unwrap();
+    assert!(files[0].patch.contains("-merge base\n+pinned head"));
     let missing = "0000000000000000000000000000000000000001";
     assert!(app
         .prepare_pull_comparison(&checkout, "acme/widgets", 42, [missing, &head], None, 'A')
@@ -2486,7 +2490,12 @@ fn an_omitted_pull_patch_can_be_rebuilt_from_the_pinned_file_versions() {
     fs::write(pair.before(), "original\n").unwrap();
     fs::write(pair.after(), "change\n".repeat(200_000)).unwrap();
     let mut store = diffest_core::PatchStore::default();
-    let (_, pages) = store.compare_pair(&pair).unwrap();
+    let mut automatic = 128;
+    assert!(store.compare_pair(&pair, &mut automatic).is_err());
+    assert_eq!(automatic, 0);
+    let mut requested = u64::MAX;
+    let (_, pages) = store.compare_pair(&pair, &mut requested).unwrap();
+    assert!(requested < u64::MAX - 1_000_000);
     let pages = pages.unwrap();
     assert_eq!((pages.added, pages.removed), (200_000, 1));
     assert!(pages.read(0).unwrap().text.contains("-original\n"));

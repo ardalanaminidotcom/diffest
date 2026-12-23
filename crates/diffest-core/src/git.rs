@@ -338,7 +338,7 @@ pub(crate) fn fetch_branches(checkout: &Path, background: bool) -> Result<(), St
     } else {
         Vec::new()
     };
-    without_hooks(checkout, |run| {
+    without_hooks(checkout, None, |run| {
         let fetch = |args: &[&str]| run(&[options.as_slice(), args].concat());
         fetch(&[
             "fetch",
@@ -385,10 +385,11 @@ pub(crate) fn fetch_pull_objects(
     remote: &str,
     number: u32,
     commits: &[&str],
+    objects: Option<&ReviewObjects>,
 ) -> Result<(), String> {
     check_transport_config(checkout)?;
     let mut args = noninteractive_fetch_options(checkout);
-    without_hooks(checkout, |run| {
+    without_hooks(checkout, objects, |run| {
         args.extend_from_slice(&[
             "fetch",
             "--no-tags",
@@ -406,7 +407,7 @@ pub(crate) fn fetch_pull_objects(
             let missing: Vec<_> = commits
                 .iter()
                 .copied()
-                .filter(|commit| resolve_commit(checkout, commit).is_err())
+                .filter(|commit| resolve_commit_in(checkout, commit, objects).is_err())
                 .collect();
             if !missing.is_empty() {
                 fetch(&missing)?;
@@ -415,7 +416,7 @@ pub(crate) fn fetch_pull_objects(
         // A moved PR ref must never substitute for the pinned commits.
         commits
             .iter()
-            .try_for_each(|commit| resolve_commit(checkout, commit).map(|_| ()))
+            .try_for_each(|commit| resolve_commit_in(checkout, commit, objects).map(|_| ()))
     })
 }
 
@@ -443,6 +444,7 @@ type GitRunner<'a> = dyn Fn(&[&str]) -> Result<Vec<u8>, String> + 'a;
 
 fn without_hooks<T>(
     checkout: &Path,
+    objects: Option<&ReviewObjects>,
     operation: impl FnOnce(&GitRunner<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
     let scratch =
@@ -456,7 +458,7 @@ fn without_hooks<T>(
     operation(&|args| {
         let mut configured = vec!["-c", hooks.as_str()];
         configured.extend_from_slice(args);
-        git(checkout, &configured)
+        git_with_objects(checkout, &configured, &[], objects)
     })
 }
 
@@ -486,7 +488,7 @@ pub(crate) fn switch_branch(checkout: &Path, reference: &str) -> Result<(), Stri
     }
     check_checkout_config(checkout, false)?;
     git(checkout, &["show-ref", "--verify", "--", reference])?;
-    without_hooks(checkout, |run| {
+    without_hooks(checkout, None, |run| {
         let mut args = vec!["switch", "--no-guess", "--no-recurse-submodules", "--no-overwrite-ignore"];
         let Some(remote) = remote else {
             args.extend(["--", local.expect("validated local ref")]);
@@ -540,7 +542,7 @@ pub(crate) fn pull_branch(checkout: &Path, rebase: bool) -> Result<(), String> {
     } else {
         None
     };
-    without_hooks(checkout, |run| {
+    without_hooks(checkout, None, |run| {
         if remote != "." {
             run(&[
                 "fetch",
@@ -748,7 +750,15 @@ pub(crate) fn worktree_head(checkout: &Path) -> (Option<String>, Option<String>)
 }
 
 pub(crate) fn resolve_commit(checkout: &Path, revision: &str) -> Result<String, String> {
-    let output = git(
+    resolve_commit_in(checkout, revision, None)
+}
+
+pub(crate) fn resolve_commit_in(
+    checkout: &Path,
+    revision: &str,
+    objects: Option<&ReviewObjects>,
+) -> Result<String, String> {
+    let output = git_with_objects(
         checkout,
         &[
             "rev-parse",
@@ -756,6 +766,8 @@ pub(crate) fn resolve_commit(checkout: &Path, revision: &str) -> Result<String, 
             "--end-of-options",
             &format!("{revision}^{{commit}}"),
         ],
+        &[],
+        objects,
     )
     .map_err(|error| format!("Cannot resolve revision {revision:?}: {error}"))?;
     Ok(String::from_utf8_lossy(&output).trim_end().into())
@@ -796,8 +808,13 @@ pub(crate) fn commit_base(checkout: &Path, commit: &str) -> Result<String, Strin
     Ok(String::from_utf8_lossy(&empty).trim_end().to_owned())
 }
 
-pub(crate) fn merge_base(checkout: &Path, base: &str, target: &str) -> Result<String, String> {
-    let output = git(checkout, &["merge-base", base, target])
+pub(crate) fn merge_base(
+    checkout: &Path,
+    base: &str,
+    target: &str,
+    objects: Option<&ReviewObjects>,
+) -> Result<String, String> {
+    let output = git_with_objects(checkout, &["merge-base", base, target], &[], objects)
         .map_err(|error| format!("Cannot find a common ancestor: {error}"))?;
     Ok(String::from_utf8_lossy(&output).trim_end().into())
 }
@@ -1455,6 +1472,37 @@ fn stream_patches(
 mod tests {
     use super::git;
     use std::process::Command;
+
+    #[test]
+    fn pull_fetch_leaves_only_the_review_pages_after_temporary_objects_are_removed() {
+        let remote = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        for repo in [remote.path(), checkout.path()] {
+            git(repo, &["init", "--quiet"]).unwrap();
+        }
+        git(remote.path(), &["config", "user.name", "Test"]).unwrap();
+        git(remote.path(), &["config", "user.email", "test@example.org"]).unwrap();
+        let commit = |message| {
+            git(remote.path(), &["commit", "--allow-empty", "-m", message]).unwrap();
+            super::resolve_commit(remote.path(), "HEAD").unwrap()
+        };
+        let base = commit("Base");
+        std::fs::write(remote.path().join("notes"), "added\n".repeat(600)).unwrap();
+        git(remote.path(), &["add", "notes"]).unwrap();
+        let head = commit("Head");
+        let path = checkout.path();
+        let url = remote.path().to_str().unwrap();
+        git(path, &["remote", "add", "origin", url]).unwrap();
+        let (storage, objects) = crate::Application::temporary_review_objects(path).unwrap();
+        super::fetch_pull_objects(path, "origin", 42, &[&base, &head], Some(&objects)).unwrap();
+        let files = super::compare_commits(path, &base, &head, Some(&objects), |_| {}).unwrap();
+        storage.close().unwrap();
+        assert!(super::resolve_commit(path, &head).is_err());
+        assert!(super::resolve_commit(path, &base).is_err());
+        assert!(!path.join(".git/FETCH_HEAD").exists());
+        let pages = files[0].pages.as_ref().unwrap();
+        assert!(pages.read(0).unwrap().text.contains("+added"));
+    }
 
     #[test]
     fn paging_keeps_the_original_worktree_fingerprint() {

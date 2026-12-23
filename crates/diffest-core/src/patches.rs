@@ -389,13 +389,24 @@ impl PatchStore {
     }
 }
 
+pub(crate) fn review_directory() -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("diffest-review-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
+
 /// Remote pulls can omit hunks even when both pinned versions are available.
 /// Only fixed filenames are passed to Git, regardless of the pull's paths.
 pub struct PullFilePair(tempfile::TempDir);
 
 impl PullFilePair {
     pub fn new() -> io::Result<Self> {
-        let pair = Self(tempfile::tempdir()?);
+        let pair = Self(review_directory()?);
         File::create(pair.before())?;
         File::create(pair.after())?;
         Ok(pair)
@@ -413,6 +424,7 @@ impl PatchStore {
     pub fn compare_pair(
         &mut self,
         pair: &PullFilePair,
+        remaining: &mut u64,
     ) -> Result<(String, Option<PatchPages>), String> {
         let mut result = None;
         crate::git::stream_git(
@@ -429,7 +441,16 @@ impl PatchStore {
                 "after",
             ],
             |stdout| {
-                result = Some(self.index(io::BufReader::new(stdout))?);
+                let limit = remaining.saturating_add(1);
+                let mut input = stdout.take(limit);
+                let diff = self.index(io::BufReader::new(&mut input))?;
+                let consumed = limit - input.limit();
+                if consumed > *remaining {
+                    *remaining = 0;
+                    return Err("The remaining patch needs an explicit download.".into());
+                }
+                *remaining -= consumed;
+                result = Some(diff);
                 Ok(())
             },
         )?;

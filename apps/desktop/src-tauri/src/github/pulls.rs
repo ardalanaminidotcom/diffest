@@ -21,6 +21,9 @@ const ORGANIZATION_APPROVAL_REQUIRED: &str = "organization_approval_required";
 const REVISION_CHANGED: &str =
     "The pull request changed while its files were loading. Refresh to open the latest revision.";
 const MAX_PULL_FILES: usize = 3_000;
+// Share the automatic recovery budget across all downloaded versions and
+// generated patches. A reviewer can request the rest for the pinned revision.
+const AUTOMATIC_RECOVERY_BYTES: u64 = 16 * 1024 * 1024;
 const PULL_PAGE_SIZE: usize = 25;
 const SEARCH_PAGES: usize = 1_000 / PULL_PAGE_SIZE;
 const WRITE_BATCH_SIZE: usize = 20;
@@ -619,27 +622,28 @@ impl GitHub {
         head: &str,
         fork: Option<&Repository>,
         file: &ChangedFile,
+        remaining: &mut u64,
     ) -> Result<PullFilePair> {
         let pair = PullFilePair::new().map_err(|_| GitHubError::new(PR_MISSING))?;
         if file.status != 'A' {
             let start = base.ok_or_else(|| GitHubError::new(PR_MISSING))?;
             let path = file.previous_path.as_deref().unwrap_or(&file.path);
-            self.download_version(repository, token, start, path, pair.before())
+            self.download_version(repository, token, start, path, pair.before(), remaining)
                 .await?;
         }
         if file.status != 'D' {
             if let Err(error) = self
-                .download_version(repository, token, head, &file.path, pair.after())
+                .download_version(repository, token, head, &file.path, pair.after(), remaining)
                 .await
             {
-                let Some(fork) = fork.filter(|fork| !repository.public || fork.public) else {
+                let Some(fork) = fork.filter(|fork| *remaining > 0 && (!repository.public || fork.public)) else {
                     return Err(error);
                 };
                 fork.validate()?;
                 if let Some(token) = token {
                     self.verify_repository(token, fork).await?;
                 }
-                self.download_version(fork, token, head, &file.path, pair.after())
+                self.download_version(fork, token, head, &file.path, pair.after(), remaining)
                     .await?;
             }
         }
@@ -853,6 +857,7 @@ pub async fn github_open_pull(
     account_id: Option<u64>,
     repository: Repository,
     number: u32,
+    load_missing: Option<Revision>,
 ) -> Result<Review> {
     let (session, mut session_expired) = github.review_session(account_id, &repository).await?;
     let token = session
@@ -862,6 +867,9 @@ pub async fn github_open_pull(
         .read_pull(token, &repository, number, false, &mut session_expired)
         .await?;
     let revision = pull.revision();
+    if load_missing.as_ref().is_some_and(|pinned| pinned != &revision) {
+        return Err(GitHubError::new(REVISION_CHANGED));
+    }
     let mut store = PatchStore::default();
     let mut files = github
         .pull_files(read_token, &repository, &pull, &mut store)
@@ -912,8 +920,9 @@ pub async fn github_open_pull(
         .await
         .ok();
     // The files endpoint can omit entire paths as well as individual hunks.
-    // Prefer a linked checkout at the exact reviewed revisions, without switching branches.
-    if (files.len() < current.changed_files || files.iter().any(ChangedFile::missing))
+    // Git cannot bound a fetch by bytes. Only fetch on an explicit request for this revision.
+    if load_missing.is_some()
+        && (files.len() < current.changed_files || files.iter().any(ChangedFile::missing))
         && let Some(checkout) = checkout.filter(|path| !path.as_os_str().is_empty())
     {
         let app = handle.clone();
@@ -922,19 +931,12 @@ pub async fn github_open_pull(
         let base = merge_base.clone();
         let local = tauri::async_runtime::spawn_blocking(move || {
             let app = app.state::<Application>();
-            let start = app.prepare_pull_comparison(
+            app.compare_pull_files(
                 &checkout,
                 &name,
                 number,
                 [&pinned.base, &pinned.head],
                 base.as_deref(),
-                'M',
-            )?;
-            app.compare_revisions(
-                &checkout,
-                &start,
-                &pinned.head,
-                diffest_core::ComparisonMode::Between,
             )
         })
         .await;
@@ -944,7 +946,7 @@ pub async fn github_open_pull(
                 .enumerate()
                 .map(|(index, file)| (file.path.clone(), index))
                 .collect();
-            for local in diff.files {
+            for local in diff {
                 let Some(&index) = paths.get(&local.path) else {
                     files.push(local.into());
                     continue;
@@ -961,7 +963,15 @@ pub async fn github_open_pull(
             }
         }
     }
+    let mut remaining = if load_missing.is_some() {
+        u64::MAX
+    } else {
+        AUTOMATIC_RECOVERY_BYTES
+    };
     for file in files.iter_mut().filter(|file| file.missing()) {
+        if remaining == 0 {
+            break;
+        }
         if let Ok(pair) = github
             .missing_patch(
                 &repository,
@@ -970,9 +980,10 @@ pub async fn github_open_pull(
                 &revision.head,
                 head_repository.as_ref(),
                 file,
+                &mut remaining,
             )
             .await
-            && let Ok((text, pages)) = store.compare_pair(&pair)
+            && let Ok((text, pages)) = store.compare_pair(&pair, &mut remaining)
         {
             let totals = counts(&text, pages.as_ref());
             if totals == (file.additions, file.deletions) {

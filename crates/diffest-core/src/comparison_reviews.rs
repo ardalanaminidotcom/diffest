@@ -230,23 +230,7 @@ impl Application {
                     let storage = if worktree.is_empty() {
                         None
                     } else {
-                        let mut builder = tempfile::Builder::new();
-                        builder.prefix("diffest-review-");
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            builder.permissions(std::fs::Permissions::from_mode(0o700));
-                        }
-                        let storage = builder.tempdir().map_err(|error| {
-                            format!("Cannot create a working-tree snapshot: {error}")
-                        })?;
-                        let objects = Self::objects_with_alternate(
-                            &git::common_directory(&checkout)?,
-                            std::path::absolute(storage.path()).map_err(|error| {
-                                format!("Cannot locate the working-tree snapshot: {error}")
-                            })?,
-                        )?;
-                        Some((storage, objects))
+                        Some(Self::temporary_review_objects(&checkout)?)
                     };
                     let latest = Self::compare_with_objects(
                         &checkout,

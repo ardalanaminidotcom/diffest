@@ -513,13 +513,45 @@ impl Application {
         checkout: &Path,
         repository: &str,
         number: u32,
-        [base, head]: [&str; 2],
+        revisions: [&str; 2],
         merge_base: Option<&str>,
         status: char,
     ) -> Result<String, String> {
         let checkout = self.require_registered_checkout(checkout, false)?;
+        Self::pull_comparison_start(
+            &checkout, repository, number, revisions, merge_base, status, None,
+        )
+    }
+
+    pub fn compare_pull_files(
+        &self,
+        checkout: &Path,
+        repository: &str,
+        number: u32,
+        revisions: [&str; 2],
+        merge_base: Option<&str>,
+    ) -> Result<Vec<ChangedFile>, String> {
+        let checkout = self.require_registered_checkout(checkout, false)?;
+        // The checkout is a read-only alternate. Only the indexed patch pages
+        // need to outlive this comparison, even if Git had to fetch the PR.
+        let (_storage, objects) = Self::temporary_review_objects(&checkout)?;
+        let start = Self::pull_comparison_start(
+            &checkout, repository, number, revisions, merge_base, 'M', Some(&objects),
+        )?;
+        git::compare_commits(&checkout, &start, revisions[1], Some(&objects), |_| {})
+    }
+
+    fn pull_comparison_start(
+        checkout: &Path,
+        repository: &str,
+        number: u32,
+        [base, head]: [&str; 2],
+        merge_base: Option<&str>,
+        status: char,
+        objects: Option<&git::ReviewObjects>,
+    ) -> Result<String, String> {
         let remote = project_sources::checkout_github_remotes(
-            &checkout,
+            checkout,
             &mut project_sources::SshAliases::default(),
         )
         .into_iter()
@@ -535,18 +567,18 @@ impl Application {
         let missing: Vec<_> = [before, after]
             .into_iter()
             .flatten()
-            .filter(|commit| git::resolve_commit(&checkout, commit).is_err())
+            .filter(|commit| git::resolve_commit_in(checkout, commit, objects).is_err())
             .collect();
         if !missing.is_empty() {
-            git::fetch_pull_objects(&checkout, &remote.name, number, &missing)?;
+            git::fetch_pull_objects(checkout, &remote.name, number, &missing, objects)?;
         }
         if status == 'A' {
             // Added files only read the pinned head.
             return Ok(base.to_owned());
         }
         match merge_base {
-            Some(start) => git::resolve_commit(&checkout, start),
-            None => git::merge_base(&checkout, base, head),
+            Some(start) => git::resolve_commit_in(checkout, start, objects),
+            None => git::merge_base(checkout, base, head, objects),
         }
     }
 
@@ -600,7 +632,7 @@ impl Application {
         let end = git::resolve_commit(checkout, head)?;
         let start = match mode {
             ComparisonMode::Between => base.clone(),
-            ComparisonMode::Divergence => git::merge_base(checkout, &base, &end)?,
+            ComparisonMode::Divergence => git::merge_base(checkout, &base, &end, None)?,
         };
         let end = match objects {
             Some(objects) => git::snapshot_worktree(checkout, objects)?,
@@ -629,6 +661,17 @@ impl Application {
                 .with_extension("review-objects")
                 .join(format!("{key:x}")),
         )
+    }
+
+    fn temporary_review_objects(
+        checkout: &Path,
+    ) -> Result<(tempfile::TempDir, git::ReviewObjects), String> {
+        let storage = patches::review_directory()
+            .map_err(|error| format!("Cannot create temporary review storage: {error}"))?;
+        let directory = std::path::absolute(storage.path())
+            .map_err(|error| format!("Cannot locate temporary review storage: {error}"))?;
+        let objects = Self::objects_with_alternate(&git::common_directory(checkout)?, directory)?;
+        Ok((storage, objects))
     }
 
     fn objects_with_alternate(

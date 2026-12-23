@@ -706,6 +706,34 @@ async function openPullOverview(review: GitHubReview): Promise<HTMLElement> {
   return target;
 }
 
+it("requests missing changes only for the revision the reviewer chose to download", async () => {
+  const target = await openPullOverview({
+    ...githubReview,
+    changedFiles: 2,
+  });
+  element(target, "#pr-diff-tab").click();
+  const panel = await vi.waitFor(() => element(target, "#pr-diff-panel"));
+  expect(githubCommands).toHaveBeenCalledWith("github_open_pull", expect.objectContaining({ loadMissing: null }));
+  githubCommands.mockImplementation(async (command) => {
+    if (command !== "github_open_pull") return null;
+    const restored = {
+      ...githubReview.files[1],
+      patch: "@@ -0,0 +1 @@\n+restored\n",
+    };
+    return {
+      ...githubReview,
+      changedFiles: 2,
+      files       : [githubReview.files[0], restored],
+    };
+  });
+  githubButton(panel, "Load missing changes").click();
+  await vi.waitFor(() => expect(displayedPatch(target, "#file-review-1")).toContain("restored"));
+  expect(panel.querySelector("summary")).toBeNull();
+  expect(githubCommands).toHaveBeenCalledWith("github_open_pull", expect.objectContaining({
+    loadMissing: firstRevision,
+  }));
+});
+
 it("updates the PR label and distinct status icon on both Overview and Diff", async () => {
   const target = await openPullOverview(githubReview);
   const status = element(target, "[data-pr-center] > header p");
