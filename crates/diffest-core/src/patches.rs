@@ -1,6 +1,7 @@
 //! Keep small diffs inline. Larger reviews share one temporary file, indexed
 //! by complete rows so the desktop never has to request the entire patch.
 use crate::{Application, ChangedFile};
+use miniz_oxide::{deflate::compress_to_vec, inflate::decompress_to_vec_with_limit};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -52,7 +53,8 @@ struct Cursor {
 
 struct Page {
     offset: u64,
-    length: usize,
+    stored: usize,
+    original: usize,
     cursor: Cursor,
 }
 
@@ -73,13 +75,18 @@ impl PatchPages {
             .pages
             .get(index)
             .ok_or_else(|| io::Error::other("Invalid patch page"))?;
-        let mut bytes = vec![0; page.length];
+        let mut bytes = vec![0; page.stored];
         let mut file = source
             .storage
             .lock()
             .map_err(|_| io::Error::other("Patch storage unavailable"))?;
         file.seek(SeekFrom::Start(page.offset))?;
         file.read_exact(&mut bytes)?;
+        drop(file);
+        if page.stored < page.original {
+            bytes = decompress_to_vec_with_limit(&bytes, page.original)
+                .map_err(|_| io::Error::other("Cannot decompress patch page"))?;
+        }
         Ok((bytes, page.cursor))
     }
 
@@ -146,6 +153,35 @@ impl Application {
 pub struct PatchStore {
     storage: Option<Storage>,
     inline: usize,
+    initial_free: Option<u64>,
+    checked_bytes: u64,
+    skip_compression: u8,
+}
+
+#[cfg(unix)]
+fn available_space(file: &File) -> io::Result<u64> {
+    let stats = rustix::fs::fstatvfs(file)?;
+    let unit = if stats.f_frsize == 0 { stats.f_bsize } else { stats.f_frsize };
+    Ok(stats.f_bavail.saturating_mul(unit))
+}
+
+#[cfg(windows)]
+fn available_space(_: &File) -> io::Result<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let path: Vec<u16> = std::env::temp_dir()
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut free = 0;
+    // SAFETY: path is NUL-terminated and free is writable for the duration of the call.
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, null_mut(), null_mut()) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free)
 }
 
 impl PatchStore {
@@ -160,13 +196,53 @@ impl PatchStore {
             .map_err(|_| io::Error::other("Patch storage unavailable"))
     }
 
+    // Budget the shared file across all paths. Reserve 10% of the initial free
+    // space (at least a page) and recheck other writers' usage every 4 MiB.
+    fn check_space(&mut self, bytes: u64) -> io::Result<()> {
+        if self.checked_bytes < bytes {
+            let file = self.backing_file()?;
+            let free = available_space(&file)?;
+            let used = file.metadata()?.len();
+            drop(file);
+            let initial = *self.initial_free.get_or_insert(free);
+            let remaining = initial.saturating_sub(used).min(free);
+            let reserve = (initial / 10).max(PAGE_BYTES as u64);
+            self.checked_bytes = remaining.saturating_sub(reserve).min(4 * 1024 * 1024);
+        }
+        self.checked_bytes = self.checked_bytes.checked_sub(bytes).ok_or_else(|| {
+            io::Error::other("Low temporary disk space. Free some space and reopen the review.")
+        })?;
+        Ok(())
+    }
+
     fn append(&mut self, data: &[u8], cursor: Cursor) -> io::Result<Page> {
+        // Keep pages independently seekable. On poorly compressible data,
+        // sample once every 16 pages instead of spending CPU on every page.
+        let original = data.len();
+        let compressed = if original < 1024 {
+            None
+        } else if self.skip_compression > 0 {
+            self.skip_compression -= 1;
+            None
+        } else {
+            let bytes = compress_to_vec(data, 1);
+            if bytes.len() * 4 > original * 3 {
+                self.skip_compression = 15;
+            }
+            Some(bytes)
+        };
+        let data = compressed
+            .as_deref()
+            .filter(|b| b.len() < original)
+            .unwrap_or(data);
+        self.check_space(data.len() as u64)?;
         let mut file = self.backing_file()?;
         let offset = file.seek(SeekFrom::End(0))?;
         file.write_all(data)?;
         Ok(Page {
             offset,
-            length: data.len(),
+            stored: data.len(),
+            original,
             cursor,
         })
     }
@@ -494,17 +570,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn temporary_space_is_shared_across_files_and_checked_before_writing() {
+        let mut store = PatchStore {
+            inline: INLINE_BYTES,
+            initial_free: Some(PAGE_BYTES as u64 + 1000),
+            ..PatchStore::default()
+        };
+        let mut patch = b"@@ -0,0 +1 @@\n+".to_vec();
+        patch.resize(599, b'x');
+        patch.push(b'\n');
+        let (_, first) = store.index(patch.as_slice()).unwrap();
+        let storage = Arc::downgrade(store.storage.as_ref().unwrap());
+        let error = store.index(patch.as_slice()).err().unwrap();
+        assert!(error.contains("Low temporary disk space"));
+        assert_eq!(store.backing_file().unwrap().metadata().unwrap().len(), 600);
+        drop(first);
+        drop(store);
+        assert!(storage.upgrade().is_none());
+    }
+
+    #[test]
+    fn repeated_patch_text_stays_small_on_disk_and_seekable() {
+        let mut store = PatchStore::default();
+        let mut patch = b"@@ -0,0 +1,60000 @@\n".to_vec();
+        patch.extend(b"+a normal text line\n".repeat(60_000));
+        let (_, pages) = store.index(patch.as_slice()).unwrap();
+        let pages = pages.unwrap();
+        let stored = store.backing_file().unwrap().metadata().unwrap().len();
+        assert!(stored < patch.len() as u64 / 10, "stored {stored} bytes");
+        let mut end = patch.len();
+        for index in (0..pages.rows.len()).rev() {
+            let text = pages.read(index).unwrap().text;
+            assert_eq!(text.as_bytes(), &patch[end - text.len()..end]);
+            end -= text.len();
+        }
+        assert_eq!(end, 0);
+    }
+
+    #[test]
     fn interrupted_reconstruction_discards_only_its_own_pages() {
         let mut store = PatchStore::default();
         let first = b"original\n".repeat(600);
         let (_, pages) = store.index(first.as_slice()).unwrap();
+        let before = store.backing_file().unwrap().metadata().unwrap().len();
         let pair = PullFilePair::new().unwrap();
         std::fs::write(pair.after(), b"added\n".repeat(10_000)).unwrap();
         let mut available = 32 * 1024;
         assert!(store.compare_pair(&pair, &mut available).is_err());
         assert_eq!(available, 0);
         let length = store.backing_file().unwrap().metadata().unwrap().len();
-        assert_eq!(length, first.len() as u64);
+        assert_eq!(length, before);
         assert!(pages.unwrap().read(0).unwrap().text.starts_with("original\n"));
     }
 }
