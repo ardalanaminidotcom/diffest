@@ -16,7 +16,7 @@ import { type ReviewPatch, hydrateReviewDiff, previewItem } from "./patch.js";
 import ReviewFile, { type ReviewEntry, type ReviewSlots } from "./review-file.svelte";
 import streamStyles from "./review-stream.css?raw";
 import { getReviewWorkerPool } from "./review-worker-pool.js";
-import { windowChrome } from "./window-chrome.js";
+import { usesWebKit } from "./window-chrome.js";
 
 interface Properties {
   files: ChangedFile[];
@@ -75,8 +75,7 @@ const readPatchPage = createPageReader();
 const previews = new Map<string, FilePreview>();
 let previewContext = "";
 let root: HTMLElement;
-const chrome = windowChrome();
-const webkit = chrome === "macos" || chrome === "gnome" || chrome === "linux";
+const webkit = usesWebKit();
 
 // CodeView uses the header height to position sticky headers and virtualized files.
 const standardHeaderWidth = 460;

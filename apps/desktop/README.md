@@ -55,6 +55,8 @@ Click a project icon or choose **Change project icon…** from the project menu.
 Open a review with a long diff and enough files to scroll through several categories.
 
 1. In **Files**, keep the first category pinned and scroll the next category up and down a few rows below the pointer. Its background should stay steady. Move the pointer onto the category to check the hover highlight.
+   - In both hierarchy and flat layouts, scroll over filenames and viewed checkboxes, then reverse direction. Check that each checkbox stays centered on its row throughout the scroll.
+   - On macOS and Linux, keep scrolling while moving the pointer between filenames and viewed checkboxes. The scrollbar thumb should stay visible at a constant width. Drag it to check that it still scrolls the list.
 2. In the diff, scroll in short bursts with the pointer over the code. **Copy file path** should stay visible in the pinned header. Use it after scrolling and check that it copies the displayed file’s project-relative path.
 3. Near the end of a long file, scroll up slowly and then quickly. The pinned filename, change counts, and copy icon should stay level until the previous file takes over. Check that the first small scroll up from the end of the review moves the diff.
 4. In both unified and split views, scroll quickly across several long files and reverse direction while they load. Check a screen recording frame by frame. The outgoing header should remain visible until the incoming header pushes it out. Code should never flash through a pinned header.

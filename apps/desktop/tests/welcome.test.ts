@@ -4203,6 +4203,47 @@ it("uses the Files sidebar's file type colors in diff headers", async () => {
   });
 });
 
+it.each(["hierarchy", "flat"])("places viewed checkboxes in the scrolling file rows in %s", async (layout) => {
+  fileSidebarLayout = layout;
+  const target = await openPatchReview(["a.ts", "b.ts", "c.ts"]);
+  const row = await vi.waitFor(() => sidebarRow(target, "[title='b.ts']"));
+  const checkbox = element(target, "#changed-files input[aria-label^='Viewed: b.ts']");
+  const rows = row.parentElement;
+  if (!rows) throw new Error("Missing Files rows");
+
+  // Happy DOM has no layout. Check the scrolling content, excluding the sticky folder overlay.
+  const group = element(rows, "[role=group][aria-label='Mark files and groups as viewed']");
+  const slot = group.querySelector("slot");
+  if (!slot) throw new Error("Missing viewed controls slot");
+  const content = slot.assignedElements().find(node => node.contains(checkbox));
+  expect(content).toBeDefined();
+
+  // Changing the slot assignment while rows are recycled interrupts WebKit scrollbar drags.
+  sidebarRow(target, "[aria-label=Source]").click();
+  await vi.waitFor(() => expect(checkbox.isConnected).toBe(false));
+  expect(slot.assignedElements()).toContain(content);
+});
+
+it("keeps keyboard focus on a folder checkbox when the folder pins and unpins", async () => {
+  const target = await openPatchReview(["b/first.ts", "a/one.ts", "a/two.ts"]);
+  const folder = await vi.waitFor(() => sidebarRow(target, "[aria-label=a]"));
+  const checkbox = (): HTMLElement => element(target, "#changed-files input[aria-label='Viewed: folder a in Source']");
+  expect(checkbox().closest("[slot]")?.slot).toBe("viewed-rows");
+  checkbox().focus();
+
+  // Simulate Pierre adding the pinned copy ahead of the scrolling row.
+  const pinned = folder.cloneNode(true);
+  if (!(pinned instanceof HTMLElement)) throw new TypeError("Missing pinned folder");
+  pinned.setAttribute("data-file-tree-sticky-row", "");
+  folder.before(pinned);
+  await vi.waitFor(() => expect(checkbox().closest("[slot]")?.slot).toBe("viewed-sticky"));
+  expect(document.activeElement === checkbox()).toBe(true);
+
+  pinned.remove();
+  await vi.waitFor(() => expect(checkbox().closest("[slot]")?.slot).toBe("viewed-rows"));
+  expect(document.activeElement === checkbox()).toBe(true);
+});
+
 it("applies WebKit wheel movement in one diff frame, including small steps up from the bottom", async () => {
   vi.stubGlobal("diffestWindowChrome", "macos");
   onTestFinished(() => {
