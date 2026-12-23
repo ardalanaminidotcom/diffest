@@ -14,7 +14,7 @@
   --trees-git-renamed-color-override: var(--ui-muted);
   --trees-git-untracked-color-override: var(--ui-removed-ink);
   --trees-font-family-override: system-ui, sans-serif;
-  --trees-font-size-override: 12px;
+  --trees-font-size-override: 12.5px;
   --trees-padding-inline-override: 0px;
   --trees-item-margin-x-override: 8px;
   --trees-item-padding-x-override: 5px;
@@ -22,35 +22,113 @@
   --trees-level-gap-override: 3px;
   --trees-icon-width-override: 14px;
 }
+@container sidebar (width < 259px) {
+  :host { --trees-item-margin-x-override: 4px; }
+}
 
 [data-type="item"] {
   box-sizing: border-box;
+  /* Leave 2px between adjacent highlights while keeping the full row clickable. */
   border: 1px solid transparent;
+  background-clip: padding-box;
   padding-inline-end: 26px;
-  font-weight: 650;
+  font-weight: 500;
 }
 
-[data-review-kind="category"] { background-color: var(--ui-group); font-weight: 700; }
+/* Top-level rows are categories. Pierre sets the parent path as it recycles each row,
+   before the next frame updates the review metadata. */
+[data-type="item"]:not([data-item-parent-path]) { background-color: var(--ui-group); font-weight: 630; }
+[data-type="item"]:not([data-item-parent-path]) > [data-item-section="icon"] svg { display: block; translate: 0 -1px; }
+/* Group rows use the same column as the Git status letters on files. */
+[data-file-count]::after {
+  display: flex;
+  justify-content: center;
+  flex: 0 0 var(--trees-git-lane-width);
+  min-width: 0;
+  content: attr(data-file-count);
+  color: var(--ui-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+[data-file-count]:not(:has(> [data-item-section="decoration"]))::after { margin-inline-start: auto; }
+[data-file-count] ~ [data-item-section="git"] { display: none; }
+[data-review-kind="file"] [data-item-section="content"] > :first-child { color: var(--ui-foreground); }
+[data-item-selected] [data-item-section="content"] > :first-child { color: var(--ui-accent); }
 [data-review-kind="subcategory"] > [data-item-section="content"] { color: var(--ui-muted); }
 [data-type="item"]:hover { background-color: var(--ui-hover); }
-[data-type="item"][data-item-selected] { background-color: var(--ui-selection); border-color: var(--ui-selection-border); }
-[data-file-tree-virtualized-scroll] { --trees-scrollbar-thumb-current: var(--trees-scrollbar-thumb); }
-[data-item-section="spacing-item"] { opacity: 1; }
+[data-type="item"][data-item-selected] { background-color: var(--ui-selection); color: var(--ui-accent); font-weight: 630; }
+[data-file-tree-virtualized-scroll] {
+  --trees-scrollbar-thumb-current: var(--trees-scrollbar-thumb);
+  overscroll-behavior-y: none;
+}
+[data-item-section="spacing-item"] { opacity: 0.6; }
+[data-review-kind="folder"] > [data-item-section="icon"] { color: var(--ui-muted); }
+@media (prefers-reduced-motion: no-preference) {
+  /* Only fade into hover. Recycled rows must take on their new background immediately. */
+  [data-type="item"]:hover { transition: background-color 140ms; }
+}
 [data-item-section="decoration"] { min-width: max-content; font: 10px ui-monospace, monospace; }
-[data-review-kind="file"] [data-item-section="decoration"] { margin-inline-start: 8px; }
-[data-item-section="decoration"] > span { display: flex; gap: 4px; }
+[data-review-kind="file"] [data-item-section="decoration"] { margin-inline: 8px 4px; }
+[data-file-count] > [data-item-section="decoration"] {
+  flex: none;
+  min-width: min-content;
+  max-width: max(44px, 100cqi - var(--trees-git-lane-width) - var(--trees-item-row-gap) - 58px);
+  margin-inline: auto 4px;
+  font-variant-numeric: tabular-nums;
+  line-height: 12px;
+}
+[data-item-section="decoration"] > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--ui-group);
+}
+[data-file-count] > [data-item-section="decoration"] > span { flex-wrap: wrap; row-gap: 0; }
+[data-type="item"]:not([data-item-parent-path]) [data-item-section="decoration"] > span {
+  background: color-mix(in srgb, var(--ui-surface) 86%, transparent);
+  font-weight: 600;
+}
 [data-review-staging] [data-item-section="decoration"] > span > :first-child { font-family: var(--trees-font-family); }
+
+/* Pierre sizes each label after indentation and the Git and checkbox columns. */
+[data-review-staging] [data-item-section="content"] { position: relative; }
+@container trees-label (width < 154px) {
+  [data-review-staging] [data-item-section="content"] > :first-child { translate: 0 -7px; }
+  [data-review-staging] [data-item-section="decoration"] > span > :first-child {
+    position: absolute;
+    inset: 50% auto auto 0;
+    line-height: 14px;
+  }
+  [data-review-staging] [data-item-section="decoration"] > span:has(> :only-child) { padding: 0; }
+  [data-review-kind="file"] [data-item-section="decoration"] {
+    flex: none;
+    min-width: 0;
+    max-width: max(42px, 100cqi - 48px);
+    margin-inline-start: auto;
+  }
+  [data-item-section="decoration"] > span { flex-wrap: wrap; padding-inline: 2px; gap: 0 3px; }
+  /* Let totals stack sooner on deeply indented rows to keep the name and count readable. */
+  [data-file-count] > [data-item-section="decoration"] {
+    flex-shrink: 1;
+    max-width: max(100cqi - 84px, clamp(30px, 100cqi - 64px, 44px));
+  }
+  [data-file-count] > [data-item-section="decoration"] > span { padding-block: 1px; }
+}
 
 [data-review-directory] {
   display: grid;
   grid-template-columns: minmax(0, 1fr) max-content;
-  grid-template-rows: 16px 13px;
-  row-gap: 1px;
+  grid-template-rows: 16px 14px;
+  row-gap: 2px;
   align-content: center;
   line-height: 16px;
 }
 [data-review-directory] > :first-child { grid-area: 1 / 1; justify-self: start; }
-[data-review-directory] > [data-item-section="decoration"] { grid-area: 1 / 2 / -1; }
+[data-review-directory] > [data-item-section="decoration"] { grid-area: 1 / 2 / -1; align-self: center; }
 [data-review-directory]::after {
   content: attr(data-review-directory);
   grid-area: 2 / 1;
@@ -58,9 +136,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--trees-fg-muted);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 400;
-  line-height: 13px;
+  line-height: 14px;
 }
 [data-review-kind="folder"] > [data-item-section="icon"] > svg { display: none; }
 [data-review-kind="folder"] > [data-item-section="icon"]::before {
@@ -72,4 +150,22 @@
 }
 [data-review-kind="folder"]:is([aria-expanded="true"], [data-file-tree-sticky-row]) > [data-item-section="icon"]::before {
   mask-image: var(--review-open-folder-icon);
+}
+
+.viewed-rows {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4; /* Above Pierre's selected file. */
+}
+.viewed-sticky {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 5; /* Above Pierre's sticky folder overlay. */
+}
+slot::slotted([slot^="viewed-"]) {
+  position: absolute;
+  top: 0;
+  inset-inline-end: calc(var(--trees-item-margin-x) + 6px);
 }

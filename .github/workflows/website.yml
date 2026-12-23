@@ -7,7 +7,7 @@ on:
     paths:
       - 'apps/website/**'
       - 'apps/desktop/static/favicon.png'
-      - 'docs/diffest-review.png'
+      - 'docs/diffest-review*.png'
       - '.github/workflows/website.yml'
       - '.node-version'
       - 'package.json'

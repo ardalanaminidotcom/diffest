@@ -29,6 +29,8 @@
   },
   "devDependencies": {
     "@iconify-icons/lucide": "2.0.41",
+    "@iconify-icons/thesvg": "2.0.26",
+    "@iconify-json/lucide": "1.2.168",
     "@iconify/svelte": "5.2.5",
     "@sveltejs/adapter-static": "3.0.11",
     "@sveltejs/kit": "2.70.4",

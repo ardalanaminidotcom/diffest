@@ -54,6 +54,7 @@ interface GitHubPullOverview extends GitHubPull {
   description: string | null;
   descriptionHtml?: string | null;
   author: string;
+  authorAvatarUrl?: string | null;
   baseBranch: string;
   headBranch: string;
   state: "open" | "closed" | "merged";
@@ -65,6 +66,7 @@ interface GitHubPullOverview extends GitHubPull {
 interface GitHubReview extends GitHubViewedState, GitHubPullOverview {
   id: string;
   files: GitHubFile[];
+  pageResource?: number;
   mergeBase?: string | null;
   headRepository?: GitHubRepository | null;
 }

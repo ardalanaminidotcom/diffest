@@ -8,36 +8,48 @@ import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowLeft from "@iconify-icons/lucide/arrow-left";
 import folder from "@iconify-icons/lucide/folder";
-import githubIcon from "@iconify-icons/lucide/github";
 import globe from "@iconify-icons/lucide/globe";
+import info from "@iconify-icons/lucide/info";
+import monitor from "@iconify-icons/lucide/monitor";
+import moon from "@iconify-icons/lucide/moon";
 import slidersHorizontal from "@iconify-icons/lucide/sliders-horizontal";
+import sun from "@iconify-icons/lucide/sun";
+import x from "@iconify-icons/lucide/x";
+import githubIcon from "@iconify-icons/thesvg/github";
 import { invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, untrack } from "svelte";
+import { prefersReducedMotion } from "svelte/motion";
 import CategoryRuleForm from "./category-rule-form.svelte";
 import GitFetchInterval from "./git-fetch-interval.svelte";
 import Button from "./ui/button.svelte";
 import DiffLayoutControl from "./ui/diff-layout-control.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
-import WorkspaceBrand from "./workspace-brand.svelte";
 
 interface Properties {
   projects: Project[];
   drafts: Record<string, CategoryRuleDraft | null>;
-  sidebarWidth: number;
+  onshortcuts(): void;
   onback(): void;
+  onclosed(): void;
   onsaved(): Promise<void>;
   onsavefetchinterval(projectId: number | null, seconds: number | null, version: string): Promise<void>;
-  updates?: Snippet;
+  about?: Snippet;
   github?: Snippet;
   initialSection?: "general" | "github";
 }
 
 let {
-  projects, drafts, sidebarWidth, onback, onsaved, updates, github,
+  projects, drafts, onshortcuts, onback, onclosed, onsaved, about, github,
   onsavefetchinterval, initialSection = "general",
 }: Properties = $props();
 let scope = $state("");
-let section = $state<"general" | "categories" | "github">(untrack(() => initialSection));
+const titles = {
+  general   : "General",
+  categories: "File categories",
+  github    : "GitHub",
+  about     : "About",
+};
+let section = $state<keyof typeof titles>(untrack(() => initialSection));
 const checkout = $derived(projects.find(project => project.id.toString() === scope)?.mainCheckout ?? null);
 const canConfigureReview = $derived(scope === "" || checkout !== null);
 
@@ -48,18 +60,21 @@ let retention = $state<ReviewRetention>();
 let retentionDays = $state<number>();
 let retentionError = $state("");
 let retentionWrite = $state<Promise<ReviewRetention> | null>(null);
-let fetchIntervalWrite: Promise<void> | null = null;
+let fetchIntervalWrite = $state<Promise<void> | null>(null);
 const maxRetentionDays = 4_294_967_295;
 const validDays = $derived(typeof retentionDays === "number" && Number.isInteger(retentionDays)
   && retentionDays >= 1 && retentionDays <= maxRetentionDays);
 let pendingRead = 0;
 let saving = $state(false);
+let closing = $state(false);
+const exitDuration = 150;
 let generalButton: HTMLButtonElement | undefined = $state();
 let scopePicker: HTMLButtonElement | undefined = $state();
 const currentSettings = $derived(canConfigureReview && loadedCheckout === checkout ? settings : null);
 const tier = $derived(checkout === null ? currentSettings?.global : currentSettings?.project);
 const showGeneral = $derived(section === "general");
 const showGitHub = $derived(section === "github");
+const globalSection = $derived(showGitHub || section === "about");
 
 let githubButton = $state<HTMLButtonElement>();
 onMount(() => {
@@ -96,7 +111,7 @@ async function load(mainCheckout: string | null): Promise<void> {
 }
 
 function refresh(): void {
-  if (!saving && canConfigureReview) void load(checkout);
+  if (!closing && !saving && canConfigureReview) void load(checkout);
 }
 
 $effect(() => {
@@ -191,6 +206,30 @@ async function afterSettingsSave(action: () => void): Promise<void> {
   action();
 }
 
+function dismiss(): void {
+  if (closing) return;
+  closing = true;
+  onback();
+}
+
+// Only the visual cleanup waits for the fade. Reopening cancels the old sheet's timer.
+$effect(() => {
+  if (!closing) return;
+  if (prefersReducedMotion.current) {
+    onclosed();
+    return;
+  }
+  const timer = globalThis.setTimeout(onclosed, exitDuration);
+  return () => globalThis.clearTimeout(timer);
+});
+
+function changeScope(value: string): void {
+  void afterSettingsSave(() => {
+    if (value !== "" && globalSection) section = "general";
+    scope = value;
+  });
+}
+
 async function changeTheme(theme: Theme): Promise<void> {
   const version = tier?.version;
   if (saving || retentionWrite || !version || theme === currentSettings?.theme) return;
@@ -234,7 +273,7 @@ async function changeFileSidebarLayout(layout: FileSidebarLayout): Promise<void>
   }
 }
 
-const navButton = "flex items-center gap-1.5 py-1.5 font-[600]";
+const navButton = "flex items-center gap-[8px] py-1.5 font-[600]";
 const scopeGroups = $derived.by(() => {
   const groups: ChoiceGroup[] = [
     {
@@ -268,10 +307,12 @@ const scopeGroups = $derived.by(() => {
   });
   return groups;
 });
-const setting = "mbs-6 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-5 gap-y-2 compact:grid-cols-1";
+const setting = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-2 "
+  + "border-bs border-divider py-4 compact:grid-cols-1";
+const layoutSetting = `${ setting } [&>.ui-segmented]:w-[168px]`;
 const description = "m-0 mbs-1 text-muted";
 const errorMessage = "m-0 mbs-2 wrap-anywhere text-removed-ink";
-const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as const;
+const themes = [["system", "System", monitor], ["light", "Light", sun], ["dark", "Dark", moon]] as const;
 </script>
 
 {#snippet scopeIcon(project: boolean)}
@@ -279,16 +320,34 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
 {/snippet}
 
 <svelte:window onfocus={refresh} onkeydown={(event) => {
-  if (saving || event.defaultPrevented || event.key !== "Escape") return;
+  if (closing || globalThis.document.querySelector("dialog[open]") || saving || event.defaultPrevented || event.key !== "Escape") return;
 
   if (event.target instanceof HTMLInputElement) event.target.blur();
-  void afterSettingsSave(onback);
+  void afterSettingsSave(dismiss);
 }} />
 
-<main class="fixed inset-x-0 top-(--ui-title-bar-height) bottom-0 z-5 grid grid-cols-[min(var(--projects-width),40vw)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] bg-canvas"
-  style:--projects-width={`${ sidebarWidth }px`} aria-label="Settings">
-  <aside class="grid min-w-0 grid-rows-[minmax(0,1fr)_auto] border-e border-divider bg-surface" aria-label="Settings sidebar">
-    <nav class="grid content-start gap-[0.2rem] overflow-auto overscroll-none px-[0.65rem] py-[0.35rem] compact:px-1" aria-label="Settings sections">
+<div class="backdrop fixed inset-0 z-30 bg-black/20 backdrop-blur-[4px]" inert={closing} style:--exit-duration={`${ exitDuration }ms`}>
+  <Button class="absolute inset-0 size-full scale-none rounded-none opacity-0 enabled:cursor-default disabled:opacity-0"
+    aria-label="Dismiss settings" tabindex={-1} disabled={saving && !fetchIntervalWrite}
+    onclick={() => afterSettingsSave(dismiss)} />
+</div>
+<main class="fixed inset-0 z-30 m-auto grid h-[min(580px,100dvh-88px)] w-[min(840px,100vw-32px)] grid-cols-[min(188px,25vw)_minmax(0,1fr)]
+  grid-rows-[minmax(0,1fr)] overflow-clip rounded-2xl border border-divider bg-canvas shadow-(--ui-shadow)" aria-label="Settings"
+  inert={closing} style:--exit-duration={`${ exitDuration }ms`}>
+  <aside class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] bg-[image:var(--ui-projects)]" aria-label="Settings sidebar">
+    <div class="grid min-w-0 gap-[15px] px-[12px] pt-[21px] pb-[12px] compact:px-1">
+      <strong class="ps-2 text-[17px] tracking-tight">Settings</strong>
+      <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350} align="start"
+        bind:trigger={scopePicker} disabled={saving} onselect={changeScope}>
+        {#snippet icon()}
+          {@render scopeIcon(scope !== "")}
+        {/snippet}
+        {#snippet optionIcon(choice)}
+          {@render scopeIcon(choice.value !== "")}
+        {/snippet}
+      </Picker>
+    </div>
+    <nav class="flex min-h-0 flex-col gap-1 overflow-auto overscroll-none px-[12px] compact:px-1" aria-label="Settings sections">
       <Button variant="row" class={navButton} bind:element={generalButton} aria-current={showGeneral ? "page" : undefined}
         disabled={saving} onclick={() => section = "general"}>
         <Icon icon={slidersHorizontal} class="ui-icon" aria-hidden="true" />
@@ -299,68 +358,70 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
         <Icon icon={folder} class="ui-icon" aria-hidden="true" />
         File categories
       </Button>
-      {#if github}
+      {#if scope === "" && github}
         <Button variant="row" class={navButton} bind:element={githubButton} aria-current={showGitHub ? "page" : undefined}
           disabled={saving} onclick={() => afterSettingsSave(() => section = "github")}>
           <Icon icon={githubIcon} class="ui-icon" aria-hidden="true" />
           GitHub
         </Button>
       {/if}
+      {#if scope === "" && about}
+        <Button variant="row" class={[navButton, "mt-auto"]} aria-current={section === "about" ? "page" : undefined}
+          disabled={saving} onclick={() => afterSettingsSave(() => section = "about")}>
+          <Icon icon={info} class="ui-icon" aria-hidden="true" />
+          About
+        </Button>
+      {/if}
     </nav>
-    <footer class="workspace-sidebar-footer">
-      <WorkspaceBrand />
-      <Button variant="quiet" aria-label="Back to Review" title="Back to Review"
-        disabled={saving} onclick={() => afterSettingsSave(onback)}>
-        <Icon icon={arrowLeft} class="ui-icon" aria-hidden="true" />
+    <footer class="min-w-0 p-[12px] compact:px-1">
+      <Button class="group flex w-full items-center justify-center gap-[8px] border-transparent font-semibold shadow-(--ui-raised)
+        enabled:active:bg-foreground/11 compact:gap-[6px] compact:text-[12px]" disabled={saving} onclick={() => afterSettingsSave(dismiss)}>
+        <Icon icon={arrowLeft} class="ui-icon motion-safe:transition-transform ease-sidebar motion-safe:group-hover:-translate-x-[1.5px]"
+          aria-hidden="true" />
+        Return to review
       </Button>
     </footer>
   </aside>
 
   <div class="grid min-w-0 grid-rows-[auto_minmax(0,1fr)]">
-    <header class="box-border flex min-h-(--ui-toolbar-height) items-center justify-between gap-[0.45rem] bg-toolbar px-[0.9rem] py-[0.35rem]">
-      <strong class="text-[0.95rem]">Settings</strong>
-      {#if !showGitHub}
-        <Picker id="settings-scope" label="Settings scope" value={scope} groups={scopeGroups} minMenuWidth={350}
-          class="max-w-[min(16rem,65%)] min-w-[min(10rem,65%)]" bind:trigger={scopePicker} disabled={saving}
-          onselect={value => void afterSettingsSave(() => scope = value)}>
-          {#snippet icon()}
-            {@render scopeIcon(scope !== "")}
-          {/snippet}
-          {#snippet optionIcon(choice)}
-            {@render scopeIcon(choice.value !== "")}
-          {/snippet}
-        </Picker>
-      {/if}
+    <header class="flex min-h-[72px] items-center gap-3 px-7">
+      <h1 id="settings-section-title" class="m-0 me-auto text-[17px] tracking-tight">
+        {titles[section]}
+      </h1>
+      <Button variant="quiet" aria-label="Close settings" title="Close settings" disabled={saving} onclick={() => afterSettingsSave(dismiss)}>
+        <Icon icon={x} class="ui-icon" aria-hidden="true" />
+      </Button>
     </header>
     <div class="min-w-0 overflow-auto overscroll-none [scrollbar-gutter:stable]">
-      <section class="mx-auto box-border max-w-[54rem] px-6 py-[1.7rem] compact:px-[0.7rem]" aria-labelledby="settings-section-title">
+      <section class="box-border px-7 pb-6 compact:px-[0.7rem]" aria-labelledby="settings-section-title">
         {#if showGeneral}
-          <h1 id="settings-section-title" class="m-0 mbe-[1.3rem] text-[1.6rem] tracking-tight">General</h1>
           {#if scope === "" && currentSettings}
             <div class={setting}>
               <div>
-                <h2 class="m-0 text-[0.95rem]">Theme</h2>
+                <h2 class="m-0 text-[1rem]">Theme</h2>
                 <p class={description}>System follows your device appearance.</p>
               </div>
               <div class="ui-segmented grid-cols-3 justify-self-start" role="group" aria-label="Theme">
-                {#each themes as [option, label] (option)}
+                {#each themes as [option, label, icon] (option)}
                   <Button variant="segment" aria-pressed={currentSettings.theme === option}
-                    disabled={saving || retentionWrite !== null || !tier?.version} onclick={() => changeTheme(option)}>{label}</Button>
+                    disabled={saving || retentionWrite !== null || !tier?.version} onclick={() => changeTheme(option)}>
+                    <Icon {icon} class="size-[14px]" aria-hidden="true" />{label}
+                  </Button>
                 {/each}
               </div>
             </div>
           {/if}
           {#if checkout === null && currentSettings}
-            <div class={setting}>
+            <div class={layoutSetting}>
               <div>
-                <h2 class="m-0 text-[0.95rem]">Default diff layout</h2>
+                <h2 class="m-0 text-[1rem]">Default diff layout</h2>
                 <p class={description}>New reviews use this layout.</p>
               </div>
               <DiffLayoutControl value={currentSettings.defaultDiffLayout ?? "unified"} label="Default diff layout"
                 disabled={saving || !tier?.version} onselect={changeLayout} />
             </div>
-            <div class={setting}>
-              <h2 class="m-0 text-[0.95rem]">Files sidebar layout</h2>
+            <div class={layoutSetting}>
+              <h2 class="m-0 text-[1rem]">Files sidebar layout</h2>
               <div class="ui-segmented" role="group" aria-label="Files sidebar layout">
                 <Button variant="segment" aria-pressed={(currentSettings.fileSidebarLayout ?? "hierarchy") === "hierarchy"}
                   disabled={saving || !tier?.version} onclick={() => changeFileSidebarLayout("hierarchy")}>Hierarchy</Button>
@@ -375,14 +436,14 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
               saveRetention();
             }}>
               <div>
-                <h2 class="m-0 text-[0.95rem]"><label for="review-retention-days">Review inactivity limit</label></h2>
+                <h2 class="m-0 text-[1rem]"><label for="review-retention-days">Review inactivity limit</label></h2>
                 <p class={description}>Remove unfinished commit reviews after this many days away.</p>
                 {#if checkout !== null && retention.overrideDays === null}
                   <p class={description}>Using the global setting.</p>
                 {/if}
                 {#if retentionError}<p id="retention-error" class={description} role="alert">{retentionError}</p>{/if}
               </div>
-              <div class="flex flex-wrap items-center gap-[0.35rem]">
+              <div class="settings-interval">
                 <input id="review-retention-days" class="ui-input inline-20" type="number" min="1" max={maxRetentionDays} step="1"
                   bind:value={retentionDays} aria-label="Review inactivity limit in days" required disabled={saving}
                   readonly={retentionWrite !== null || !tier?.version} aria-invalid={!!retentionError && !validDays}
@@ -391,7 +452,7 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
                   onblur={saveRetention} />
                 <span class="text-muted">days</span>
                 {#if checkout !== null && retention.overrideDays !== null}
-                  <Button disabled={saving || retentionWrite !== null || !tier?.version}
+                  <Button class="col-span-full justify-self-start" disabled={saving || retentionWrite !== null || !tier?.version}
                     onclick={useGlobalRetention}>Use global setting</Button>
                 {/if}
               </div>
@@ -404,12 +465,17 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
                 saving={saving || retentionWrite !== null} disabled={!tier?.version} onsave={saveFetchInterval} />
             {/key}
           {/if}
-          {#if scope === ""}{@render updates?.()}{/if}
+          {#if scope === ""}
+            <div class={setting}>
+              <h2 class="m-0 text-[1rem]">Keyboard shortcuts</h2>
+              <Button onclick={onshortcuts}>Show shortcuts</Button>
+            </div>
+          {/if}
         {:else if showGitHub}
-          <h1 id="settings-section-title" class="m-0 mbe-[1.3rem] text-[1.6rem] tracking-tight">GitHub</h1>
           {@render github?.()}
+        {:else if section === "about"}
+          {@render about?.()}
         {:else}
-          <h1 id="settings-section-title" class="m-0 text-[1.6rem] tracking-tight">File categories</h1>
           <p class={description}>Assign changed files to categories using glob patterns.</p>
           {#if tier}
             {#key checkout}
@@ -424,7 +490,7 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
             {/key}
           {/if}
         {/if}
-        {#if !showGitHub}
+        {#if !globalSection}
           {#if error}
             <p class={errorMessage} role="alert">{error}</p>
           {:else if !canConfigureReview}
@@ -443,3 +509,15 @@ const themes = [["system", "System"], ["light", "Light"], ["dark", "Dark"]] as c
     </div>
   </div>
 </main>
+
+<style>
+  @media (prefers-reduced-motion: no-preference) {
+    .backdrop { animation: fade 180ms ease-out; }
+    .backdrop[inert] { animation: none; opacity: 0; transition: opacity var(--exit-duration) ease-in; }
+    main { animation: enter 200ms var(--ease-sidebar); }
+    main[inert] { animation: leave var(--exit-duration) ease-in both; }
+    @keyframes fade { from { opacity: 0; } }
+    @keyframes enter { from { opacity: 0; translate: 0 6px; } }
+    @keyframes leave { to { opacity: 0; translate: 0 5px; } }
+  }
+</style>

@@ -50,13 +50,13 @@ function saveInput(): void {
 }
 </script>
 
-<form class="mbs-5 mbe-6 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-5 gap-y-2 border-t border-divider pt-4 compact:grid-cols-1"
+<form class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-2 border-t border-divider py-4 compact:grid-cols-1"
   novalidate onsubmit={(event) => {
     event.preventDefault();
     saveInput();
   }}>
   <div>
-    <h2 class="m-0 text-[0.95rem]"><label for="git-fetch-interval">Git fetch interval</label></h2>
+    <h2 class="m-0 text-[1rem]"><label for="git-fetch-interval">Git fetch interval</label></h2>
     <p id="git-fetch-help" class="m-0 mbs-1 text-muted">Automatically fetch remote branches for the active project. Enter 0 to disable.</p>
     <p class="m-0 text-muted" role="status">
       {#if projectId !== null}{override === null ? "Using the global setting." : "Project override."}{/if}
@@ -66,19 +66,17 @@ function saveInput(): void {
     </p>
     {#if error}<p id="git-fetch-error" class="m-0 mbs-1 wrap-anywhere text-removed-ink" role="alert">{error}</p>{/if}
   </div>
-  <div class="grid justify-items-start gap-1.5">
-    <div class="flex flex-wrap items-center gap-[0.35rem]">
-      <input id="git-fetch-interval" type="number" class="ui-input inline-20" min="0" max={maxFetchSeconds} step="1"
-        bind:value={seconds} readonly={saving || disabled} required aria-invalid={!!error && !valid}
-        aria-describedby={error ? "git-fetch-help git-fetch-error" : "git-fetch-help"}
-        oninput={() => {
-          edited = true;
-          error = "";
-        }} onblur={saveInput} />
-      <span class="text-muted">seconds</span>
-    </div>
+  <div class="settings-interval">
+    <input id="git-fetch-interval" type="number" class="ui-input inline-20" min="0" max={maxFetchSeconds} step="1"
+      bind:value={seconds} readonly={saving || disabled} required aria-invalid={!!error && !valid}
+      aria-describedby={error ? "git-fetch-help git-fetch-error" : "git-fetch-help"}
+      oninput={() => {
+        edited = true;
+        error = "";
+      }} onblur={saveInput} />
+    <span class="text-muted">seconds</span>
     {#if override !== null}
-      <Button disabled={saving || disabled} onclick={() => save(null)}>Use global setting</Button>
+      <Button class="col-span-full justify-self-start" disabled={saving || disabled} onclick={() => save(null)}>Use global setting</Button>
     {/if}
   </div>
 </form>

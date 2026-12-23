@@ -1,11 +1,14 @@
-use crate::{ChangedFile, PatchSide, PatchVersion, Revisions, Worktree, WorktreePatch};
+use crate::{
+    ChangedFile, PatchPages, PatchSide, PatchVersion, Revisions, Worktree, WorktreePatch,
+    patches::PatchStore,
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fmt::Write as _,
     fs::{self, OpenOptions},
-    io::{self, Read},
+    io::{self, BufRead, BufReader, Read},
     iter::once,
     path::{Path, PathBuf},
     process::{ChildStdout, Command, Stdio},
@@ -13,15 +16,7 @@ use std::{
 };
 
 const GIT_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
-const DIFF_LIMIT: usize = 8 * 1024 * 1024;
-const WORKTREE_FILE_DIFF_LIMIT: usize = 512;
-const PATCH_LIMIT: usize = 1024 * 1024;
-const DIFF_SIZE_ERROR: &str = "The diff is too large to display. Compare a smaller set of changes.";
-const PATCH_SIZE_ERROR: &str = "A file patch exceeds the 1 MiB review limit. Compare a smaller change.";
-
 const MISSING_MODE: &str = "000000";
-const REGULAR_MODE: &str = "100644";
-const EXECUTABLE_MODE: &str = "100755";
 pub(crate) const SYMLINK_MODE: &str = "120000";
 pub(crate) const GITLINK_MODE: &str = "160000";
 
@@ -83,27 +78,35 @@ fn git_with_storage(
     index: Option<&Path>,
     objects: Option<&ReviewObjects>,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
-    let is_diff = args.starts_with(&["diff"]) || args.starts_with(&["--literal-pathspecs", "diff"]);
-    let limit = if is_diff {
-        DIFF_LIMIT
-    } else {
-        GIT_OUTPUT_LIMIT
-    };
-    run_git(directory, args, paths, index, objects, |stdout| {
-        let mut output = Vec::new();
-        stdout
-            .take(limit as u64 + 1)
-            .read_to_end(&mut output)
-            .map_err(|error| format!("Cannot read Git output: {error}"))?;
-        if output.len() > limit {
-            return Err(if is_diff {
-                DIFF_SIZE_ERROR
-            } else {
-                "Git output exceeds the 16 MiB limit."
-            }.into());
-        }
-        Ok(output)
-    }, Vec::as_slice)
+    // Review patches use the streaming reader below. Do not truncate path lists
+    // or the index records needed to verify a staging operation.
+    let listing = matches!(
+        args,
+        ["ls-files", ..] | ["--literal-pathspecs", "ls-files", ..]
+    );
+    run_git(
+        directory,
+        args,
+        paths,
+        index,
+        objects,
+        |stdout| {
+            let mut output = Vec::new();
+            stdout
+                .take(if listing {
+                    u64::MAX
+                } else {
+                    GIT_OUTPUT_LIMIT as u64 + 1
+                })
+                .read_to_end(&mut output)
+                .map_err(|error| format!("Cannot read Git output: {error}"))?;
+            if !listing && output.len() > GIT_OUTPUT_LIMIT {
+                return Err("Git output exceeds the 16 MiB limit.".into());
+            }
+            Ok(output)
+        },
+        Vec::as_slice,
+    )
 }
 
 pub(crate) fn stream_git(
@@ -335,7 +338,7 @@ pub(crate) fn fetch_branches(checkout: &Path, background: bool) -> Result<(), St
     } else {
         Vec::new()
     };
-    without_hooks(checkout, |run| {
+    without_hooks(checkout, None, |run| {
         let fetch = |args: &[&str]| run(&[options.as_slice(), args].concat());
         fetch(&[
             "fetch",
@@ -382,10 +385,11 @@ pub(crate) fn fetch_pull_objects(
     remote: &str,
     number: u32,
     commits: &[&str],
+    objects: Option<&ReviewObjects>,
 ) -> Result<(), String> {
     check_transport_config(checkout)?;
     let mut args = noninteractive_fetch_options(checkout);
-    without_hooks(checkout, |run| {
+    without_hooks(checkout, objects, |run| {
         args.extend_from_slice(&[
             "fetch",
             "--no-tags",
@@ -403,7 +407,7 @@ pub(crate) fn fetch_pull_objects(
             let missing: Vec<_> = commits
                 .iter()
                 .copied()
-                .filter(|commit| resolve_commit(checkout, commit).is_err())
+                .filter(|commit| resolve_commit_in(checkout, commit, objects).is_err())
                 .collect();
             if !missing.is_empty() {
                 fetch(&missing)?;
@@ -412,7 +416,7 @@ pub(crate) fn fetch_pull_objects(
         // A moved PR ref must never substitute for the pinned commits.
         commits
             .iter()
-            .try_for_each(|commit| resolve_commit(checkout, commit).map(|_| ()))
+            .try_for_each(|commit| resolve_commit_in(checkout, commit, objects).map(|_| ()))
     })
 }
 
@@ -440,6 +444,7 @@ type GitRunner<'a> = dyn Fn(&[&str]) -> Result<Vec<u8>, String> + 'a;
 
 fn without_hooks<T>(
     checkout: &Path,
+    objects: Option<&ReviewObjects>,
     operation: impl FnOnce(&GitRunner<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
     let scratch =
@@ -453,7 +458,7 @@ fn without_hooks<T>(
     operation(&|args| {
         let mut configured = vec!["-c", hooks.as_str()];
         configured.extend_from_slice(args);
-        git(checkout, &configured)
+        git_with_objects(checkout, &configured, &[], objects)
     })
 }
 
@@ -483,7 +488,7 @@ pub(crate) fn switch_branch(checkout: &Path, reference: &str) -> Result<(), Stri
     }
     check_checkout_config(checkout, false)?;
     git(checkout, &["show-ref", "--verify", "--", reference])?;
-    without_hooks(checkout, |run| {
+    without_hooks(checkout, None, |run| {
         let mut args = vec!["switch", "--no-guess", "--no-recurse-submodules", "--no-overwrite-ignore"];
         let Some(remote) = remote else {
             args.extend(["--", local.expect("validated local ref")]);
@@ -537,7 +542,7 @@ pub(crate) fn pull_branch(checkout: &Path, rebase: bool) -> Result<(), String> {
     } else {
         None
     };
-    without_hooks(checkout, |run| {
+    without_hooks(checkout, None, |run| {
         if remote != "." {
             run(&[
                 "fetch",
@@ -745,7 +750,15 @@ pub(crate) fn worktree_head(checkout: &Path) -> (Option<String>, Option<String>)
 }
 
 pub(crate) fn resolve_commit(checkout: &Path, revision: &str) -> Result<String, String> {
-    let output = git(
+    resolve_commit_in(checkout, revision, None)
+}
+
+pub(crate) fn resolve_commit_in(
+    checkout: &Path,
+    revision: &str,
+    objects: Option<&ReviewObjects>,
+) -> Result<String, String> {
+    let output = git_with_objects(
         checkout,
         &[
             "rev-parse",
@@ -753,6 +766,8 @@ pub(crate) fn resolve_commit(checkout: &Path, revision: &str) -> Result<String, 
             "--end-of-options",
             &format!("{revision}^{{commit}}"),
         ],
+        &[],
+        objects,
     )
     .map_err(|error| format!("Cannot resolve revision {revision:?}: {error}"))?;
     Ok(String::from_utf8_lossy(&output).trim_end().into())
@@ -793,8 +808,13 @@ pub(crate) fn commit_base(checkout: &Path, commit: &str) -> Result<String, Strin
     Ok(String::from_utf8_lossy(&empty).trim_end().to_owned())
 }
 
-pub(crate) fn merge_base(checkout: &Path, base: &str, target: &str) -> Result<String, String> {
-    let output = git(checkout, &["merge-base", base, target])
+pub(crate) fn merge_base(
+    checkout: &Path,
+    base: &str,
+    target: &str,
+    objects: Option<&ReviewObjects>,
+) -> Result<String, String> {
+    let output = git_with_objects(checkout, &["merge-base", base, target], &[], objects)
         .map_err(|error| format!("Cannot find a common ancestor: {error}"))?;
     Ok(String::from_utf8_lossy(&output).trim_end().into())
 }
@@ -804,15 +824,26 @@ pub(crate) fn compare_commits(
     start: &str,
     end: &str,
     objects: Option<&ReviewObjects>,
+    on_paths: impl FnOnce(Vec<String>),
 ) -> Result<Vec<ChangedFile>, String> {
     let mut args = vec!["diff", "--patch-with-raw", "-z", "--find-renames"];
     args.extend(PATCH_OPTIONS);
     args.extend([start, end, "--"]);
-    let output = git_with_objects(checkout, &args, &[], objects)?;
-    Ok(parse_patch(&output)?
-        .into_iter()
-        .map(RawPatch::file)
-        .collect())
+    let mut files = Vec::new();
+    stream_patches(
+        checkout,
+        &args,
+        &[],
+        None,
+        objects,
+        &mut PatchStore::default(),
+        Some(on_paths),
+        |raw| {
+            files.push(raw.file());
+            Ok(())
+        },
+    )?;
+    Ok(files)
 }
 
 fn index_error(error: io::Error) -> String {
@@ -914,11 +945,7 @@ pub(crate) fn uncommitted_patches_for(
     }
 
     let mut patches = Vec::new();
-    let mut remaining = DIFF_LIMIT;
-    let mut charge = |output: &[u8]| -> Result<(), String> {
-        remaining = remaining.checked_sub(output.len()).ok_or(DIFF_SIZE_ERROR)?;
-        Ok(())
-    };
+    let mut store = PatchStore::default();
     for (side, option) in [
         (PatchSide::Staged, "--cached"),
         (PatchSide::Unstaged, "--ours"),
@@ -934,13 +961,21 @@ pub(crate) fn uncommitted_patches_for(
         args.extend(["--patch-with-raw", "-z", "--full-index", "--abbrev=64"]);
         args.extend(PATCH_OPTIONS);
         args.push("--");
-        let output = git_with_paths(checkout, &args, paths)?;
-        charge(&output)?;
-        for raw in parse_patch(&output)? {
-            if !conflicts.contains_key(raw.path) {
-                patches.push(raw.worktree_patch(side, None, true));
-            }
-        }
+        stream_patches(
+            checkout,
+            &args,
+            paths,
+            None,
+            None,
+            &mut store,
+            None::<fn(Vec<String>)>,
+            |raw| {
+                if !conflicts.contains_key(raw.record.path) {
+                    patches.push(raw.worktree_patch(side)?);
+                }
+                Ok(())
+            },
+        )?;
     }
 
     let untracked = git_with_paths(
@@ -955,43 +990,63 @@ pub(crate) fn uncommitted_patches_for(
         ],
         paths,
     )?;
-    let untracked_paths = untracked
-        .split(|byte| *byte == 0)
-        // Git lists an untracked nested repository as a directory.
-        .filter(|path| !path.is_empty() && !path.ends_with(b"/"));
-    if untracked_paths.clone().count() + conflicts.len() > WORKTREE_FILE_DIFF_LIMIT {
-        return Err(format!(
-            "Too many untracked or conflicted files to review (limit: {WORKTREE_FILE_DIFF_LIMIT})."
-        ));
-    }
-    let trust_filemode = untracked.is_empty()
-        || git(
+    // Put intent-to-add entries in a private index so Git can produce one
+    // batch, even for thousands of untracked files. Never touch the real index.
+    let mut untracked_paths = untracked
+        .split_inclusive(|&byte| byte == 0)
+        .filter(|path| !path.ends_with(b"/\0"))
+        .peekable();
+    if untracked_paths.peek().is_some() {
+        let scratch = tempfile::tempdir().map_err(index_error)?;
+        let index = scratch.path().join("index");
+        let list = scratch.path().join("paths");
+        {
+            use std::io::Write;
+            let mut out = io::BufWriter::new(fs::File::create(&list).map_err(index_error)?);
+            for path in untracked_paths {
+                out.write_all(path).map_err(index_error)?;
+            }
+            out.flush().map_err(index_error)?;
+        }
+        let hooks = format!("core.hooksPath={}", scratch.path().display());
+        git_with_index(
             checkout,
             &[
-                "config",
-                "--bool",
-                "--default=true",
-                "--get",
-                "core.filemode",
+                "-c",
+                &hooks,
+                "--literal-pathspecs",
+                "add",
+                "--intent-to-add",
+                "--sparse",
+                "--pathspec-file-nul",
+                "--pathspec-from-file",
             ],
-        )? != b"false\n";
-    for path in untracked_paths {
-        let operand = os_path(if path == b"-" { b"./-" } else { path })?;
+            &[list.as_os_str()],
+            Some(&index),
+        )?;
         let mut args = vec![
             "diff",
-            "--no-index",
+            "--ita-invisible-in-index",
             "--patch-with-raw",
             "-z",
             "--full-index",
             "--abbrev=64",
         ];
         args.extend(PATCH_OPTIONS);
-        args.extend(["--", "/dev/null"]);
-        let output = git_with_paths(checkout, &args, &[operand])?;
-        charge(&output)?;
-        for raw in parse_patch(&output)? {
-            patches.push(raw.worktree_patch(PatchSide::Unstaged, Some(path), trust_filemode));
-        }
+        args.push("--");
+        stream_patches(
+            checkout,
+            &args,
+            &[],
+            Some(&index),
+            None,
+            &mut store,
+            None::<fn(Vec<String>)>,
+            |raw| {
+                patches.push(raw.worktree_patch(PatchSide::Unstaged)?);
+                Ok(())
+            },
+        )?;
     }
 
     for (path, stages) in conflicts {
@@ -1006,11 +1061,19 @@ pub(crate) fn uncommitted_patches_for(
         ];
         args.extend(PATCH_OPTIONS);
         args.push("--");
-        let output = git_with_paths(checkout, &args, &[os_path(path)?])?;
-        charge(&output)?;
-        if output.len() > PATCH_LIMIT {
-            return Err(PATCH_SIZE_ERROR.into());
-        }
+        let ((output, pages), _) = run_git(
+            checkout,
+            &args,
+            &[os_path(path)?],
+            None,
+            None,
+            |stdout| {
+                store
+                    .read(&mut BufReader::new(stdout), &mut Vec::new(), None)
+                    .map_err(|error| error.to_string())
+            },
+            |_| &[],
+        )?;
         let mut patch = WorktreePatch {
             file: ChangedFile::new(
                 'U',
@@ -1028,7 +1091,8 @@ pub(crate) fn uncommitted_patches_for(
             after: None,
             reviewed: false,
         };
-        patch.fingerprint = fingerprint(&patch, &stages, &output);
+        patch.file.pages = pages;
+        patch.fingerprint = fingerprint(&patch, &stages, &output)?;
         patches.push(patch);
     }
     Ok(patches)
@@ -1196,7 +1260,7 @@ pub(crate) fn display_path(path: &[u8]) -> String {
     label
 }
 
-fn fingerprint(patch: &WorktreePatch, extra: &[&[u8]], diff: &[u8]) -> String {
+fn fingerprint(patch: &WorktreePatch, extra: &[&[u8]], diff: &[u8]) -> Result<String, String> {
     let mut hash = Sha256::new();
     hash.update([patch.side as u8, patch.file.status as u8]);
     for field in [
@@ -1220,43 +1284,58 @@ fn fingerprint(patch: &WorktreePatch, extra: &[&[u8]], diff: &[u8]) -> String {
         hash.update(field);
         hash.update([0]);
     }
-    hash.update(diff);
-    format!("{:x}", hash.finalize())
+    // Existing marks include Git's exact bytes, independent of how we store them.
+    if let Some(pages) = &patch.file.pages {
+        pages.hash_into(&mut hash)?;
+    } else {
+        hash.update(diff);
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
-struct RawPatch<'a> {
+struct RawRecord<'a> {
     header: &'a str,
     status: char,
     path: &'a [u8],
     previous_path: Option<&'a [u8]>,
+}
+
+struct RawPatch<'a> {
+    record: RawRecord<'a>,
     patch: &'a [u8],
+    pages: Option<PatchPages>,
 }
 
 impl RawPatch<'_> {
     fn file(self) -> ChangedFile {
-        ChangedFile::new(
-            self.status,
-            self.path,
-            self.previous_path,
-            String::from_utf8_lossy(self.patch).into(),
-        )
+        let text = String::from_utf8_lossy(self.patch);
+        let patch = if self.pages.is_some() {
+            text.lines()
+                .take_while(|line| !line.starts_with("@@ "))
+                .filter(|line| line.starts_with("old mode ") || line.starts_with("new mode "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            text.into_owned()
+        };
+        let mut file = ChangedFile::new(
+            self.record.status,
+            self.record.path,
+            self.record.previous_path,
+            patch,
+        );
+        file.pages = self.pages;
+        file
     }
 
-    fn worktree_patch(
-        self,
-        side: PatchSide,
-        path: Option<&[u8]>,
-        trust_filemode: bool,
-    ) -> WorktreePatch {
-        let mut fields = self.header.trim_start_matches(':').split_whitespace();
+    fn worktree_patch(self, side: PatchSide) -> Result<WorktreePatch, String> {
+        let mut fields = self
+            .record
+            .header
+            .trim_start_matches(':')
+            .split_whitespace();
         let [old_mode, new_mode, old_id, new_id] =
             std::array::from_fn(|_| fields.next().unwrap_or_default());
-        let normalize_mode = !trust_filemode && new_mode == EXECUTABLE_MODE;
-        let new_mode = if normalize_mode {
-            REGULAR_MODE
-        } else {
-            new_mode
-        };
         let before = version(old_mode, old_id);
         let mut after_id = new_id;
         if new_mode != MISSING_MODE && new_id.bytes().all(|byte| byte == b'0') {
@@ -1275,19 +1354,7 @@ impl RawPatch<'_> {
         }
         let after = version(new_mode, after_id);
         let diff = self.patch;
-        let mut file = ChangedFile::new(
-            self.status,
-            path.unwrap_or(self.path),
-            self.previous_path,
-            String::from_utf8_lossy(diff).into(),
-        );
-        if normalize_mode {
-            file.patch = file.patch.replacen(
-                &format!("\nnew file mode {EXECUTABLE_MODE}\n"),
-                &format!("\nnew file mode {REGULAR_MODE}\n"),
-                1,
-            );
-        }
+        let file = self.file();
         let mut patch = WorktreePatch {
             file,
             side,
@@ -1296,14 +1363,8 @@ impl RawPatch<'_> {
             after,
             reviewed: false,
         };
-        // For a new file with filemode disabled, hash the same normalized patch shown to the reviewer.
-        let diff = if trust_filemode {
-            diff
-        } else {
-            patch.file.patch.as_bytes()
-        };
-        patch.fingerprint = fingerprint(&patch, &[], diff);
-        patch
+        patch.fingerprint = fingerprint(&patch, &[], diff)?;
+        Ok(patch)
     }
 }
 
@@ -1314,67 +1375,151 @@ fn version(mode: &str, object_id: &str) -> Option<PatchVersion> {
     })
 }
 
-fn parse_patch(output: &[u8]) -> Result<Vec<RawPatch<'_>>, String> {
-    let patches = parse_raw_patch(output).ok_or("Unexpected output from Git diff")?;
-    if patches.iter().any(|file| file.patch.len() > PATCH_LIMIT) {
-        return Err(PATCH_SIZE_ERROR.into());
-    }
-    Ok(patches)
-}
-
-fn parse_raw_patch(output: &[u8]) -> Option<Vec<RawPatch<'_>>> {
-    if output.is_empty() {
-        return Some(Vec::new());
-    }
-    // Git emits NUL-delimited raw records followed by the unified patches in the same order.
-    let separator = output.windows(2).position(|bytes| bytes == b"\0\0")?;
-    let records = &output[..separator];
-    let patch = &output[separator + 2..];
-    if !patch.starts_with(b"diff --git ") {
-        return None;
-    }
-    let mut offsets = once(0)
-        .chain(
-            patch
-                .windows(b"\ndiff --git ".len())
-                .enumerate()
-                .filter(|(_, bytes)| *bytes == b"\ndiff --git ")
-                .map(|(offset, _)| offset + 1),
-        )
-        .chain(once(patch.len()))
-        .peekable();
-    let mut records = records.split(|byte| *byte == 0);
-    let mut files = Vec::new();
-    while let Some(header) = records.next() {
-        let header = std::str::from_utf8(header).ok()?;
-        let status = header.split_whitespace().last()?.chars().next()?;
-        let first_path = records.next()?;
-        let (previous_path, path) = if matches!(status, 'R' | 'C') {
-            (Some(first_path), records.next()?)
-        } else {
-            (None, first_path)
-        };
-        let start = offsets.next()?;
-        if status == 'T' {
-            // Git renders a type change as deletion and addition patches for one record.
-            offsets.next()?;
-        }
-        let end = *offsets.peek()?;
-        files.push(RawPatch {
-            header,
-            status,
-            path,
-            previous_path,
-            patch: &patch[start..end],
-        });
-    }
-    (offsets.next()? == patch.len()).then_some(files)
+fn stream_patches(
+    checkout: &Path,
+    args: &[&str],
+    paths: &[&OsStr],
+    index: Option<&Path>,
+    objects: Option<&ReviewObjects>,
+    store: &mut PatchStore,
+    on_paths: Option<impl FnOnce(Vec<String>)>,
+    mut emit: impl FnMut(RawPatch<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    run_git(
+        checkout,
+        args,
+        paths,
+        index,
+        objects,
+        |stdout| {
+            let mut input = BufReader::new(stdout);
+            // Git emits all NUL-separated raw records first, followed by one
+            // unified patch per record (two for a type change).
+            let mut records = Vec::new();
+            let invalid = "Unexpected output from Git diff";
+            loop {
+                let start = records.len();
+                let n = input
+                    .read_until(0, &mut records)
+                    .map_err(|e| e.to_string())?;
+                if n == 0 && start == 0 {
+                    return Ok(());
+                }
+                if records.last() != Some(&0) || n == 0 {
+                    return Err(invalid.into());
+                }
+                if n == 1 {
+                    records.truncate(start.checked_sub(1).ok_or(invalid)?);
+                    break;
+                }
+            }
+            let mut fields = records.split(|&byte| byte == 0);
+            let mut changes = Vec::new();
+            while let Some(header) = fields.next() {
+                let header = std::str::from_utf8(header).map_err(|_| invalid)?;
+                let status = header
+                    .split_whitespace()
+                    .last()
+                    .and_then(|s| s.chars().next())
+                    .ok_or(invalid)?;
+                let first = fields.next().ok_or(invalid)?;
+                let (previous_path, path) = if matches!(status, 'R' | 'C') {
+                    (Some(first), fields.next().ok_or(invalid)?)
+                } else {
+                    (None, first)
+                };
+                changes.push(RawRecord {
+                    header,
+                    status,
+                    previous_path,
+                    path,
+                });
+            }
+            if let Some(send) = on_paths {
+                send(
+                    changes
+                        .iter()
+                        .map(|change| display_path(change.path))
+                        .collect(),
+                );
+            }
+            let mut line = Vec::new();
+            for record in changes {
+                let (bytes, pages) = store
+                    .read(
+                        &mut input,
+                        &mut line,
+                        Some(if record.status == 'T' { 2 } else { 1 }),
+                    )
+                    .map_err(|error| error.to_string())?;
+                emit(RawPatch {
+                    record,
+                    patch: &bytes,
+                    pages,
+                })?;
+            }
+            if !line.is_empty() {
+                return Err(invalid.into());
+            }
+            Ok(())
+        },
+        |_| &[],
+    )
+    .map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::git;
     use std::process::Command;
+
+    #[test]
+    fn pull_fetch_leaves_only_the_review_pages_after_temporary_objects_are_removed() {
+        let remote = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        for repo in [remote.path(), checkout.path()] {
+            git(repo, &["init", "--quiet"]).unwrap();
+        }
+        git(remote.path(), &["config", "user.name", "Test"]).unwrap();
+        git(remote.path(), &["config", "user.email", "test@example.org"]).unwrap();
+        let commit = |message| {
+            git(remote.path(), &["commit", "--allow-empty", "-m", message]).unwrap();
+            super::resolve_commit(remote.path(), "HEAD").unwrap()
+        };
+        let base = commit("Base");
+        std::fs::write(remote.path().join("notes"), "added\n".repeat(600)).unwrap();
+        git(remote.path(), &["add", "notes"]).unwrap();
+        let head = commit("Head");
+        let path = checkout.path();
+        let url = remote.path().to_str().unwrap();
+        git(path, &["remote", "add", "origin", url]).unwrap();
+        let (storage, objects) = crate::Application::temporary_review_objects(path).unwrap();
+        super::fetch_pull_objects(path, "origin", 42, &[&base, &head], Some(&objects)).unwrap();
+        let files = super::compare_commits(path, &base, &head, Some(&objects), |_| {}).unwrap();
+        storage.close().unwrap();
+        assert!(super::resolve_commit(path, &head).is_err());
+        assert!(super::resolve_commit(path, &base).is_err());
+        assert!(!path.join(".git/FETCH_HEAD").exists());
+        let pages = files[0].pages.as_ref().unwrap();
+        assert!(pages.read(0).unwrap().text.contains("+added"));
+    }
+
+    #[test]
+    fn paging_keeps_the_original_worktree_fingerprint() {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "--quiet"]).unwrap();
+        std::fs::write(repo.path().join("some.txt"), "added\n".repeat(600)).unwrap();
+        git(repo.path(), &["add", "some.txt"]).unwrap();
+        let mut patch = super::uncommitted_patches(repo.path()).unwrap().remove(0);
+        let pages = patch.file.pages.take().unwrap();
+        let original: String = (0..pages.rows.len())
+            .map(|page| pages.read(page).unwrap().text)
+            .collect();
+        assert_eq!(
+            super::fingerprint(&patch, &[], original.as_bytes()).unwrap(),
+            patch.fingerprint
+        );
+    }
 
     #[test]
     fn git_commands_disable_the_repository_fsmonitor_setting() {

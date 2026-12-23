@@ -1,10 +1,16 @@
 import type { GitHubProject, GitHubReview, GitHubRevision } from "./github.js";
-import type { DiffLayout } from "./revisions.js";
+import type { DiffLayout, PatchPage } from "./revisions.js";
+import { invoke } from "@tauri-apps/api/core";
 
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
 interface ReviewPosition {
   number: number;
   revision: GitHubRevision;
+}
+
+interface SnapshotMarks {
+  viewedBy: number | null;
+  viewed: string[];
 }
 
 interface CheckoutPulls {
@@ -97,20 +103,15 @@ function savedSnapshot(project: GitHubProject, accountId: number | null): GitHub
   return snapshot;
 }
 
-function savePull(project: GitHubProject, review: GitHubReview, viewedBy: number | null): void {
-  const key = sessionKey(project);
-  save(key, {
-    number  : review.number,
-    revision: review.revision,
-  });
+function saveSnapshot(project: GitHubProject, review: GitHubReview, marks: SnapshotMarks): void {
   try {
     const storage = globalThis.localStorage;
-    const snapshotKey = `${ key }${ snapshotSuffix }`;
+    const snapshotKey = `${ sessionKey(project) }${ snapshotSuffix }`;
     const snapshot = JSON.stringify({
       ...review,
       descriptionHtml: null,
       sessionExpired : false,
-      viewedBy,
+      ...marks,
     });
     if (snapshot.length > snapshotBudget) {
       storage.removeItem(snapshotKey);
@@ -130,6 +131,53 @@ function savePull(project: GitHubProject, review: GitHubReview, viewedBy: number
     storage.setItem(snapshotKey, snapshot);
   } catch {
     // A saved revision can still be shown when GitHub returns the same commit pair.
+  }
+}
+
+async function savePull(
+  project: GitHubProject,
+  review: GitHubReview,
+  current: () => SnapshotMarks | null,
+): Promise<void> {
+  const key = sessionKey(project);
+  save(key, {
+    number  : review.number,
+    revision: review.revision,
+  });
+  try {
+    // The resource belongs to this webview. Save self-contained pages only
+    // when the original patch fits the existing offline snapshot budget.
+    const { pageResource, ...data } = review;
+    const pages = pageResource == null
+      ? null
+      : await invoke<Partial<Record<string, PatchPage[]>> | null>("github_snapshot_pages", { resource: pageResource });
+
+    // GitHub may have confirmed more marks while the patch was being exported.
+    const marks = current();
+    if (!marks) return;
+    if (pageResource != null) {
+      if (!pages) {
+        globalThis.localStorage.removeItem(`${ key }${ snapshotSuffix }`);
+        return;
+      }
+      data.files = review.files.map((file) => {
+        if (!file.pages) return file;
+        const saved = pages[file.pages.key];
+        if (saved?.length !== file.pages.rows.length) throw new Error("Incomplete pull request snapshot");
+        const copy = {
+          ...file.pages,
+          saved,
+        };
+        delete copy.resource;
+        return {
+          ...file,
+          pages: copy,
+        };
+      });
+    }
+    saveSnapshot(project, data, marks);
+  } catch {
+    // The page resource may have been released while switching reviews.
   }
 }
 
@@ -172,6 +220,6 @@ function saveCheckoutPulls(projectId: number, choice: CheckoutPulls): void {
 }
 
 export {
-  removeOtherAccountSnapshots, removeProjectSnapshots, saveCheckoutPulls, savePull, savePullLayout,
+  removeOtherAccountSnapshots, removeProjectSnapshots, saveCheckoutPulls, savePull, savePullLayout, saveSnapshot,
   savedCheckoutPulls, savedPull, savedPullLayout, savedSnapshot,
 };
