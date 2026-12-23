@@ -11,6 +11,9 @@
 [data-header-content] { min-width: 0; }
 ::slotted([slot="header-metadata"]) { min-width: 0; }
 [data-change-icon] { display: none; }
+/* Paged files show totals for the whole file in the first header. */
+:host([data-paged]) :is([data-deletions-count], [data-additions-count]),
+:host([data-continuation]) [data-diffs-header] { display: none; }
 [data-metadata] {
   font-size: 12px;
   /* Let long paths truncate before the file actions wrap. */

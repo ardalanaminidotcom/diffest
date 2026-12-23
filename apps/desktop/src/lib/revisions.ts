@@ -68,6 +68,21 @@ interface Revisions {
   upstreamBehind?: number;
 }
 
+interface LongLine {
+  start: number;
+  count: number;
+  number: number;
+  prefix: string;
+}
+
+interface PatchPage {
+  text: string;
+  old: number;
+  new: number;
+  prefix: number | null;
+  continued: boolean;
+}
+
 interface ChangedFile {
   status: string;
   path: string;
@@ -75,6 +90,15 @@ interface ChangedFile {
   pathBytes?: number[];
   previousPathBytes?: number[];
   patch: string;
+  pages?: {
+    resource?: number;
+    saved?: PatchPage[];
+    key: string;
+    rows: number[];
+    longLines?: LongLine[];
+    added: number;
+    removed: number;
+  };
 }
 
 interface WorktreePatch extends ChangedFile {
@@ -196,6 +220,8 @@ export type {
   ComparisonSession,
   ComparisonUpdate,
   DiffLayout,
+  LongLine,
+  PatchPage,
   Project,
   Registration,
   ReviewRetention,

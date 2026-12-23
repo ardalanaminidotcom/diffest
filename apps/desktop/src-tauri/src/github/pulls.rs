@@ -2,6 +2,7 @@ use super::{
     ACCESS_ERROR, API, Credentials, GitHub, GitHubError, PAGE_SIZE, Repository, Result,
     UNEXPECTED_RESPONSE, checked, decode, is_public_repository, paged, send,
 };
+use diffest_core::{Application, PatchPage, PatchPages, PatchStore, PullFilePair};
 use reqwest::{
     RequestBuilder,
     header::{ACCEPT, HeaderMap, HeaderValue, LINK},
@@ -9,7 +10,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 pub mod file_contents;
 
@@ -20,6 +21,9 @@ const ORGANIZATION_APPROVAL_REQUIRED: &str = "organization_approval_required";
 const REVISION_CHANGED: &str =
     "The pull request changed while its files were loading. Refresh to open the latest revision.";
 const MAX_PULL_FILES: usize = 3_000;
+// Share the automatic recovery budget across all downloaded versions and
+// generated patches. A reviewer can request the rest for the pinned revision.
+const AUTOMATIC_RECOVERY_BYTES: u64 = 16 * 1024 * 1024;
 const PULL_PAGE_SIZE: usize = 25;
 const SEARCH_PAGES: usize = 1_000 / PULL_PAGE_SIZE;
 const WRITE_BATCH_SIZE: usize = 20;
@@ -146,8 +150,10 @@ struct ChangedFile {
     previous_path: Option<String>,
     status: char,
     patch: String,
-    additions: u32,
-    deletions: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pages: Option<PatchPages>,
+    additions: usize,
+    deletions: usize,
 }
 
 impl From<PullFile> for ChangedFile {
@@ -164,8 +170,9 @@ impl From<PullFile> for ChangedFile {
             previous_path: file.previous_filename,
             status,
             patch: file.patch.unwrap_or_default(),
-            additions: file.additions,
-            deletions: file.deletions,
+            pages: None,
+            additions: file.additions as usize,
+            deletions: file.deletions as usize,
         }
     }
 }
@@ -194,6 +201,8 @@ pub struct Review {
     viewed: ViewedState,
     id: String,
     files: Vec<ChangedFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_resource: Option<tauri::ResourceId>,
     sync_error: Option<GitHubError>,
     merge_base: Option<String>,
     head_repository: Option<Repository>,
@@ -568,6 +577,7 @@ impl GitHub {
         token: Option<&str>,
         repository: &Repository,
         pull: &Pull,
+        store: &mut PatchStore,
     ) -> Result<Vec<ChangedFile>> {
         let path = format!(
             "/repos/{}/pulls/{}/files",
@@ -588,16 +598,56 @@ impl GitHub {
             }) {
                 return Err(GitHubError::new(REVISION_CHANGED));
             }
-            files.extend(
-                list.into_iter()
-                    .filter(|file| seen.insert(file.filename.clone()))
-                    .map(ChangedFile::from),
-            );
+            for file in list {
+                if seen.insert(file.filename.clone()) {
+                    let mut file = ChangedFile::from(file);
+                    (file.patch, file.pages) = store
+                        .index(file.patch.as_bytes())
+                        .map_err(|_| GitHubError::new("Could not cache the pull request diff."))?;
+                    files.push(file);
+                }
+            }
             if count < PAGE_SIZE {
                 break;
             }
         }
         Ok(files)
+    }
+
+    async fn missing_patch(
+        &self,
+        repository: &Repository,
+        token: Option<&str>,
+        base: Option<&str>,
+        head: &str,
+        fork: Option<&Repository>,
+        file: &ChangedFile,
+        remaining: &mut u64,
+    ) -> Result<PullFilePair> {
+        let pair = PullFilePair::new().map_err(|_| GitHubError::new(PR_MISSING))?;
+        if file.status != 'A' {
+            let start = base.ok_or_else(|| GitHubError::new(PR_MISSING))?;
+            let path = file.previous_path.as_deref().unwrap_or(&file.path);
+            self.download_version(repository, token, start, path, pair.before(), remaining)
+                .await?;
+        }
+        if file.status != 'D' {
+            if let Err(error) = self
+                .download_version(repository, token, head, &file.path, pair.after(), remaining)
+                .await
+            {
+                let Some(fork) = fork.filter(|fork| *remaining > 0 && (!repository.public || fork.public)) else {
+                    return Err(error);
+                };
+                fork.validate()?;
+                if let Some(token) = token {
+                    self.verify_repository(token, fork).await?;
+                }
+                self.download_version(fork, token, head, &file.path, pair.after(), remaining)
+                    .await?;
+            }
+        }
+        Ok(pair)
     }
 
     async fn viewed_snapshot(
@@ -730,12 +780,84 @@ pub async fn github_pulls(
     }
 }
 
+impl ChangedFile {
+    fn missing(&self) -> bool {
+        let (added, removed) = counts(&self.patch, self.pages.as_ref());
+        added < self.additions || removed < self.deletions
+    }
+}
+
+fn counts(patch: &str, pages: Option<&PatchPages>) -> (usize, usize) {
+    if let Some(pages) = pages {
+        return (pages.added, pages.removed);
+    }
+    let mut added = 0;
+    let mut removed = 0;
+    for line in patch.lines().skip_while(|line| !line.starts_with("@@ ")) {
+        added += usize::from(line.starts_with('+'));
+        removed += usize::from(line.starts_with('-'));
+    }
+    (added, removed)
+}
+
+impl From<diffest_core::ChangedFile> for ChangedFile {
+    fn from(file: diffest_core::ChangedFile) -> Self {
+        let (additions, deletions) = counts(&file.patch, file.pages.as_ref());
+        Self {
+            path: file.path,
+            previous_path: file.previous_path,
+            status: file.status,
+            patch: file.patch,
+            pages: file.pages,
+            additions,
+            deletions,
+        }
+    }
+}
+
+// An older request may finish after a newer selection. Keep the two page
+// stores independent until the webview releases the response it discarded.
+pub(crate) struct PullPages(HashMap<String, PatchPages>);
+impl tauri::Resource for PullPages {}
+
+impl PullPages {
+    pub(crate) fn read(&self, key: &str, page: usize) -> std::result::Result<PatchPage, String> {
+        self.0.get(key).ok_or("Unknown patch")?.read(page)
+    }
+}
+
+// Existing offline snapshots are limited by localStorage. Only copy pages
+// that could fit there. Larger reviews keep the usual pinned revision pair.
+#[tauri::command]
+pub async fn github_snapshot_pages(
+    webview: tauri::Webview,
+    resource: tauri::ResourceId,
+) -> Option<HashMap<String, Vec<PatchPage>>> {
+    let source = webview.resources_table().get::<PullPages>(resource).ok()?;
+    let mut remaining = 1_000_000_usize;
+    let mut snapshot = HashMap::new();
+    for (key, pages) in &source.0 {
+        let mut data = Vec::new();
+        for index in 0..pages.rows.len() {
+            let page = pages.read(index).ok()?;
+            remaining = remaining.checked_sub(page.text.encode_utf16().count())?;
+            data.push(page);
+        }
+        snapshot.insert(key.clone(), data);
+    }
+    Some(snapshot)
+}
+
 #[tauri::command]
 pub async fn github_open_pull(
+    webview: tauri::Webview,
+    handle: AppHandle,
+    checkout: Option<std::path::PathBuf>,
     github: State<'_, GitHub>,
     account_id: Option<u64>,
     repository: Repository,
     number: u32,
+    load_missing: Option<Revision>,
 ) -> Result<Review> {
     let (session, mut session_expired) = github.review_session(account_id, &repository).await?;
     let token = session
@@ -745,7 +867,13 @@ pub async fn github_open_pull(
         .read_pull(token, &repository, number, false, &mut session_expired)
         .await?;
     let revision = pull.revision();
-    let files = github.pull_files(read_token, &repository, &pull).await?;
+    if load_missing.as_ref().is_some_and(|pinned| pinned != &revision) {
+        return Err(GitHubError::new(REVISION_CHANGED));
+    }
+    let mut store = PatchStore::default();
+    let mut files = github
+        .pull_files(read_token, &repository, &pull, &mut store)
+        .await?;
     // The files endpoint follows the live PR. Check both SHAs again before displaying its patch.
     let mut sync_error = None;
     let viewed = if let Some(token) = token.filter(|_| !session_expired) {
@@ -791,7 +919,92 @@ pub async fn github_open_pull(
         .comparison_base(&repository, &revision, read_token)
         .await
         .ok();
+    // The files endpoint can omit entire paths as well as individual hunks.
+    // Git cannot bound a fetch by bytes. Only fetch on an explicit request for this revision.
+    if load_missing.is_some()
+        && (files.len() < current.changed_files || files.iter().any(ChangedFile::missing))
+        && let Some(checkout) = checkout.filter(|path| !path.as_os_str().is_empty())
+    {
+        let app = handle.clone();
+        let name = repository.full_name.clone();
+        let pinned = revision.clone();
+        let base = merge_base.clone();
+        let local = tauri::async_runtime::spawn_blocking(move || {
+            let app = app.state::<Application>();
+            app.compare_pull_files(
+                &checkout,
+                &name,
+                number,
+                [&pinned.base, &pinned.head],
+                base.as_deref(),
+            )
+        })
+        .await;
+        if let Ok(Ok(diff)) = local {
+            let paths: HashMap<_, _> = files
+                .iter()
+                .enumerate()
+                .map(|(index, file)| (file.path.clone(), index))
+                .collect();
+            for local in diff {
+                let Some(&index) = paths.get(&local.path) else {
+                    files.push(local.into());
+                    continue;
+                };
+                let file = &mut files[index];
+                if file.missing() {
+                    let replacement = ChangedFile::from(local);
+                    if (replacement.additions, replacement.deletions)
+                        == (file.additions, file.deletions)
+                    {
+                        *file = replacement;
+                    }
+                }
+            }
+        }
+    }
+    // Leave room for smaller files if one automatic reconstruction is too large.
+    let (mut remaining, per_file) = if load_missing.is_some() {
+        (u64::MAX, u64::MAX)
+    } else {
+        (AUTOMATIC_RECOVERY_BYTES, AUTOMATIC_RECOVERY_BYTES / 2)
+    };
+    for file in files.iter_mut().filter(|file| file.missing()) {
+        if remaining == 0 {
+            break;
+        }
+        let allowance = remaining.min(per_file);
+        let mut available = allowance;
+        if let Ok(pair) = github
+            .missing_patch(
+                &repository,
+                read_token,
+                merge_base.as_deref(),
+                &revision.head,
+                head_repository.as_ref(),
+                file,
+                &mut available,
+            )
+            .await
+            && let Ok((text, pages)) = store.compare_pair(&pair, &mut available)
+        {
+            let totals = counts(&text, pages.as_ref());
+            if totals == (file.additions, file.deletions) {
+                file.patch = text;
+                file.pages = pages;
+            }
+        }
+        remaining -= allowance - available;
+    }
+    let pages: HashMap<_, _> = files
+        .iter()
+        .filter_map(|file| file.pages.as_ref())
+        .map(|pages| (pages.key.clone(), pages.clone()))
+        .collect();
+    let page_resource =
+        (!pages.is_empty()).then(|| webview.resources_table().add(PullPages(pages)));
     Ok(Review {
+        page_resource,
         id: current.node_id.clone(),
         overview: current.into_overview(),
         viewed: ViewedState {

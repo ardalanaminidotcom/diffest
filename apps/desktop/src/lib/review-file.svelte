@@ -140,14 +140,13 @@ $effect(() => {
   host.setAttribute("aria-label", file.path);
   host.dataset.reviewPosition = position;
   host.dataset.headerLayout = headerLayout;
-  host.toggleAttribute("data-inline-preview", binary || entry.previewing);
 });
 
 $effect(() => {
   details = null;
   detailsError = "";
   if (collapsed) return;
-  if (!entry.previewing && !binary && file.patch) return;
+  if (!entry.previewing && !binary && (file.patch || file.pages)) return;
   if (!source) return;
 
   viewerError = "";
@@ -244,6 +243,10 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
 
   <div class={["flex min-w-0 items-center justify-end text-foreground",
     headerLayout === "compact" ? "gap-[4px] [&>button:not(.copy-path)]:px-[5px]" : "gap-2"]} use:portal={slots.metadata}>
+    {#if file.pages}
+      {#if file.pages.added}<code class="text-added-ink">+{file.pages.added.toLocaleString("en")}</code>{/if}
+      {#if file.pages.removed}<code class="text-removed-ink">−{file.pages.removed.toLocaleString("en")}</code>{/if}
+    {/if}
     {#if delta !== null}<FileSizeChange {delta} />{/if}
     {#if entry.document && source}
       {@const action = entry.previewing ? "Source" : "Preview"}
@@ -303,7 +306,7 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
         <FilePreviews {details} layout={imageLayout} side={imageSide} bind:reveal onside={side => { selectedSide = side; }}
           onopen={(next, side) => { void openImage(next, side); }} />
         {#if viewerError}<p class="m-0 px-3 pb-3 text-removed-ink" role="alert">{viewerError}</p>{/if}
-      {:else if (binary || !file.patch) && !detailsError}
+      {:else if !file.pages && (binary || !file.patch) && !detailsError}
         <p class="m-0 px-[0.8rem] py-[0.55rem] text-muted" role="status">{details ? "No text diff available." : "Loading file…"}</p>
       {/if}
     {/if}

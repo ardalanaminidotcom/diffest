@@ -15,7 +15,7 @@ import gitPullRequest from "@iconify-icons/lucide/git-pull-request";
 import gitPullRequestClosed from "@iconify-icons/lucide/git-pull-request-closed";
 import gitPullRequestDraft from "@iconify-icons/lucide/git-pull-request-draft";
 import loaderCircle from "@iconify-icons/lucide/loader-circle";
-import { invoke } from "@tauri-apps/api/core";
+import { Resource, invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type Categorization, type FileCategory, type FileSidebarLayout, groupFiles } from "./category-settings.js";
 import { reviewFileOrder, samePaths } from "./file-hierarchy.js";
@@ -552,7 +552,11 @@ async function syncViewed(retry = false): Promise<void> {
   }
 }
 
-async function openPull(next: number, expected: GitHubRevision | null = null): Promise<void> {
+function releasePages(current: GitHubReview | null): void {
+  if (current?.pageResource != null) void new Resource(current.pageResource).close();
+}
+
+async function openPull(next: number, expected: GitHubRevision | null = null, loadMissing = false): Promise<void> {
   if (needsPrivateAccess) return;
   restoringRevision = expected;
   needsLatest = false;
@@ -560,6 +564,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     overview = null;
     panel = "overview";
     openedDiff = false;
+    releasePages(review);
     review = null;
     updateViewedPaths(null);
     localViewed = new Map();
@@ -581,11 +586,17 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
   try {
     const response = await invoke<GitHubReview & Pick<GitHubPullUpdate, "syncError">>("github_open_pull", {
       ...scope,
+      checkout,
       number: next,
+      loadMissing: loadMissing ? expected : null,
     });
     const { syncError: viewedError, ...opened } = response;
-    if (disposed || request !== reviewRequest) return;
+    if (disposed || request !== reviewRequest) {
+      releasePages(opened);
+      return;
+    }
     if (expected && !sameGitHubRevision(expected, opened.revision)) {
+      releasePages(opened);
       needsLatest = true;
       return;
     }
@@ -595,6 +606,11 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     if (!sameReview) {
       previousRevision = review?.revision ?? null;
       selected = 0;
+    }
+    releasePages(review);
+    for (const file of opened.files) {
+      if (!file.pages || opened.pageResource == null) continue;
+      file.pages.resource = opened.pageResource;
     }
     review = opened;
     overview = opened;
@@ -607,7 +623,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null): P
     lastPublicCheck = Date.now();
     localViewed = new Map();
     outdated = false;
-    savePull(project, opened);
+    void savePull(project, opened, () => !disposed && review === opened && account === openingAccount);
     loadLocalMarks();
   } catch (error) {
     if (disposed || request !== reviewRequest) return;
@@ -782,6 +798,7 @@ onMount(() => {
   const timer = globalThis.setInterval(() => void syncViewed(), keepAliveMs);
   return () => {
     disposed = true;
+    releasePages(review);
     globalThis.clearInterval(timer);
     globalThis.clearTimeout(searchTimer);
   };
@@ -935,18 +952,28 @@ export async function refresh(): Promise<void> {
         hidden={panel !== "diff"} class:hidden={panel !== "diff"}
         class="min-h-0 min-w-0 flex-1 flex-col" class:flex={panel === "diff"}>
         {#if missing.length || files.length < review.changedFiles}
-          <details class="shrink-0 border-be border-divider px-4 py-2 text-[0.85rem] text-muted">
-            <summary>Some changed content is unavailable from GitHub</summary>
-            {#if files.length < review.changedFiles}
-              <p class="m-0">GitHub returned {files.length} of {review.changedFiles} changed files.</p>
+          {@const current = review}
+          <div class="flex shrink-0 flex-wrap items-start gap-2 border-be border-divider px-4 py-2 text-[0.85rem] text-muted">
+            <details class="min-w-0 flex-1 basis-52">
+              <summary>GitHub returned an incomplete diff</summary>
+              {#if files.length < review.changedFiles}
+                <p class="m-0">GitHub returned {files.length} of {review.changedFiles} changed files.</p>
+                {#if !checkout}<p class="m-0">Open this PR from a linked checkout to load the remaining files.</p>{/if}
+              {/if}
+              {#if missing.length}
+                <ul class="m-0 max-h-40 list-disc overflow-y-auto ps-5">
+                  {#each missing as file (file.path)}<li class="wrap-anywhere">{file.path}</li>{/each}
+                </ul>
+              {/if}
+            </details>
+            {#if missing.length || checkout}
+              <span>The download may need a lot of temporary disk space.</span>
+              <Button disabled={loadingReview || writing || outdated}
+                onclick={() => void openPull(current.number, current.revision, true)}>
+                {loadingReview ? "Loading missing changes…" : "Load missing changes"}
+              </Button>
             {/if}
-            {#if missing.length}
-              <p class="m-0">GitHub omitted some or all patch lines for these files.</p>
-              <ul class="m-0 list-disc ps-5">
-                {#each missing as file (file.path)}<li class="wrap-anywhere">{file.path}</li>{/each}
-              </ul>
-            {/if}
-          </details>
+          </div>
         {/if}
         {#if files.length && openedDiff}
           {#key reviewKey}
