@@ -363,7 +363,7 @@ fn github_name_from_remote<'a>(
     github.then_some(path)
 }
 
-fn valid_full_name(name: &str) -> bool {
+pub(crate) fn valid_full_name(name: &str) -> bool {
     let valid_part = |part: &str| {
         !matches!(part, "" | "." | "..")
             && part

@@ -157,6 +157,7 @@ impl From<GitHubPullFile> for PullFile {
             _ => 'M',
         };
         Self {
+            unavailable: false,
             path: file.filename,
             previous_path: file.previous_filename,
             status,
@@ -648,9 +649,16 @@ impl GitHub {
         let mut baseline = None;
         let mut files = Vec::new();
         for page in 1..=pull.changed_files.min(MAX_PULL_FILES).div_ceil(PAGE_SIZE) {
-            let list: Vec<GitHubPullFile> = self
+            let list: Vec<GitHubPullFile> = match self
                 .json(paged(self.rest_get(&path, token), page), PR_MISSING)
-                .await?;
+                .await
+            {
+                Ok(list) => list,
+                // Large diffs can time out partway through pagination. Keep
+                // earlier evidence and let the pinned trees supply the rest.
+                Err(error) if error.kind == "github" => break,
+                Err(error) => return Err(error),
+            };
             let count = list.len();
             for file in list {
                 // A deleted file links to its before version on the PR itself. This
@@ -855,6 +863,8 @@ pub async fn github_pulls(
 // stores independent until the webview releases the response it discarded.
 pub(crate) struct PullPages {
     pages: HashMap<String, PatchPages>,
+    repository_id: u64,
+    private_account: Option<u64>,
     // Fetched objects are private to the open review, just like its patch pages.
     comparison: Option<PullComparison>,
 }
@@ -898,6 +908,7 @@ pub async fn github_open_pull(
     repository: Repository,
     number: u32,
     load_missing: Option<Revision>,
+    on_paths: tauri::ipc::Channel<Vec<String>>,
 ) -> Result<Review> {
     let (session, mut session_expired) = github.review_session(account_id, &repository).await?;
     let token = session
@@ -970,27 +981,48 @@ pub async fn github_open_pull(
             }),
     };
     let mut fetched = None;
-    if (merge_base.is_none()
+    let checkout = checkout.filter(|path| !path.as_os_str().is_empty());
+    if checkout.is_none()
+        || merge_base.is_none()
         || files.len() != current.changed_files
-        || files.iter().any(PullFile::needs_patch))
-        && let Some(checkout) = checkout.filter(|path| !path.as_os_str().is_empty())
+        || files.iter().any(PullFile::needs_patch)
     {
         let full_name = repository.full_name.clone();
         let pinned = revision.clone();
         let start = merge_base.clone();
         let expected = current.changed_files;
         let commits = current.commits;
-        // Try the checkout first. An unbounded Git fetch requires the reviewer
-        // to request missing changes for this exact revision.
+        // Linked checkouts can use a user-configured transport. Only fetch
+        // through it on explicit request. Public caches need no credentials.
         let fetch = load_missing.as_ref().map(|_| number);
+        let cache_token = read_token
+            .filter(|_| checkout.is_none() && !repository.public)
+            .map(str::to_owned);
         (files, merge_base, fetched) = tauri::async_runtime::spawn_blocking(move || {
-            let comparison = handle.state::<Application>().prepare_pull_comparison(
-                &checkout,
-                &full_name,
-                [&pinned.base, &pinned.head],
-                start.as_deref(),
-                PullRead::Open { fetch, commits },
-            );
+            let revisions = [pinned.base.as_str(), pinned.head.as_str()];
+            let comparison = match checkout {
+                Some(path) => handle.state::<Application>().prepare_pull_comparison(
+                    &path,
+                    &full_name,
+                    revisions,
+                    start.as_deref(),
+                    PullRead::Open { fetch, commits },
+                ),
+                None => PullComparison::fetch(
+                    &full_name,
+                    number,
+                    revisions,
+                    start.as_deref(),
+                    commits,
+                    cache_token.as_deref(),
+                    |paths| {
+                        // A rename with edits can appear as two entries until we have the blobs.
+                        if paths.len() == expected {
+                            let _ = on_paths.send(paths);
+                        }
+                    },
+                ),
+            };
             if let Ok(comparison) = comparison
                 && comparison.recover_files(&mut files, expected).is_ok()
             {
@@ -1040,6 +1072,8 @@ pub async fn github_open_pull(
     let page_resource = (!pages.is_empty() || fetched.is_some()).then(|| {
         webview.resources_table().add(PullPages {
             pages,
+            repository_id: repository.id,
+            private_account: account_id.filter(|_| !repository.public),
             comparison: fetched,
         })
     });

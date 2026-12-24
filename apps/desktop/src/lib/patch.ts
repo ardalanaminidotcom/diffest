@@ -174,7 +174,7 @@ function parseGitHubReviewPatch(file: GitHubReview["files"][number]): ReviewPatc
   return {
     ...summary,
     binary        : file.pages ? false : !patch || summary.binary,
-    omittedChanges: summary.added < file.additions || summary.removed < file.deletions,
+    omittedChanges: file.unavailable === true || summary.added < file.additions || summary.removed < file.deletions,
   };
 }
 

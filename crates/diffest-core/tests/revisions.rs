@@ -2621,6 +2621,7 @@ fn pull_comparison_recovers_omissions_only_when_the_pr_matches() {
         )
         .unwrap();
     let mut files = vec![diffest_core::PullFile {
+        unavailable: false,
         pages: None,
         path: "notes.txt".into(),
         previous_path: None,
@@ -2685,6 +2686,7 @@ fn pull_recovery_checks_every_returned_page_before_replacing_a_truncated_patch()
             .unwrap();
         assert!(pages.as_ref().unwrap().rows.len() > 1);
         vec![diffest_core::PullFile {
+            unavailable: false,
             path: "notes.txt".into(),
             previous_path: None,
             status: 'M',
@@ -2965,4 +2967,294 @@ fn comparison_marks_survive_paging_latin1_but_clear_on_a_byte_change() {
     fs::write(main.join("note.txt"), b"caf\xe8 ".repeat(10_000)).unwrap();
     git(&main, &["commit", "-am", "Change accent"]);
     assert!(open(true).progress.is_none());
+}
+
+#[cfg(unix)]
+fn github_only_fixture(name: &str) -> Option<PathBuf> {
+    use std::{env, os::unix::fs::PermissionsExt};
+
+    const FIXTURE: &str = "DIFFEST_TEST_GITHUB_REMOTE";
+    if let Some(root) = env::var_os(FIXTURE) {
+        return Some(PathBuf::from(root));
+    }
+    // Only the child uses this transport. Git still negotiates packs with a
+    // real upload-pack, including the case where the PR ref has moved.
+    let temp = tempfile::tempdir().unwrap();
+    let helper = temp.path().join("git-remote-https");
+    fs::write(
+        &helper,
+        r#"#!/bin/sh
+set -eu
+test "$2" = https://github.com/acme/widgets.git
+test "$(git rev-parse --is-bare-repository)" = true
+read -r request
+test "$request" = capabilities
+printf 'connect\n\n'
+read -r request
+test "$request" = 'connect git-upload-pack'
+printf '\n'
+exec git upload-pack "$DIFFEST_TEST_GITHUB_REMOTE/project"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(FIXTURE, temp.path())
+        .env("GIT_EXEC_PATH", temp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    None
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_review_retains_the_exact_blobs_across_a_force_push() {
+    let Some(root) =
+        github_only_fixture("github_only_review_retains_the_exact_blobs_across_a_force_push")
+    else {
+        return;
+    };
+    let upstream = init_project(&root);
+    git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
+    git(
+        &upstream,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    fs::write(upstream.join("notes.txt"), "shared\nold\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    let push = |line: &str| {
+        git(&upstream, &["switch", "--detach", &base]);
+        fs::write(upstream.join("notes.txt"), format!("shared\n{line}\n")).unwrap();
+        git(&upstream, &["commit", "-am", line]);
+        let sha = git(&upstream, &["rev-parse", "HEAD"]);
+        git(&upstream, &["update-ref", "refs/pull/42/head", &sha]);
+        sha
+    };
+    let open = |head: &str| {
+        diffest_core::PullComparison::fetch(
+            "acme/widgets",
+            42,
+            [&base, head],
+            Some(&base),
+            1,
+            None,
+            |_| {},
+        )
+    };
+    let head = push("first");
+    let original = open(&head).unwrap();
+    let mut files = vec![diffest_core::PullFile {
+        path: "notes.txt".into(),
+        previous_path: None,
+        status: 'M',
+        additions: 1,
+        deletions: 1,
+        patch: "@@ -1,2 +1,2 @@\n shared\n-old\n+fir".into(),
+        pages: None,
+        unavailable: false,
+    }];
+    original.recover_files(&mut files, 1).unwrap();
+    assert!(
+        files[0].patch.ends_with("+first\n"),
+        "even the last changed line can be truncated"
+    );
+    let next = push("second");
+    git(&upstream, &["reflog", "expire", "--expire=now", "--all"]);
+    git(&upstream, &["gc", "--prune=now"]);
+    assert!(open(&head).is_err(), "never substitute the new PR ref");
+    let refreshed = open(&next).unwrap();
+    for (comparison, expected) in [
+        (original, "shared\nfirst\n"),
+        (refreshed, "shared\nsecond\n"),
+    ] {
+        let details = comparison
+            .file_versions("notes.txt", None, 'M', FileRead::DiffText)
+            .unwrap();
+        assert_eq!(
+            details.before.unwrap().text.as_deref(),
+            Some("shared\nold\n")
+        );
+        assert_eq!(details.after.unwrap().text.as_deref(), Some(expected));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_recovers_a_large_review_from_changed_blobs_and_gitlinks() {
+    let Some(root) =
+        github_only_fixture("github_only_recovers_a_large_review_from_changed_blobs_and_gitlinks")
+    else {
+        return;
+    };
+    let upstream = init_project(&root);
+    git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
+    git(
+        &upstream,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    fs::write(upstream.join("unchanged"), "not part of this review").unwrap();
+    fs::write(upstream.join("old.png"), b"\x89PNG\0").unwrap();
+    fs::write(upstream.join("link"), "original\n").unwrap();
+    fs::write(upstream.join("gone"), "removed\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["mv", "old.png", "new.png"]);
+    git(&upstream, &["rm", "gone"]);
+    fs::write(upstream.join("data.bin"), b"\0binary").unwrap();
+    fs::write(
+        upstream.join("image.jpg"),
+        format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 4200\n",
+            "a".repeat(64)
+        ),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("unchanged", upstream.join("symlink")).unwrap();
+    fs::rename(upstream.join("symlink"), upstream.join("link")).unwrap();
+    for index in 0..3_000 {
+        fs::write(
+            upstream.join(format!("z-{index}")),
+            format!("line {index}\n"),
+        )
+        .unwrap();
+    }
+    let line = "x".repeat(1024);
+    for name in ["big", "bigger"] {
+        fs::write(
+            upstream.join(name),
+            format!("{}end of {name}\n", format!("{line}\n").repeat(8192)),
+        )
+        .unwrap();
+    }
+    git(&upstream, &["add", "."]);
+    let gitlink = "1234567890abcdef1234567890abcdef12345678";
+    git(
+        &upstream,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            gitlink,
+            "module",
+        ],
+    );
+    git(&upstream, &["commit", "-m", "Large mixed diff"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let mut paths = Vec::new();
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        None,
+        1,
+        None,
+        |entries| paths = entries,
+    )
+    .unwrap();
+    assert_eq!(paths.len(), 3008);
+    assert!(paths.iter().any(|path| path == "z-2999"));
+    let mut files = vec![diffest_core::PullFile {
+        unavailable: false,
+        path: "big".into(),
+        previous_path: None,
+        status: 'A',
+        additions: 8193,
+        deletions: 0,
+        patch: format!("@@ -0,0 +1,8193 @@\n+{line}"),
+        pages: None,
+    }];
+    comparison.recover_files(&mut files, 3008).unwrap();
+    assert_eq!(files.len(), 3008);
+    let file = |name| files.iter().find(|file| file.path == name).unwrap();
+    for name in ["big", "bigger"] {
+        let pages = file(name).pages.as_ref().unwrap();
+        assert_eq!(pages.added, 8193);
+        assert!(
+            pages
+                .read(pages.rows.len() - 1)
+                .unwrap()
+                .text
+                .ends_with(&format!("+end of {name}\n"))
+        );
+    }
+    assert!(file("z-2999").patch.contains("+line 2999"));
+    assert_eq!(file("link").status, 'T');
+    assert_eq!((file("link").additions, file("link").deletions), (1, 1));
+    assert!(file("data.bin").patch.contains("Binary files"));
+    assert!(file("image.jpg").patch.contains("+oid sha256:"));
+    assert_eq!(file("new.png").previous_path.as_deref(), Some("old.png"));
+    assert!(file("gone").patch.contains("-removed"));
+    assert!(
+        file("module")
+            .patch
+            .contains(&format!("+Subproject commit {gitlink}"))
+    );
+    assert!(
+        comparison
+            .file_versions("unchanged", None, 'M', FileRead::DiffText)
+            .is_err(),
+        "the review should not download unrelated files"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_recovers_other_files_when_one_blob_is_unavailable() {
+    let Some(root) =
+        github_only_fixture("github_only_recovers_other_files_when_one_blob_is_unavailable")
+    else {
+        return;
+    };
+    let upstream = init_project(&root);
+    git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
+    git(
+        &upstream,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    git(
+        &upstream,
+        &["commit", "--allow-empty", "-m", "Shared baseline"],
+    );
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    fs::write(upstream.join("available.txt"), "all the lines\n").unwrap();
+    fs::write(upstream.join("missing.txt"), "unavailable\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Two additions"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let blob = git(&upstream, &["rev-parse", "HEAD:missing.txt"]);
+    let objects = upstream.join(".git/objects");
+    fs::remove_file(objects.join(&blob[..2]).join(&blob[2..])).unwrap();
+
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        |_| {},
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 2).unwrap();
+    let good = files
+        .iter()
+        .find(|file| file.path == "available.txt")
+        .unwrap();
+    assert!(good.patch.contains("+all the lines"));
+    let missing = files
+        .iter()
+        .find(|file| file.path == "missing.txt")
+        .unwrap();
+    assert!(missing.needs_patch());
 }

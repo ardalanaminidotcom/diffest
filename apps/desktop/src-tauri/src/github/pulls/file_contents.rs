@@ -37,7 +37,7 @@ impl PullFileSource {
                 .merge_base
                 .as_deref()
                 .is_some_and(|sha| !commit_id(sha))
-            || !matches!(self.status, 'A' | 'D' | 'M' | 'R' | 'C')
+            || !matches!(self.status, 'A' | 'D' | 'M' | 'R' | 'C' | 'T')
             || !valid_path(&self.path)
             || self
                 .previous_path
@@ -236,7 +236,9 @@ async fn file_details(
     read: FileRead,
 ) -> Result<FileDetails> {
     source.validate()?;
-    if !checkout.as_os_str().is_empty() && (source.merge_base.is_some() || source.status == 'A') {
+    if (source.page_resource.is_some() || !checkout.as_os_str().is_empty())
+        && (source.merge_base.is_some() || source.status == 'A')
+    {
         if !source.repository.public {
             github
                 .review_session(source.account_id, &source.repository)
@@ -244,7 +246,12 @@ async fn file_details(
         }
         let resource = source
             .page_resource
-            .and_then(|id| webview.resources_table().get::<super::PullPages>(id).ok());
+            .and_then(|id| webview.resources_table().get::<super::PullPages>(id).ok())
+            .filter(|pages| {
+                pages.repository_id == source.repository.id
+                    && pages.private_account
+                        == source.account_id.filter(|_| !source.repository.public)
+            });
         let local = source.clone();
         let details = tauri::async_runtime::spawn_blocking(move || {
             if let Some(comparison) = resource
@@ -263,6 +270,9 @@ async fn file_details(
                     local.status,
                     read,
                 );
+            }
+            if checkout.as_os_str().is_empty() {
+                return Err(FILE_UNAVAILABLE.to_owned());
             }
             let comparison = webview.state::<Application>().prepare_pull_comparison(
                 &checkout,

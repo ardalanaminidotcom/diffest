@@ -15,7 +15,7 @@ import gitPullRequest from "@iconify-icons/lucide/git-pull-request";
 import gitPullRequestClosed from "@iconify-icons/lucide/git-pull-request-closed";
 import gitPullRequestDraft from "@iconify-icons/lucide/git-pull-request-draft";
 import loaderCircle from "@iconify-icons/lucide/loader-circle";
-import { Resource, invoke } from "@tauri-apps/api/core";
+import { Channel, Resource, invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type Categorization, type FileCategory, type FileSidebarLayout, groupFiles } from "./category-settings.js";
 import { reviewFileOrder, samePaths } from "./file-hierarchy.js";
@@ -88,6 +88,7 @@ const pickerCatalog = $derived(pullQuery ? searchCatalog ?? catalog : catalog);
 const moreCatalog = $derived(pullQuery ? searchCatalog : catalog);
 const hasMorePulls = $derived(Boolean(moreCatalog?.nextRequestedPage || moreCatalog?.nextPage));
 let review = $state.raw<GitHubReview | null>(null);
+let discovered = $state.raw<GitHubReview["files"]>([]);
 let writeDenied = $state<"organization" | "repository" | null>(null);
 let readApprovalRequired = $state(false);
 let privateAccessDenied = $state(false);
@@ -223,7 +224,7 @@ const pullGroups = $derived.by(() => {
     },
   ].filter(group => group.choices.length);
 });
-const files = $derived(review?.files ?? []);
+const files = $derived(review?.files ?? discovered);
 const paths = $derived(files.map(file => file.path));
 const viewed = $derived.by(() => {
   const viewedPathSet = new Set(viewedPaths);
@@ -255,7 +256,7 @@ const lineTotals = $derived({
   removed: review?.deletions ?? files.reduce((total, file) => total + file.deletions, 0),
 });
 const progress = $derived.by(() => {
-  if (!review) return "";
+  if (!review) return discovered.length > 0 ? "Indexing changes…" : "";
   if (unavailableCount) {
     const label = unavailableCount === 1 ? "file" : "files";
     return `${ viewed.size } of ${ files.length } available files viewed · ${ unavailableCount } ${ label } unavailable`;
@@ -570,6 +571,15 @@ function releasePages(current: GitHubReview | null): void {
   if (current?.pageResource != null) void new Resource(current.pageResource).close();
 }
 
+async function jumpToFile(index: number): Promise<void> {
+  sidebar.dismiss();
+  selected = index;
+  openedDiff = true;
+  panel = "diff";
+  await tick();
+  stream?.jumpTo(index);
+}
+
 async function openPull(next: number, expected: GitHubRevision | null = null, loadMissing = false): Promise<void> {
   if (needsPrivateAccess) return;
   restoringRevision = expected;
@@ -588,6 +598,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
   }
   number = next;
   const request = ++reviewRequest;
+  discovered = [];
   const openingAccount = account;
   viewEpoch++;
   loadingReview = true;
@@ -603,6 +614,17 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
       checkout,
       number: next,
       loadMissing: loadMissing ? expected : null,
+      onPaths: new Channel<string[]>((names) => {
+        if (disposed || request !== reviewRequest || review || !loadingReview || expected) return;
+        discovered = names.map(path => ({
+          path,
+          status      : "",
+          previousPath: null,
+          patch       : "",
+          additions   : 0,
+          deletions   : 0,
+        }));
+      }),
     });
     const { syncError: viewedError, ...opened } = response;
     if (disposed || request !== reviewRequest) {
@@ -617,6 +639,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
 
     restoringRevision = null;
     const sameReview = review?.id === opened.id && sameGitHubRevision(review.revision, opened.revision);
+    const pending = panel === "diff" ? discovered[selected]?.path : null;
     if (!sameReview) {
       previousRevision = review?.revision ?? null;
       selected = 0;
@@ -642,6 +665,10 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
       return snapshotMarks;
     });
     loadLocalMarks();
+    if (pending) {
+      const index = opened.files.findIndex(file => file.path === pending);
+      if (index !== -1) await jumpToFile(index);
+    }
   } catch (error) {
     if (disposed || request !== reviewRequest) return;
     if (account !== openingAccount) {
@@ -650,7 +677,10 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
     }
     reviewError = failure(error);
   } finally {
-    if (!disposed && request === reviewRequest) loadingReview = false;
+    if (!disposed && request === reviewRequest) {
+      loadingReview = false;
+      discovered = [];
+    }
   }
   if (!disposed && request === reviewRequest) {
     const accountChanged = account !== openingAccount;
@@ -666,15 +696,6 @@ function movePanel(event: KeyboardEvent, index: number): void {
   if (!target) return;
   panel = target;
   panelTabs?.querySelector<HTMLButtonElement>(`#pr-${ target }-tab`)?.focus();
-}
-
-async function jumpToFile(index: number): Promise<void> {
-  sidebar.dismiss();
-  selected = index;
-  openedDiff = true;
-  panel = "diff";
-  await tick();
-  stream?.jumpTo(index);
 }
 
 function retryViewed(): void {
@@ -977,7 +998,6 @@ export async function refresh(): Promise<void> {
               <summary>GitHub returned an incomplete diff</summary>
               {#if files.length < review.changedFiles}
                 <p class="m-0">GitHub returned {files.length} of {review.changedFiles} changed files.</p>
-                {#if !checkout}<p class="m-0">Open this PR from a linked checkout to load the remaining files.</p>{/if}
               {/if}
               {#if missing.length}
                 <ul class="m-0 max-h-40 list-disc overflow-y-auto ps-5">
@@ -985,13 +1005,11 @@ export async function refresh(): Promise<void> {
                 </ul>
               {/if}
             </details>
-            {#if missing.length || checkout}
-              <span>The download may need a lot of temporary disk space.</span>
-              <Button disabled={loadingReview || writing || outdated}
-                onclick={() => void openPull(current.number, current.revision, true)}>
-                {loadingReview ? "Loading missing changes…" : "Load missing changes"}
-              </Button>
-            {/if}
+            <span>The download may need a lot of temporary disk space.</span>
+            <Button disabled={loadingReview || writing || outdated}
+              onclick={() => void openPull(current.number, current.revision, true)}>
+              {loadingReview ? "Loading missing changes…" : "Load missing changes"}
+            </Button>
           </div>
         {/if}
         {#if files.length && openedDiff}
@@ -1005,7 +1023,7 @@ export async function refresh(): Promise<void> {
               onscroll={() => {}} onreview={index => mark([index], !viewed.has(index))} onstage={() => {}} bind:this={stream} />
           {/key}
         {:else if files.length === 0}
-          <p class="m-0 p-5" role="status">No changed files.</p>
+          <p class="m-0 p-5" role="status">{unavailableCount ? "No changes available." : "No changed files."}</p>
         {/if}
       </div>
     {:else if needsLatest}

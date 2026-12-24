@@ -59,6 +59,7 @@ pub(crate) struct ReviewObjects {
 pub(crate) enum ObjectSource<'a> {
     Snapshot(&'a ReviewObjects),
     Pull(Option<&'a ReviewObjects>),
+    PullCache(Option<&'a str>),
 }
 
 pub(crate) fn git_with_objects(
@@ -88,7 +89,7 @@ fn git_with_storage(
     // or the index records needed to verify a staging operation.
     let listing = matches!(
         args,
-        ["ls-files", ..] | ["--literal-pathspecs", "ls-files", ..]
+        ["ls-files", ..] | ["--literal-pathspecs", "ls-files", ..] | ["diff", "--raw", ..]
     );
     run_git(
         directory,
@@ -181,6 +182,36 @@ fn run_git<T>(
                 .env("GIT_NO_REPLACE_OBJECTS", "1")
                 .env("GIT_NO_LAZY_FETCH", "1");
             objects
+        }
+        Some(ObjectSource::PullCache(token)) => {
+            // This bare repository belongs to the review. Do not inherit URL
+            // rewrites, helpers, alternate object stores or diff drivers.
+            command
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_CONFIG")
+                .env_remove("GIT_OBJECT_DIRECTORY")
+                .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                .env("GIT_CONFIG_COUNT", "0")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", directory.join("no-global-config"))
+                .env("GIT_NO_REPLACE_OBJECTS", "1")
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "https")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_ASKPASS", "");
+            if let Some(token) = token {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                // Never put credentials in the URL, process arguments or Git config on disk.
+                let basic = STANDARD.encode(format!("x-access-token:{token}"));
+                command
+                    .env("GIT_CONFIG_COUNT", "1")
+                    .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraHeader")
+                    .env(
+                        "GIT_CONFIG_VALUE_0",
+                        format!("Authorization: Basic {basic}"),
+                    );
+            }
+            None
         }
         None => None,
     };
@@ -838,6 +869,60 @@ pub(crate) fn merge_base(checkout: &Path, base: &str, target: &str) -> Result<St
     Ok(String::from_utf8_lossy(&output).trim_end().into())
 }
 
+pub(crate) struct PullEntry {
+    pub file: ChangedFile,
+    pub blobs: Vec<String>,
+}
+
+// Exact renames can be detected from the tree alone. Gitlinks are commit
+// references in another repository and must never be fetched as blobs.
+pub(crate) fn pull_entries(
+    directory: &Path,
+    start: &str,
+    end: &str,
+) -> Result<Vec<PullEntry>, String> {
+    let args = [
+        "diff",
+        "--raw",
+        "--no-abbrev",
+        "--find-renames=100%",
+        "--ignore-submodules=none",
+        "-z",
+        start,
+        end,
+        "--",
+    ];
+    let records = git_with_objects(directory, &args, &[], Some(ObjectSource::PullCache(None)))?;
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    let changes = raw_records(
+        records
+            .strip_suffix(&[0])
+            .ok_or("Incomplete Git tree comparison")?,
+    )?;
+    Ok(changes
+        .into_iter()
+        .map(|record| {
+            let [old, new, before, after] = record.versions();
+            let blobs = [(old, before), (new, after)]
+                .into_iter()
+                .filter(|(mode, _)| !matches!(*mode, MISSING_MODE | GITLINK_MODE))
+                .map(|(_, id)| id.to_owned())
+                .collect();
+            PullEntry {
+                file: ChangedFile::new(
+                    record.status,
+                    record.path,
+                    record.previous_path,
+                    String::new(),
+                ),
+                blobs,
+            }
+        })
+        .collect())
+}
+
 pub(crate) fn compare_commits(
     checkout: &Path,
     start: &str,
@@ -845,9 +930,26 @@ pub(crate) fn compare_commits(
     objects: Option<ObjectSource<'_>>,
     on_paths: impl FnOnce(Vec<String>),
 ) -> Result<Vec<ChangedFile>, String> {
+    compare_available_commits(checkout, start, end, objects, &[], on_paths)
+}
+
+pub(crate) fn compare_available_commits(
+    checkout: &Path,
+    start: &str,
+    end: &str,
+    objects: Option<ObjectSource<'_>>,
+    missing: &[ChangedFile],
+    on_paths: impl FnOnce(Vec<String>),
+) -> Result<Vec<ChangedFile>, String> {
+    let exclude: Vec<_> = missing
+        .iter()
+        .flat_map(|file| std::iter::once(&file.path).chain(file.previous_path.as_ref()))
+        .map(|path| format!(":(exclude,literal){path}"))
+        .collect();
     let mut args = vec!["diff", "--patch-with-raw", "-z", "--find-renames"];
     args.extend(PATCH_OPTIONS);
     args.extend([start, end, "--"]);
+    args.extend(exclude.iter().map(String::as_str));
     let mut files = Vec::new();
     stream_patches(
         checkout,
@@ -1319,6 +1421,13 @@ struct RawRecord<'a> {
     previous_path: Option<&'a [u8]>,
 }
 
+impl<'a> RawRecord<'a> {
+    fn versions(&self) -> [&'a str; 4] {
+        let mut fields = self.header.trim_start_matches(':').split_whitespace();
+        std::array::from_fn(|_| fields.next().unwrap_or_default())
+    }
+}
+
 struct RawPatch<'a> {
     record: RawRecord<'a>,
     patch: &'a [u8],
@@ -1348,13 +1457,7 @@ impl RawPatch<'_> {
     }
 
     fn worktree_patch(self, side: PatchSide) -> Result<WorktreePatch, String> {
-        let mut fields = self
-            .record
-            .header
-            .trim_start_matches(':')
-            .split_whitespace();
-        let [old_mode, new_mode, old_id, new_id] =
-            std::array::from_fn(|_| fields.next().unwrap_or_default());
+        let [old_mode, new_mode, old_id, new_id] = self.record.versions();
         let before = version(old_mode, old_id);
         let mut after_id = new_id;
         if new_mode != MISSING_MODE && new_id.bytes().all(|byte| byte == b'0') {
@@ -1392,6 +1495,33 @@ fn version(mode: &str, object_id: &str) -> Option<PatchVersion> {
         mode: mode.into(),
         object_id: object_id.into(),
     })
+}
+
+fn raw_records(records: &[u8]) -> Result<Vec<RawRecord<'_>>, String> {
+    let invalid = "Unexpected output from Git diff";
+    let mut fields = records.split(|&byte| byte == 0);
+    let mut changes = Vec::new();
+    while let Some(header) = fields.next() {
+        let header = std::str::from_utf8(header).map_err(|_| invalid)?;
+        let status = header
+            .split_whitespace()
+            .last()
+            .and_then(|s| s.chars().next())
+            .ok_or(invalid)?;
+        let first = fields.next().ok_or(invalid)?;
+        let (previous_path, path) = if matches!(status, 'R' | 'C') {
+            (Some(first), fields.next().ok_or(invalid)?)
+        } else {
+            (None, first)
+        };
+        changes.push(RawRecord {
+            header,
+            status,
+            previous_path,
+            path,
+        });
+    }
+    Ok(changes)
 }
 
 fn stream_patches(
@@ -1432,28 +1562,7 @@ fn stream_patches(
                     break;
                 }
             }
-            let mut fields = records.split(|&byte| byte == 0);
-            let mut changes = Vec::new();
-            while let Some(header) = fields.next() {
-                let header = std::str::from_utf8(header).map_err(|_| invalid)?;
-                let status = header
-                    .split_whitespace()
-                    .last()
-                    .and_then(|s| s.chars().next())
-                    .ok_or(invalid)?;
-                let first = fields.next().ok_or(invalid)?;
-                let (previous_path, path) = if matches!(status, 'R' | 'C') {
-                    (Some(first), fields.next().ok_or(invalid)?)
-                } else {
-                    (None, first)
-                };
-                changes.push(RawRecord {
-                    header,
-                    status,
-                    previous_path,
-                    path,
-                });
-            }
+            let changes = raw_records(&records)?;
             if let Some(send) = on_paths {
                 send(
                     changes
