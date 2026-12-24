@@ -4,7 +4,7 @@ export type PullRefreshStatus = "available" | "refreshing" | null;
 
 <script lang="ts">
 /* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-import type { DiffLayout } from "./revisions.js";
+import type { DiffLayout, GitHubRemote } from "./revisions.js";
 import type { Sidebar } from "./sidebar.svelte.js";
 import type { Theme } from "./theme.js";
 import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
@@ -34,6 +34,7 @@ import {
 } from "./github.js";
 import MarkdownDocument from "./markdown-document.svelte";
 import { parseGitHubReviewPatch } from "./patch.js";
+import PullRepositoryPicker from "./pull-repository-picker.svelte";
 import ReviewFiles from "./review-files.svelte";
 import ReviewStream from "./review-stream.svelte";
 import ReviewTotals from "./review-totals.svelte";
@@ -47,10 +48,7 @@ interface Properties {
   account: GitHubAccount | null;
   connectionExpired: boolean;
   pullCatalogs: Map<string, GitHubPullCatalog>;
-  repositories: Array<{
-    name: string;
-    fullName: string;
-  }>;
+  repositories: GitHubRemote[];
   onrepository(name: string): void;
   onrefreshstatus(status: PullRefreshStatus): void;
   onsettings(): void;
@@ -845,8 +843,7 @@ export async function refresh(): Promise<void> {
 {#snippet pullPicker()}
   {#if !reviewTabs}<h2 class="m-0 border-be border-divider pb-1 text-[0.9rem]">PRs</h2>{/if}
   {#if repositories.length > 1}
-    <Picker id="pull-repository-picker" label="Pull request repository" value={project.repository.fullName.toLowerCase()}
-      groups={[{ choices: repositories.map(remote => ({ value: remote.fullName.toLowerCase(), label: remote.fullName, hint: remote.name })) }]}
+    <PullRepositoryPicker {repositories} selected={project.repository.fullName}
       disabled={writing || loadingReview || needsPrivateAccess} onselect={onrepository} />
   {/if}
   <Picker id="pull-request-picker" label="Open pull requests" value={number?.toString() ?? ""} groups={pullGroups}
@@ -1001,7 +998,7 @@ export async function refresh(): Promise<void> {
           {#key reviewKey}
             <ReviewStream {files} {order} {categories} reviewedFiles={viewed} worktree={null}
               comparison={null} {checkout} {theme} {layout} {patches} sizeChange={() => null}
-              github={{ ...scope, number: review.number, revision: review.revision,
+              github={{ ...scope, number: review.number, revision: review.revision, pageResource: review.pageResource,
                 mergeBase: review.mergeBase ?? null, headRepository: review.headRepository ?? null }}
               busy={loadingReview || outdated}
               onactivefile={index => { if (panel === "diff") selected = index; }}

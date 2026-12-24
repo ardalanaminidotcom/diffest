@@ -7,6 +7,7 @@ mod git;
 mod patches;
 mod project_icons;
 mod project_sources;
+mod pull_comparison;
 mod review_sessions;
 mod reviews;
 mod settings;
@@ -19,6 +20,7 @@ pub use file_details::{FileDetails, FileDetailsSource, FileRead, FileVersionDeta
 pub use patches::{PatchPage, PatchPages, PatchStore, PullFilePair};
 pub use project_icons::{IconFile, ProjectIcon, ProjectIcons};
 pub use project_sources::{GitHubRemote, GitHubRepository};
+pub use pull_comparison::{PullComparison, PullFile, PullRead};
 pub use review_sessions::{ReviewSession, ReviewTab, SavedReviewSessions};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
 pub use settings::GitFetchSettings;
@@ -508,80 +510,6 @@ impl Application {
         git::revisions(&checkout)
     }
 
-    pub fn prepare_pull_comparison(
-        &self,
-        checkout: &Path,
-        repository: &str,
-        number: u32,
-        revisions: [&str; 2],
-        merge_base: Option<&str>,
-        status: char,
-    ) -> Result<String, String> {
-        let checkout = self.require_registered_checkout(checkout, false)?;
-        Self::pull_comparison_start(
-            &checkout, repository, number, revisions, merge_base, status, None,
-        )
-    }
-
-    pub fn compare_pull_files(
-        &self,
-        checkout: &Path,
-        repository: &str,
-        number: u32,
-        revisions: [&str; 2],
-        merge_base: Option<&str>,
-    ) -> Result<Vec<ChangedFile>, String> {
-        let checkout = self.require_registered_checkout(checkout, false)?;
-        // The checkout is a read-only alternate. Only the indexed patch pages
-        // need to outlive this comparison, even if Git had to fetch the PR.
-        let (_storage, objects) = Self::temporary_review_objects(&checkout)?;
-        let start = Self::pull_comparison_start(
-            &checkout, repository, number, revisions, merge_base, 'M', Some(&objects),
-        )?;
-        git::compare_commits(&checkout, &start, revisions[1], Some(&objects), |_| {})
-    }
-
-    fn pull_comparison_start(
-        checkout: &Path,
-        repository: &str,
-        number: u32,
-        [base, head]: [&str; 2],
-        merge_base: Option<&str>,
-        status: char,
-        objects: Option<&git::ReviewObjects>,
-    ) -> Result<String, String> {
-        let remote = project_sources::checkout_github_remotes(
-            checkout,
-            &mut project_sources::SshAliases::default(),
-        )
-        .into_iter()
-        .find(|remote| remote.full_name.eq_ignore_ascii_case(repository))
-        .ok_or("The checkout has no remote for this pull request’s repository.")?;
-        if [base, head].into_iter().chain(merge_base).any(|sha| {
-            sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) {
-            return Err("The pull request revision is invalid.".into());
-        }
-        let before = (status != 'A').then_some(merge_base.unwrap_or(base));
-        let after = (status != 'D' || merge_base.is_none()).then_some(head);
-        let missing: Vec<_> = [before, after]
-            .into_iter()
-            .flatten()
-            .filter(|commit| git::resolve_commit_in(checkout, commit, objects).is_err())
-            .collect();
-        if !missing.is_empty() {
-            git::fetch_pull_objects(checkout, &remote.name, number, &missing, objects)?;
-        }
-        if status == 'A' {
-            // Added files only read the pinned head.
-            return Ok(base.to_owned());
-        }
-        match merge_base {
-            Some(start) => git::resolve_commit_in(checkout, start, objects),
-            None => git::merge_base(checkout, base, head, objects),
-        }
-    }
-
     pub fn switch_branch(&self, checkout: &Path, branch: &str) -> Result<Revisions, String> {
         let checkout = self.require_registered_checkout(checkout, false)?;
         git::switch_branch(&checkout, branch)?;
@@ -632,13 +560,19 @@ impl Application {
         let end = git::resolve_commit(checkout, head)?;
         let start = match mode {
             ComparisonMode::Between => base.clone(),
-            ComparisonMode::Divergence => git::merge_base(checkout, &base, &end, None)?,
+            ComparisonMode::Divergence => git::merge_base(checkout, &base, &end)?,
         };
         let end = match objects {
             Some(objects) => git::snapshot_worktree(checkout, objects)?,
             None => end,
         };
-        let files = git::compare_commits(checkout, &start, &end, objects, paths)?;
+        let files = git::compare_commits(
+            checkout,
+            &start,
+            &end,
+            objects.map(git::ObjectSource::Snapshot),
+            paths,
+        )?;
         Ok(Comparison {
             base_label: labels.0.into(),
             target_label: labels.1.into(),

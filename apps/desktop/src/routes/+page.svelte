@@ -47,6 +47,7 @@ import ProjectAddDialog from "../lib/project-add-dialog.svelte";
 import { type GitFetchSettings, ProjectFetches, fetchInterval, scheduleProjectFetch } from "../lib/project-fetch.js";
 import ProjectList from "../lib/project-list.svelte";
 import ProjectSearch from "../lib/project-search.svelte";
+import PullRepositoryPicker from "../lib/pull-repository-picker.svelte";
 import RepositoryLink, { repositoryLinkError } from "../lib/repository-link.svelte";
 import ReviewFiles from "../lib/review-files.svelte";
 import ReviewSelector from "../lib/review-selector.svelte";
@@ -63,6 +64,7 @@ import {
   type ComparisonSession,
   type ComparisonUpdate,
   type DiffLayout,
+  type GitHubRemote,
   type Project,
   type Registration,
   type ReviewSelection,
@@ -158,6 +160,7 @@ let activeCheckout = $state("");
 let activeProjectId = $state<number | null>(null);
 let githubProject = $state.raw<GitHubProject | null>(null);
 let checkoutPullReview = $state.raw<GitHubProject | null>(null);
+let choosingPullRepository = $state.raw<Project | null>(null);
 let pullReview = $state<ReturnType<typeof GitHubReview>>();
 let pullRefreshStatus = $state<PullRefreshStatus>(null);
 const mountedGitHubProject = $derived(githubProject ?? checkoutPullReview);
@@ -184,12 +187,6 @@ const githubConnection = new GitHubConnection(() => {
 });
 
 const checkoutProjects = $derived(projects.filter(project => !isGitHubOnlyProject(project)));
-/* eslint-disable @stylistic/key-spacing -- Type annotations follow type-annotation-spacing. */
-interface GitHubRemote {
-  name: string;
-  fullName: string;
-}
-/* eslint-enable @stylistic/key-spacing */
 
 function githubRemotes(project: Project): GitHubRemote[] {
   if (project.githubRemotes?.length) return project.githubRemotes;
@@ -1423,7 +1420,7 @@ function closeGitHubProject(): void {
 }
 
 async function showCheckoutPulls(project: Project, requestedName?: string): Promise<void> {
-  const remotes = githubRemotes(project);
+  const remotes = pullRepositories(project);
   const primary = remotes[0];
   if (!primary) return;
 
@@ -1437,13 +1434,18 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
 
   const account = githubConnection.account;
   let fullName = (remembered ?? primary).fullName.toLowerCase();
-  const upstream = remotes.find(remote => remote.name === "upstream");
-  if (!remembered && upstream && upstream.fullName.toLowerCase() !== fullName) {
-    const parent = await invoke<string | null>("github_repository_parent", {
+  if (!remembered && remotes.length > 1) {
+    const upstream = remotes.length === 2 && remotes.find(remote => remote.name === "upstream");
+    const parent = upstream && await invoke<string | null>("github_repository_parent", {
       fullName,
       accountId: account?.id ?? null,
     }).catch(() => null);
-    if (parent?.toLowerCase() === upstream.fullName.toLowerCase()) fullName = upstream.fullName.toLowerCase();
+    if (githubConnection.account !== account || activeProjectId !== project.id) return;
+    if (!upstream || !parent || parent.toLowerCase() !== upstream.fullName.toLowerCase()) {
+      choosingPullRepository = project;
+      return;
+    }
+    fullName = upstream.fullName.toLowerCase();
   }
 
   try {
@@ -1461,6 +1463,10 @@ async function showCheckoutPulls(project: Project, requestedName?: string): Prom
     });
   } catch (error_) {
     if (githubConnection.account !== account || activeProjectId !== project.id) return;
+    if (remotes.length > 1 && !requestedName) {
+      choosingPullRepository = project;
+      return;
+    }
     if (!account && githubPublicRepositoryMissing(error_)) {
       openSettings("github");
       return;
@@ -1762,7 +1768,8 @@ async function addGitHubProject(
     saveActiveReview();
     await selectLocalProject(project);
   }
-  if (githubProject?.projectId === project.id && number === null) return;
+  if (githubProject?.projectId === project.id && githubProject.repository.id === repository.id
+    && number === null) return;
 
   showGitHubProject({
     projectId: project.id,
@@ -2293,6 +2300,21 @@ function stageWorktreePatch(patch: WorktreePatch): void {
   </section>
   </main>
 </div>
+{#if choosingPullRepository}
+  {@const project = choosingPullRepository}
+  <dialog aria-labelledby="pull-repository-title" {@attach dialog => dialog.showModal()}
+    onclose={() => { choosingPullRepository = null; }}
+    class="m-auto box-border w-[27rem] max-w-[calc(100%-2rem)] rounded-2xl border border-divider bg-surface p-6 text-foreground backdrop:bg-black/25 backdrop:backdrop-blur-sm">
+    <h2 id="pull-repository-title" class="m-0 mb-2 text-[17px] tracking-tight">Choose a repository for pull requests</h2>
+    <PullRepositoryPicker repositories={pullRepositories(project)} disabled={busy} onselect={name => {
+      void run(() => showCheckoutPulls(project, name));
+      choosingPullRepository = null;
+    }} />
+    <div class="mt-2 flex justify-end">
+      <Button onclick={() => { choosingPullRepository = null; }}>Cancel</Button>
+    </div>
+  </dialog>
+{/if}
 {#if showShortcuts}
   <dialog aria-label="Keyboard shortcuts" bind:this={shortcutDialog} onclose={() => { showShortcuts = false; }}
     class="m-auto w-80 rounded-2xl border border-divider bg-surface p-6 text-foreground backdrop:bg-black/25 backdrop:backdrop-blur-sm">

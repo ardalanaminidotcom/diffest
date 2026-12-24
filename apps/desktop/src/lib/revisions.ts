@@ -220,6 +220,7 @@ export type {
   ComparisonSession,
   ComparisonUpdate,
   DiffLayout,
+  GitHubRemote,
   LongLine,
   PatchPage,
   Project,

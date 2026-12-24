@@ -1,42 +1,26 @@
-use super::{
-    API, GitHub, GitHubError, Repository, Result, Revision, UNEXPECTED_RESPONSE, checked, send,
-};
+use super::{API, GitHub, GitHubError, Repository, Result, Revision, checked, commit_id, send};
 use crate::image_viewer::{ImageViewers, show_image_viewer};
-use diffest_core::{Application, FileDetails, FileDetailsSource, FileRead, FileVersionDetails};
+use diffest_core::{Application, FileDetails, FileRead, FileVersionDetails, PullRead};
 use reqwest::{Url, header::LOCATION};
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{Manager, State, Webview, WebviewWindow};
 
 const FILE_UNAVAILABLE: &str = "Diff unavailable from GitHub";
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullFileSource {
     account_id: Option<u64>,
+    page_resource: Option<tauri::ResourceId>,
     repository: Repository,
-    number: u32,
     revision: Revision,
     merge_base: Option<String>,
     head_repository: Option<Repository>,
     path: String,
     previous_path: Option<String>,
     status: char,
-}
-
-#[derive(Deserialize)]
-struct Commit {
-    sha: String,
-}
-
-#[derive(Deserialize)]
-struct Compare {
-    merge_base_commit: Commit,
-}
-
-fn commit_id(sha: &str) -> bool {
-    sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn valid_path(path: &str) -> bool {
@@ -71,31 +55,6 @@ impl PullFileSource {
 }
 
 impl GitHub {
-    pub(super) async fn comparison_base(
-        &self,
-        repository: &Repository,
-        revision: &Revision,
-        token: Option<&str>,
-    ) -> Result<String> {
-        if !commit_id(&revision.base) || !commit_id(&revision.head) {
-            return Err(GitHubError::new(UNEXPECTED_RESPONSE));
-        }
-        let path = format!(
-            "/repos/{}/compare/{}...{}",
-            repository.full_name, revision.base, revision.head
-        );
-        let comparison: Compare = self
-            .json(
-                self.rest_get(&path, token).query(&[("per_page", 1)]),
-                FILE_UNAVAILABLE,
-            )
-            .await?;
-        let sha = comparison.merge_base_commit.sha;
-        commit_id(&sha)
-            .then_some(sha)
-            .ok_or_else(|| GitHubError::new(UNEXPECTED_RESPONSE))
-    }
-
     async fn file_response(
         &self,
         repository: &Repository,
@@ -156,7 +115,10 @@ impl GitHub {
         let mut response = self
             .file_response(repository, token, revision, path)
             .await?;
-        if response.content_length().is_some_and(|size| size > *remaining) {
+        if response
+            .content_length()
+            .is_some_and(|size| size > *remaining)
+        {
             *remaining = 0;
             return Err(GitHubError::new(FILE_UNAVAILABLE));
         }
@@ -215,7 +177,7 @@ impl GitHub {
 
     async fn remote_file_details(
         &self,
-        source: &mut PullFileSource,
+        source: &PullFileSource,
         read: FileRead,
     ) -> Result<FileDetails> {
         let repository = &source.repository;
@@ -234,18 +196,12 @@ impl GitHub {
         let before = if source.status == 'A' {
             None
         } else {
-            let start = match &source.merge_base {
-                Some(start) => start.clone(),
-                None => {
-                    let start = self
-                        .comparison_base(repository, &source.revision, token)
-                        .await?;
-                    source.merge_base = Some(start.clone());
-                    start
-                }
-            };
+            let start = source
+                .merge_base
+                .as_deref()
+                .ok_or_else(|| GitHubError::new(FILE_UNAVAILABLE))?;
             Some(
-                self.pull_file_version(repository, token, &start, source.before_path(), read)
+                self.pull_file_version(repository, token, start, source.before_path(), read)
                     .await?,
             )
         };
@@ -274,58 +230,68 @@ impl GitHub {
 
 async fn file_details(
     github: &GitHub,
-    app: AppHandle,
+    webview: Webview,
     checkout: PathBuf,
-    mut source: PullFileSource,
+    source: PullFileSource,
     read: FileRead,
 ) -> Result<FileDetails> {
     source.validate()?;
-    match github.remote_file_details(&mut source, read).await {
-        Ok(details) => Ok(details),
-        Err(error) if checkout.as_os_str().is_empty() => Err(error),
-        Err(error) => tauri::async_runtime::spawn_blocking(move || {
-            let app = app.state::<Application>();
-            let start = app.prepare_pull_comparison(
-                &checkout,
-                &source.repository.full_name,
-                source.number,
-                [&source.revision.base, &source.revision.head],
-                source.merge_base.as_deref(),
-                source.status,
-            )?;
-            let details = app.read_file_versions(
-                &checkout,
-                FileDetailsSource::Comparison {
-                    start,
-                    end: source.revision.head,
-                    path: source.path,
-                    previous_path: source.previous_path,
-                    path_bytes: None,
-                    previous_path_bytes: None,
-                    status: source.status,
-                },
-                read,
-            )?;
-            if [&details.before, &details.after]
-                .into_iter()
-                .flatten()
-                .any(|version| version.byte_size.is_none() && version.format != Some("Submodule"))
+    if !checkout.as_os_str().is_empty() && (source.merge_base.is_some() || source.status == 'A') {
+        if !source.repository.public {
+            github
+                .review_session(source.account_id, &source.repository)
+                .await?;
+        }
+        let resource = source
+            .page_resource
+            .and_then(|id| webview.resources_table().get::<super::PullPages>(id).ok());
+        let local = source.clone();
+        let details = tauri::async_runtime::spawn_blocking(move || {
+            if let Some(comparison) = resource
+                .as_ref()
+                .and_then(|pages| pages.comparison.as_ref())
+                && comparison.matches(
+                    &checkout,
+                    &local.repository.full_name,
+                    local.merge_base.as_deref(),
+                    &local.revision.head,
+                )
             {
-                return Err("The file versions are unavailable in the checkout.".to_owned());
+                return comparison.file_versions(
+                    &local.path,
+                    local.previous_path.as_deref(),
+                    local.status,
+                    read,
+                );
             }
-            Ok(details)
+            let comparison = webview.state::<Application>().prepare_pull_comparison(
+                &checkout,
+                &local.repository.full_name,
+                [&local.revision.base, &local.revision.head],
+                local.merge_base.as_deref(),
+                PullRead::File {
+                    status: local.status,
+                },
+            )?;
+            comparison.file_versions(
+                &local.path,
+                local.previous_path.as_deref(),
+                local.status,
+                read,
+            )
         })
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .ok_or(error),
+        .await;
+        if let Ok(Ok(details)) = details {
+            return Ok(details);
+        }
     }
+    github.remote_file_details(&source, read).await
 }
 
 #[tauri::command]
 pub async fn github_read_file(
     github: State<'_, GitHub>,
-    app: AppHandle,
+    webview: Webview,
     checkout: PathBuf,
     source: PullFileSource,
     text: bool,
@@ -335,7 +301,7 @@ pub async fn github_read_file(
     } else {
         FileRead::Preview
     };
-    file_details(&github, app, checkout, source, read).await
+    file_details(&github, webview, checkout, source, read).await
 }
 
 #[tauri::command]
@@ -352,7 +318,7 @@ pub async fn github_open_image_viewer(
     }
     let details = file_details(
         &github,
-        window.app_handle().clone(),
+        window.as_ref().clone(),
         checkout,
         source,
         FileRead::Preview,

@@ -71,6 +71,7 @@ interface Properties {
   checkout: string;
   comparison: Comparison | null;
   github?: GitHubFileReview | undefined;
+  contextUnavailable?: boolean;
   binary: boolean;
   diffLayout: DiffLayout;
   imageLayoutOverride?: ImageLayout | undefined;
@@ -87,7 +88,7 @@ interface Properties {
 
 const {
   entry, position, headerLayout, inlineImageTools, host, slots, readPreview, checkout, comparison, github, binary,
-  sizeChange, modes, busy, onpreview, ontoggle, onreview, onstage, diffLayout, imageLayoutOverride,
+  contextUnavailable, sizeChange, modes, busy, onpreview, ontoggle, onreview, onstage, diffLayout, imageLayoutOverride,
   theme, onimagelayout,
 }: Properties = $props();
 const { index, file, patch, category, reviewed, collapsed } = $derived(entry);
@@ -257,6 +258,7 @@ function portal(node: HTMLElement, target: HTMLElement): { destroy(): void; } {
     {/if}
     {#if inlineImageTools}{@render imageTools()}{/if}
     {#if detailsError}<p class="m-0 text-removed-ink" role="alert">{detailsError}</p>{/if}
+    {#if contextUnavailable}<span class="min-w-0 truncate text-muted" title="Full file context unavailable" role="status">Full file context unavailable</span>{/if}
     {#snippet badge(text: string)}
       <span title={text} class={["truncate rounded-[5px] border border-divider text-[0.75rem]",
         compactActions ? "px-[3px]" : "px-[0.38rem] py-[0.15rem]"]}>{text}</span>

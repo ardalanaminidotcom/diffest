@@ -55,11 +55,17 @@ pub(crate) struct ReviewObjects {
     pub alternate: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ObjectSource<'a> {
+    Snapshot(&'a ReviewObjects),
+    Pull(Option<&'a ReviewObjects>),
+}
+
 pub(crate) fn git_with_objects(
     checkout: &Path,
     args: &[&str],
     paths: &[&OsStr],
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<Vec<u8>, String> {
     git_with_storage(checkout, args, paths, None, objects).map(|(output, _)| output)
 }
@@ -76,7 +82,7 @@ fn git_with_storage(
     args: &[&str],
     paths: &[&OsStr],
     index: Option<&Path>,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     // Review patches use the streaming reader below. Do not truncate path lists
     // or the index records needed to verify a staging operation.
@@ -124,7 +130,7 @@ fn run_git<T>(
     args: &[&str],
     paths: &[&OsStr],
     index: Option<&Path>,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
     read: impl FnOnce(ChildStdout) -> Result<T, String>,
     failure_output: fn(&T) -> &[u8],
 ) -> Result<(T, Vec<u8>), String> {
@@ -167,7 +173,18 @@ fn run_git<T>(
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    if let Some(objects) = objects {
+    let storage = match objects {
+        Some(ObjectSource::Snapshot(objects)) => Some(objects),
+        Some(ObjectSource::Pull(objects)) => {
+            // Local replacements must never change the contents of a GitHub object.
+            command
+                .env("GIT_NO_REPLACE_OBJECTS", "1")
+                .env("GIT_NO_LAZY_FETCH", "1");
+            objects
+        }
+        None => None,
+    };
+    if let Some(objects) = storage {
         command
             .env("GIT_OBJECT_DIRECTORY", &objects.directory)
             .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects.alternate);
@@ -380,19 +397,31 @@ fn noninteractive_fetch_options(checkout: &Path) -> Vec<&'static str> {
     options
 }
 
+pub(crate) fn has_pull_commit(checkout: &Path, sha: &str, objects: Option<&ReviewObjects>) -> bool {
+    git_with_objects(
+        checkout,
+        &["cat-file", "-t", sha],
+        &[],
+        Some(ObjectSource::Pull(objects)),
+    )
+    .is_ok_and(|kind| kind == b"commit\n")
+}
+
 pub(crate) fn fetch_pull_objects(
     checkout: &Path,
     remote: &str,
     number: u32,
     commits: &[&str],
-    objects: Option<&ReviewObjects>,
+    objects: &ReviewObjects,
 ) -> Result<(), String> {
     check_transport_config(checkout)?;
     let mut args = noninteractive_fetch_options(checkout);
-    without_hooks(checkout, objects, |run| {
+    without_hooks(checkout, Some(ObjectSource::Pull(Some(objects))), |run| {
         args.extend_from_slice(&[
             "fetch",
             "--no-tags",
+            "--no-prune",
+            "--no-prune-tags",
             "--no-write-fetch-head",
             "--no-recurse-submodules",
             "--no-auto-maintenance",
@@ -407,16 +436,21 @@ pub(crate) fn fetch_pull_objects(
             let missing: Vec<_> = commits
                 .iter()
                 .copied()
-                .filter(|commit| resolve_commit_in(checkout, commit, objects).is_err())
+                .filter(|commit| !has_pull_commit(checkout, commit, Some(objects)))
                 .collect();
             if !missing.is_empty() {
                 fetch(&missing)?;
             }
         }
         // A moved PR ref must never substitute for the pinned commits.
-        commits
+        if commits
             .iter()
-            .try_for_each(|commit| resolve_commit_in(checkout, commit, objects).map(|_| ()))
+            .all(|commit| has_pull_commit(checkout, commit, Some(objects)))
+        {
+            Ok(())
+        } else {
+            Err("The requested pull request commits are unavailable.".into())
+        }
     })
 }
 
@@ -444,7 +478,7 @@ type GitRunner<'a> = dyn Fn(&[&str]) -> Result<Vec<u8>, String> + 'a;
 
 fn without_hooks<T>(
     checkout: &Path,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
     operation: impl FnOnce(&GitRunner<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
     let scratch =
@@ -750,15 +784,7 @@ pub(crate) fn worktree_head(checkout: &Path) -> (Option<String>, Option<String>)
 }
 
 pub(crate) fn resolve_commit(checkout: &Path, revision: &str) -> Result<String, String> {
-    resolve_commit_in(checkout, revision, None)
-}
-
-pub(crate) fn resolve_commit_in(
-    checkout: &Path,
-    revision: &str,
-    objects: Option<&ReviewObjects>,
-) -> Result<String, String> {
-    let output = git_with_objects(
+    let output = git(
         checkout,
         &[
             "rev-parse",
@@ -766,8 +792,6 @@ pub(crate) fn resolve_commit_in(
             "--end-of-options",
             &format!("{revision}^{{commit}}"),
         ],
-        &[],
-        objects,
     )
     .map_err(|error| format!("Cannot resolve revision {revision:?}: {error}"))?;
     Ok(String::from_utf8_lossy(&output).trim_end().into())
@@ -776,7 +800,7 @@ pub(crate) fn resolve_commit_in(
 pub(crate) fn resolve_tree(
     checkout: &Path,
     revision: &str,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
 ) -> Result<String, String> {
     let output = git_with_objects(
         checkout,
@@ -808,13 +832,8 @@ pub(crate) fn commit_base(checkout: &Path, commit: &str) -> Result<String, Strin
     Ok(String::from_utf8_lossy(&empty).trim_end().to_owned())
 }
 
-pub(crate) fn merge_base(
-    checkout: &Path,
-    base: &str,
-    target: &str,
-    objects: Option<&ReviewObjects>,
-) -> Result<String, String> {
-    let output = git_with_objects(checkout, &["merge-base", base, target], &[], objects)
+pub(crate) fn merge_base(checkout: &Path, base: &str, target: &str) -> Result<String, String> {
+    let output = git(checkout, &["merge-base", base, target])
         .map_err(|error| format!("Cannot find a common ancestor: {error}"))?;
     Ok(String::from_utf8_lossy(&output).trim_end().into())
 }
@@ -823,7 +842,7 @@ pub(crate) fn compare_commits(
     checkout: &Path,
     start: &str,
     end: &str,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
     on_paths: impl FnOnce(Vec<String>),
 ) -> Result<Vec<ChangedFile>, String> {
     let mut args = vec!["diff", "--patch-with-raw", "-z", "--find-renames"];
@@ -872,7 +891,7 @@ pub(crate) fn store_worktree_blob(
         checkout,
         &["hash-object", "-w", "--"],
         &[path],
-        Some(objects),
+        Some(ObjectSource::Snapshot(objects)),
     )?;
     Ok(String::from_utf8_lossy(&output).trim_end().into())
 }
@@ -895,7 +914,7 @@ pub(crate) fn snapshot_worktree(
             &["-c", &hooks, "read-tree", "HEAD"],
             &[],
             Some(&candidate),
-            Some(objects),
+            Some(ObjectSource::Snapshot(objects)),
         )?;
     }
     git_with_storage(
@@ -903,14 +922,14 @@ pub(crate) fn snapshot_worktree(
         &["-c", &hooks, "add", "--all", "--"],
         &[],
         Some(&candidate),
-        Some(objects),
+        Some(ObjectSource::Snapshot(objects)),
     )?;
     let (tree, _) = git_with_storage(
         checkout,
         &["-c", &hooks, "write-tree"],
         &[],
         Some(&candidate),
-        Some(objects),
+        Some(ObjectSource::Snapshot(objects)),
     )?;
     Ok(String::from_utf8_lossy(&tree).trim_end().into())
 }
@@ -1380,7 +1399,7 @@ fn stream_patches(
     args: &[&str],
     paths: &[&OsStr],
     index: Option<&Path>,
-    objects: Option<&ReviewObjects>,
+    objects: Option<ObjectSource<'_>>,
     store: &mut PatchStore,
     on_paths: Option<impl FnOnce(Vec<String>)>,
     mut emit: impl FnMut(RawPatch<'_>) -> Result<(), String>,
@@ -1494,8 +1513,9 @@ mod tests {
         let url = remote.path().to_str().unwrap();
         git(path, &["remote", "add", "origin", url]).unwrap();
         let (storage, objects) = crate::Application::temporary_review_objects(path).unwrap();
-        super::fetch_pull_objects(path, "origin", 42, &[&base, &head], Some(&objects)).unwrap();
-        let files = super::compare_commits(path, &base, &head, Some(&objects), |_| {}).unwrap();
+        super::fetch_pull_objects(path, "origin", 42, &[&base, &head], &objects).unwrap();
+        let source = super::ObjectSource::Pull(Some(&objects));
+        let files = super::compare_commits(path, &base, &head, Some(source), |_| {}).unwrap();
         storage.close().unwrap();
         assert!(super::resolve_commit(path, &head).is_err());
         assert!(super::resolve_commit(path, &base).is_err());
