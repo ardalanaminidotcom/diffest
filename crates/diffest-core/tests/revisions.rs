@@ -2795,9 +2795,9 @@ esac
     assert!(open(missing, Some(42)).is_err());
     let comparison = open(&head, Some(42)).unwrap();
     assert!(comparison.has_fetched_objects());
-    assert!(comparison.matches(&checkout, "acme/widgets", Some(&base), &head));
-    assert!(!comparison.matches(&checkout, "fork/widgets", Some(&base), &head));
-    assert!(!comparison.matches(&checkout, "acme/widgets", Some(&base), missing));
+    assert!(comparison.matches(Some(&checkout), "acme/widgets", Some(&base), &head));
+    assert!(!comparison.matches(Some(&checkout), "fork/widgets", Some(&base), &head));
+    assert!(!comparison.matches(Some(&checkout), "acme/widgets", Some(&base), missing));
     let versions = comparison
         .file_versions("notes.txt", None, 'M', FileRead::DiffText)
         .unwrap();
@@ -2975,7 +2975,13 @@ fn github_only_fixture(name: &str) -> Option<PathBuf> {
 
     const FIXTURE: &str = "DIFFEST_TEST_GITHUB_REMOTE";
     if let Some(root) = env::var_os(FIXTURE) {
-        return Some(PathBuf::from(root));
+        let upstream = init_project(Path::new(&root));
+        git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
+        git(
+            &upstream,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        return Some(upstream);
     }
     // Only the child uses this transport. Git still negotiates packs with a
     // real upload-pack, including the case where the PR ref has moved.
@@ -3015,17 +3021,11 @@ exec git upload-pack "$DIFFEST_TEST_GITHUB_REMOTE/project"
 #[cfg(unix)]
 #[test]
 fn github_only_review_retains_the_exact_blobs_across_a_force_push() {
-    let Some(root) =
+    let Some(upstream) =
         github_only_fixture("github_only_review_retains_the_exact_blobs_across_a_force_push")
     else {
         return;
     };
-    let upstream = init_project(&root);
-    git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
-    git(
-        &upstream,
-        &["config", "uploadpack.allowAnySHA1InWant", "true"],
-    );
     fs::write(upstream.join("notes.txt"), "shared\nold\n").unwrap();
     git(&upstream, &["add", "."]);
     git(&upstream, &["commit", "-m", "Shared baseline"]);
@@ -3089,17 +3089,11 @@ fn github_only_review_retains_the_exact_blobs_across_a_force_push() {
 #[cfg(unix)]
 #[test]
 fn github_only_recovers_a_large_review_from_changed_blobs_and_gitlinks() {
-    let Some(root) =
+    let Some(upstream) =
         github_only_fixture("github_only_recovers_a_large_review_from_changed_blobs_and_gitlinks")
     else {
         return;
     };
-    let upstream = init_project(&root);
-    git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
-    git(
-        &upstream,
-        &["config", "uploadpack.allowAnySHA1InWant", "true"],
-    );
     fs::write(upstream.join("unchanged"), "not part of this review").unwrap();
     fs::write(upstream.join("old.png"), b"\x89PNG\0").unwrap();
     fs::write(upstream.join("link"), "original\n").unwrap();
@@ -3162,7 +3156,12 @@ fn github_only_recovers_a_large_review_from_changed_blobs_and_gitlinks() {
     )
     .unwrap();
     assert_eq!(paths.len(), 3008);
-    assert!(paths.iter().any(|path| path == "z-2999"));
+    assert!(paths.iter().any(|file| file.path == "z-2999"));
+    assert!(
+        paths
+            .iter()
+            .any(|file| file.path == "new.png" && file.previous_path.as_deref() == Some("old.png"))
+    );
     let mut files = vec![diffest_core::PullFile {
         unavailable: false,
         path: "big".into(),
@@ -3210,30 +3209,30 @@ fn github_only_recovers_a_large_review_from_changed_blobs_and_gitlinks() {
 #[cfg(unix)]
 #[test]
 fn github_only_recovers_other_files_when_one_blob_is_unavailable() {
-    let Some(root) =
+    let Some(upstream) =
         github_only_fixture("github_only_recovers_other_files_when_one_blob_is_unavailable")
     else {
         return;
     };
-    let upstream = init_project(&root);
-    git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
-    git(
-        &upstream,
-        &["config", "uploadpack.allowAnySHA1InWant", "true"],
-    );
-    git(
-        &upstream,
-        &["commit", "--allow-empty", "-m", "Shared baseline"],
-    );
+    fs::write(upstream.join("old.txt"), "shared original line\nold\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
     let base = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["mv", "old.txt", "new.txt"]);
+    fs::write(upstream.join("new.txt"), "shared original line\nfirst\n").unwrap();
     fs::write(upstream.join("available.txt"), "all the lines\n").unwrap();
     fs::write(upstream.join("missing.txt"), "unavailable\n").unwrap();
     git(&upstream, &["add", "."]);
-    git(&upstream, &["commit", "-m", "Two additions"]);
+    git(
+        &upstream,
+        &["commit", "-m", "Two additions and an edited rename"],
+    );
     let head = git(&upstream, &["rev-parse", "HEAD"]);
-    let blob = git(&upstream, &["rev-parse", "HEAD:missing.txt"]);
-    let objects = upstream.join(".git/objects");
-    fs::remove_file(objects.join(&blob[..2]).join(&blob[2..])).unwrap();
+    for spec in ["HEAD:missing.txt", "HEAD:new.txt"] {
+        let blob = git(&upstream, &["rev-parse", spec]);
+        let objects = upstream.join(".git/objects");
+        fs::remove_file(objects.join(&blob[..2]).join(&blob[2..])).unwrap();
+    }
 
     let comparison = diffest_core::PullComparison::fetch(
         "acme/widgets",
@@ -3245,8 +3244,26 @@ fn github_only_recovers_other_files_when_one_blob_is_unavailable() {
         |_| {},
     )
     .unwrap();
-    let mut files = Vec::new();
-    comparison.recover_files(&mut files, 2).unwrap();
+    let mut files = vec![diffest_core::PullFile {
+        path: "new.txt".into(),
+        previous_path: Some("old.txt".into()),
+        status: 'R',
+        additions: 1,
+        deletions: 1,
+        patch: "@@ -1,2 +1,2 @@\n shared original line\n-old\n+fir".into(),
+        pages: None,
+        unavailable: false,
+    }];
+    comparison.recover_files(&mut files, 3).unwrap();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[0].previous_path.as_deref(), Some("old.txt"));
+    assert!(files[0].needs_patch());
+    assert!(files[0].patch.ends_with("+fir"));
+    files[0].recover_patch(
+        "@@ -1,2 +1,2 @@\n shared original line\n-old\n+first\n".into(),
+        None,
+    );
+    assert!(!files[0].needs_patch());
     let good = files
         .iter()
         .find(|file| file.path == "available.txt")

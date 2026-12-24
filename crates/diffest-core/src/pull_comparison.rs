@@ -5,11 +5,11 @@ use crate::{
 use serde::Serialize;
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullFile {
     pub path: String,
@@ -53,17 +53,31 @@ impl PullFile {
 
     pub fn recover_patch(&mut self, patch: String, pages: Option<PatchPages>) {
         let counts = changed_lines(&patch, pages.as_ref());
-        if self.unavailable && (counts != (0, 0) || patch.contains("Binary files ")) {
-            (self.additions, self.deletions) = counts;
-            self.unavailable = false;
-        }
-        if !self.unavailable
-            && counts == (self.additions, self.deletions)
+        let unknown_counts = self.unavailable && (self.additions, self.deletions) == (0, 0);
+        if (counts == (self.additions, self.deletions) || unknown_counts)
+            && (counts != (0, 0) || patch.contains("Binary files "))
             && self.matches_patch(&patch, pages.as_ref())
         {
+            (self.additions, self.deletions) = counts;
+            self.unavailable = false;
             self.patch = patch;
             self.pages = pages;
         }
+    }
+
+    // GitHub drops the final newline. If a changed line is the last thing we
+    // have, its count alone cannot prove the patch wasn't cut mid-line.
+    fn ends_in_change(&self) -> bool {
+        let last = self
+            .pages
+            .as_ref()
+            .and_then(|pages| pages.read(pages.rows.len().checked_sub(1)?).ok());
+        let text = last
+            .as_ref()
+            .map_or(self.patch.as_str(), |page| page.text.as_str());
+        text.lines()
+            .next_back()
+            .is_some_and(|line| line.starts_with(['+', '-']))
     }
 
     // GitHub may omit the end of a patch. Read at most one API patch and
@@ -117,12 +131,29 @@ impl PullFile {
         remaining.is_empty()
     }
 
-    pub fn same_change(&self, other: &Self) -> bool {
+    fn same_entry(&self, other: &Self) -> bool {
         self.path == other.path
             && self.previous_path == other.previous_path
-            && self.status == other.status
+            && (self.status == other.status || (self.status == 'M' && other.status == 'T'))
+    }
+
+    pub fn same_change(&self, other: &Self) -> bool {
+        self.same_entry(other)
             && self.additions == other.additions
             && self.deletions == other.deletions
+    }
+
+    fn pending(entry: &ChangedFile) -> Self {
+        Self {
+            path: entry.path.clone(),
+            previous_path: entry.previous_path.clone(),
+            status: entry.status,
+            patch: String::new(),
+            pages: None,
+            additions: 0,
+            deletions: 0,
+            unavailable: true,
+        }
     }
 
     fn from_git(file: ChangedFile) -> Self {
@@ -167,17 +198,6 @@ enum PullStorage {
     Cache(tempfile::TempDir),
 }
 
-fn validate_revisions(base: &str, head: &str, merge_base: Option<&str>) -> Result<(), String> {
-    if [base, head]
-        .into_iter()
-        .chain(merge_base)
-        .any(|sha| sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    {
-        return Err("The pull request revision is invalid.".into());
-    }
-    Ok(())
-}
-
 impl Application {
     pub fn prepare_pull_comparison(
         &self,
@@ -195,17 +215,15 @@ impl Application {
         .into_iter()
         .find(|remote| remote.full_name.eq_ignore_ascii_case(repository))
         .ok_or("The checkout has no remote for this pull request’s repository.")?;
-        validate_revisions(base, head, merge_base)?;
-        let mut comparison = PullComparison {
-            missing: Vec::new(),
-            storage: PullStorage::Checkout {
+        let mut comparison = PullComparison::new(
+            PullStorage::Checkout {
                 path: checkout.clone(),
                 fetched: None,
             },
-            repository: repository.to_owned(),
-            start: merge_base.unwrap_or(base).to_owned(),
-            head: head.to_owned(),
-        };
+            repository,
+            [base, head],
+            merge_base,
+        )?;
         match read {
             PullRead::Open { fetch, commits } => {
                 let missing: Vec<_> = [comparison.start.as_str(), head]
@@ -242,6 +260,28 @@ impl Application {
 }
 
 impl PullComparison {
+    fn new(
+        storage: PullStorage,
+        repository: &str,
+        [base, head]: [&str; 2],
+        merge_base: Option<&str>,
+    ) -> Result<Self, String> {
+        if [base, head]
+            .into_iter()
+            .chain(merge_base)
+            .any(|sha| sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return Err("The pull request revision is invalid.".into());
+        }
+        Ok(Self {
+            storage,
+            missing: Vec::new(),
+            repository: repository.to_owned(),
+            start: merge_base.unwrap_or(base).to_owned(),
+            head: head.to_owned(),
+        })
+    }
+
     pub fn fetch(
         repository: &str,
         number: u32,
@@ -249,20 +289,18 @@ impl PullComparison {
         merge_base: Option<&str>,
         commits: usize,
         token: Option<&str>,
-        on_paths: impl FnOnce(Vec<String>),
+        on_paths: impl FnOnce(Vec<PullFile>),
     ) -> Result<Self, String> {
-        validate_revisions(base, head, merge_base)?;
         if !project_sources::valid_full_name(repository) {
             return Err("The GitHub repository name is invalid.".into());
         }
         let cache = crate::patches::review_directory().map_err(|error| error.to_string())?;
-        let mut comparison = Self {
-            missing: Vec::new(),
-            storage: PullStorage::Cache(cache),
-            repository: repository.to_owned(),
-            start: merge_base.unwrap_or(base).to_owned(),
-            head: head.to_owned(),
-        };
+        let mut comparison = Self::new(
+            PullStorage::Cache(cache),
+            repository,
+            [base, head],
+            merge_base,
+        )?;
         comparison.git(&["init", "--bare", "--template=", "--object-format=sha1"])?;
         // The normal case only needs the two endpoint trees. If GitHub
         // couldn't establish the baseline, get the commit graph first.
@@ -293,7 +331,7 @@ impl PullComparison {
         on_paths(
             entries
                 .iter()
-                .map(|entry| entry.file.path.clone())
+                .map(|entry| PullFile::pending(&entry.file))
                 .collect(),
         );
         let blobs: BTreeSet<_> = entries
@@ -394,14 +432,14 @@ impl PullComparison {
 
     pub fn matches(
         &self,
-        checkout: &Path,
+        checkout: Option<&Path>,
         repository: &str,
         start: Option<&str>,
         head: &str,
     ) -> bool {
         let same_source = match &self.storage {
-            PullStorage::Checkout { path, .. } => path == checkout,
-            PullStorage::Cache(_) => checkout.as_os_str().is_empty(),
+            PullStorage::Checkout { path, .. } => Some(path.as_path()) == checkout,
+            PullStorage::Cache(_) => checkout.is_none(),
         };
         same_source
             && self.repository.eq_ignore_ascii_case(repository)
@@ -414,7 +452,7 @@ impl PullComparison {
     }
 
     pub fn files(&self) -> Result<Vec<ChangedFile>, String> {
-        git::compare_available_commits(
+        git::compare_commits(
             self.directory(),
             &self.start,
             &self.head,
@@ -429,77 +467,54 @@ impl PullComparison {
     pub fn recover_files(&self, files: &mut Vec<PullFile>, expected: usize) -> Result<(), String> {
         let local = self.files()?;
         let mismatch = "The Git comparison does not match the pull request.";
-        if local.len() + self.missing.len() != expected
-            || local
-                .iter()
-                .any(|file| file.path_bytes.is_some() || file.previous_path_bytes.is_some())
+        if local
+            .iter()
+            .chain(&self.missing)
+            .any(|file| file.path_bytes.is_some() || file.previous_path_bytes.is_some())
         {
             return Err(mismatch.into());
         }
-        let known: HashMap<_, _> = files
-            .iter()
-            .enumerate()
-            .map(|(index, file)| (file.path.as_str(), index))
+        let mut changes: BTreeMap<_, _> = local
+            .into_iter()
+            .map(PullFile::from_git)
+            .chain(self.missing.iter().map(PullFile::pending))
+            .map(|file| (file.path.clone(), file))
             .collect();
-        let mut recovered = Vec::new();
-        let mut matched = 0;
-        for file in local {
-            let file = PullFile::from_git(file);
-            let index = known.get(file.path.as_str()).copied();
-            if let Some(index) = index {
-                let original = &files[index];
-                // Git renders a type change as two patches. GitHub reports
-                // the same path as one modified file.
-                let type_change = file.status == 'T'
-                    && original.status == 'M'
-                    && original.previous_path.is_none()
-                    && original.additions == file.additions
-                    && original.deletions == file.deletions;
-                if !type_change
-                    && (!original.same_change(&file)
-                        || !original.matches_patch(&file.patch, file.pages.as_ref()))
-                {
+        let mut recovered = Vec::with_capacity(changes.len());
+        for original in files.iter() {
+            let mut file = changes.remove(&original.path).ok_or(mismatch)?;
+            // Without both blobs Git cannot score a rename with edits. Use
+            // the PR's pairing only if both paths match the pinned trees.
+            if original.status == 'R' && file.status == 'A' {
+                let previous = original.previous_path.as_ref().ok_or(mismatch)?;
+                let removed = changes.remove(previous).ok_or(mismatch)?;
+                if removed.status != 'D' || !(removed.unavailable || file.unavailable) {
                     return Err(mismatch.into());
                 }
-                matched += 1;
+                file.status = 'R';
+                file.previous_path = Some(removed.path);
+                file.unavailable = true;
             }
-            recovered.push((index, file));
-        }
-        for entry in &self.missing {
-            if let Some(&index) = known.get(entry.path.as_str()) {
-                // A missing blob does not invalidate a patch already supplied by GitHub.
-                let original = &files[index];
-                if original.status != entry.status || original.previous_path != entry.previous_path
-                {
+            if file.unavailable {
+                if !original.same_entry(&file) {
                     return Err(mismatch.into());
                 }
-                matched += 1;
-            } else {
-                recovered.push((
-                    None,
-                    PullFile {
-                        path: entry.path.clone(),
-                        previous_path: entry.previous_path.clone(),
-                        status: entry.status,
-                        patch: String::new(),
-                        pages: None,
-                        additions: 0,
-                        deletions: 0,
-                        unavailable: true,
-                    },
-                ));
+                file = original.clone();
+                if !file.needs_patch() && file.ends_in_change() {
+                    file.unavailable = true;
+                }
+            } else if !original.same_change(&file)
+                || !original.matches_patch(&file.patch, file.pages.as_ref())
+            {
+                return Err(mismatch.into());
             }
+            recovered.push(file);
         }
-        if matched != files.len() {
+        if recovered.len() + changes.len() != expected {
             return Err(mismatch.into());
         }
-        for (index, file) in recovered {
-            if let Some(index) = index {
-                files[index] = file;
-            } else {
-                files.push(file);
-            }
-        }
+        recovered.extend(changes.into_values());
+        *files = recovered;
         Ok(())
     }
 

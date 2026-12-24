@@ -567,6 +567,14 @@ async function syncViewed(retry = false): Promise<void> {
   }
 }
 
+function attachPages(index: Pick<GitHubReview, "files" | "pageResource">): void {
+  if (index.pageResource == null) return;
+  for (const file of index.files) {
+    if (!file.pages) continue;
+    file.pages.resource = index.pageResource;
+  }
+}
+
 function releasePages(current: GitHubReview | null): void {
   if (current?.pageResource != null) void new Resource(current.pageResource).close();
 }
@@ -614,16 +622,10 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
       checkout,
       number: next,
       loadMissing: loadMissing ? expected : null,
-      onPaths: new Channel<string[]>((names) => {
+      onPaths: new Channel<Pick<GitHubReview, "files" | "pageResource">>((index) => {
         if (disposed || request !== reviewRequest || review || !loadingReview || expected) return;
-        discovered = names.map(path => ({
-          path,
-          status      : "",
-          previousPath: null,
-          patch       : "",
-          additions   : 0,
-          deletions   : 0,
-        }));
+        attachPages(index);
+        discovered = index.files;
       }),
     });
     const { syncError: viewedError, ...opened } = response;
@@ -645,10 +647,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
       selected = 0;
     }
     releasePages(review);
-    for (const file of opened.files) {
-      if (!file.pages || opened.pageResource == null) continue;
-      file.pages.resource = opened.pageResource;
-    }
+    attachPages(opened);
     review = opened;
     overview = opened;
     const sameSession = account === openingAccount;
@@ -995,13 +994,20 @@ export async function refresh(): Promise<void> {
           {@const current = review}
           <div class="flex shrink-0 flex-wrap items-start gap-2 border-be border-divider px-4 py-2 text-[0.85rem] text-muted">
             <details class="min-w-0 flex-1 basis-52">
-              <summary>GitHub returned an incomplete diff</summary>
+              <summary>Some changes are missing or could not be verified</summary>
               {#if files.length < review.changedFiles}
                 <p class="m-0">GitHub returned {files.length} of {review.changedFiles} changed files.</p>
               {/if}
               {#if missing.length}
                 <ul class="m-0 max-h-40 list-disc overflow-y-auto ps-5">
-                  {#each missing as file (file.path)}<li class="wrap-anywhere">{file.path}</li>{/each}
+                  {#each missing as file (file.path)}
+                    <li class="wrap-anywhere">
+                      {file.path}
+                      {#if file.unavailable && (file.patch || file.pages)}
+                        — Could not verify the end of the patch
+                      {/if}
+                    </li>
+                  {/each}
                 </ul>
               {/if}
             </details>
@@ -1026,6 +1032,10 @@ export async function refresh(): Promise<void> {
           <p class="m-0 p-5" role="status">{unavailableCount ? "No changes available." : "No changed files."}</p>
         {/if}
       </div>
+    {:else if panel === "diff" && discovered[selected] && (discovered[selected].patch || discovered[selected].pages)}
+      <ReviewStream {files} order={[selected]} {categories} reviewedFiles={viewed} worktree={null}
+        comparison={null} {checkout} {theme} {layout} {patches} sizeChange={() => null} busy={true}
+        onactivefile={() => {}} onscroll={() => {}} onreview={() => {}} onstage={() => {}} />
     {:else if needsLatest}
       <div class="p-5">
         <p class="mt-0 text-muted" role="status">The previously reviewed revision is unavailable.</p>

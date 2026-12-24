@@ -236,7 +236,8 @@ async fn file_details(
     read: FileRead,
 ) -> Result<FileDetails> {
     source.validate()?;
-    if (source.page_resource.is_some() || !checkout.as_os_str().is_empty())
+    let checkout = (!checkout.as_os_str().is_empty()).then_some(checkout);
+    if (source.page_resource.is_some() || checkout.is_some())
         && (source.merge_base.is_some() || source.status == 'A')
     {
         if !source.repository.public {
@@ -258,7 +259,7 @@ async fn file_details(
                 .as_ref()
                 .and_then(|pages| pages.comparison.as_ref())
                 && comparison.matches(
-                    &checkout,
+                    checkout.as_deref(),
                     &local.repository.full_name,
                     local.merge_base.as_deref(),
                     &local.revision.head,
@@ -271,11 +272,8 @@ async fn file_details(
                     read,
                 );
             }
-            if checkout.as_os_str().is_empty() {
-                return Err(FILE_UNAVAILABLE.to_owned());
-            }
             let comparison = webview.state::<Application>().prepare_pull_comparison(
-                &checkout,
+                checkout.as_deref().ok_or(FILE_UNAVAILABLE)?,
                 &local.repository.full_name,
                 [&local.revision.base, &local.revision.head],
                 local.merge_base.as_deref(),

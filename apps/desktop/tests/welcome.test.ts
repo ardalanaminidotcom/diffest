@@ -706,16 +706,23 @@ async function openPullOverview(review: GitHubReview): Promise<HTMLElement> {
   return target;
 }
 
-it("lets reviewers choose a GitHub-only file while patches are still being indexed", async () => {
+it("shows a verified patch and rename while a GitHub-only review is still being indexed", async () => {
   const opening = Promise.withResolvers<GitHubReview>();
-  const paths = ["first.txt", "second.txt"];
+  const files = ["first.txt", "second.txt"].map(path => ({
+    status      : path === "second.txt" ? "R" : "A",
+    path,
+    previousPath: path === "second.txt" ? "old.txt" : null,
+    patch       : `@@ -0,0 +1 @@\n+contents of ${ path }\n`,
+    additions   : 1,
+    deletions   : 0,
+  }));
   revisionCommands.mockResolvedValue([]);
   githubCommands.mockImplementation(async (command, parameters) => {
     if (command === "github_session") return githubAccount;
     if (command === "github_repositories") return [githubRepository];
     if (command === "github_pulls") return pullCatalog([githubPull]);
     if (command === "github_open_pull") {
-      parameters.onPaths.onmessage(paths);
+      parameters.onPaths.onmessage({ files });
       return opening.promise;
     }
     return null;
@@ -723,24 +730,19 @@ it("lets reviewers choose a GitHub-only file while patches are still being index
   const target = render();
   await openGitHubRepository(target);
   await chooseGitHubPull(target, githubPull.number);
-  const second = await vi.waitFor(() => sidebarRow(target, "[title='second.txt']"));
+  const title = "old.txt → second.txt";
+  const second = await vi.waitFor(() => sidebarRow(target, `[title='${ title }']`));
   expect(element(target, "#review-progress").textContent).toBe("Indexing changes…");
   second.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("contents of second.txt"));
   opening.resolve({
     ...githubReview,
-    changedFiles: paths.length,
-    files       : paths.toReversed().map(path => ({
-      status      : "A",
-      path,
-      previousPath: null,
-      patch       : `@@ -0,0 +1 @@\n+contents of ${ path }\n`,
-      additions   : 1,
-      deletions   : 0,
-    })),
+    changedFiles: files.length,
+    files       : files.toReversed(),
   });
   await vi.waitFor(() => {
     expect(displayedPatch(target, "#file-review-0")).toContain("contents of second.txt");
-    expect(sidebarRow(target, "[aria-selected=true]").title).toBe("second.txt");
+    expect(sidebarRow(target, "[aria-selected=true]").title).toBe(title);
   });
 });
 
@@ -758,6 +760,13 @@ it("recovers omitted paths in a GitHub-only review without replacing the pinned 
 
   const resource = 413;
   const key = "omitted";
+
+  // More than 16 MiB of changed text, served a page at a time.
+  const pageCount = 300;
+  const rows = 512;
+  const width = 114;
+  const line = `+${ "x".repeat(width) }\n`;
+  const additions = pageCount * rows;
   githubCommands.mockImplementation(async (command, parameters) => {
     if (command !== "github_open_pull" || parameters.checkout
       || parameters.loadMissing?.head !== firstRevision.head) return null;
@@ -768,29 +777,51 @@ it("recovers omitted paths in a GitHub-only review without replacing the pinned 
         ...review.files,
         {
           ...githubReview.files[1],
-          pages: {
+          status: "M",
+          additions,
+          pages : {
             key,
-            rows   : [2],
-            added  : 1,
+            rows   : Array.from({ length: pageCount }, () => rows),
+            added  : additions,
             removed: 0,
           },
         },
       ],
     };
   });
+  const requested = new Set<number>();
   revisionCommands.mockImplementation(async (command, parameters) => {
-    if (command === "read_patch_page" && parameters.resource === resource && parameters.key === key) {
+    if (command !== "read_patch_page" || parameters.resource !== resource || parameters.key !== key) return [];
+    const page = Number(parameters.page);
+    requested.add(page);
+    if (!page) {
       return {
         old : 0,
         new : 0,
-        text: "@@ -0,0 +1 @@\n+restored from Git\n",
+        text: `@@ -4,0 +5,${ additions } @@\n+restored from Git\n${ line.repeat(rows - 1) }`,
       };
     }
-    return [];
+    const start = 5;
+    const offset = page * rows;
+    return {
+      old : start - 1,
+      new : start + offset,
+      text: line.repeat(rows - 1) + (page === pageCount - 1 ? "+end of recovered file\n" : line),
+    };
   });
   githubButton(panel, "Load missing changes").click();
   await vi.waitFor(() => expect(displayedPatch(target, "#file-review-1")).toContain("restored from Git"));
   expect(panel.querySelector("summary")).toBeNull();
+  expect(requested.has(pageCount - 1)).toBe(false);
+  expect(element(target, "#file-review-1").textContent).toContain("Full file context unavailable");
+  const stream = element(panel, ".file-stream");
+  const height = Number.parseFloat(element(stream, ":scope > div").style.height);
+  stream.scrollTop = height - viewportHeight;
+  stream.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => {
+    expect(diffPanes(target).some(pane => pane.textContent.includes("end of recovered file"))).toBe(true);
+  });
+  expect(requested.size).toBeLessThan(pageCount);
 });
 
 it("keeps GitHub-only context pinned until Refresh and identifies missing changes", async () => {
@@ -820,6 +851,7 @@ it("keeps GitHub-only context pinned until Refresh and identifies missing change
     revision    : original,
     mergeBase,
     pageResource: resource,
+    changedFiles: 4,
     files       : [
       changed("first version"),
       {
@@ -835,6 +867,13 @@ it("keeps GitHub-only context pinned until Refresh and identifies missing change
         additions   : 0,
         deletions   : 0,
         patch       : "",
+        unavailable : true,
+      },
+      {
+        ...changed("trunc"),
+        path        : "partial.txt",
+        previousPath: null,
+        status      : "M",
         unavailable : true,
       },
     ],
@@ -885,6 +924,8 @@ it("keeps GitHub-only context pinned until Refresh and identifies missing change
   const omissions = element(target, "#pr-diff-panel details");
   expect(omissions.textContent).toContain("missing.txt");
   expect(omissions.textContent).not.toContain("context.txt");
+  expect(omissions.textContent).toContain("partial.txt");
+  expect(omissions.textContent).toContain("Could not verify the end of the patch");
   expect(closeResource).not.toHaveBeenCalledWith(resource);
   refresh.click();
   await vi.waitFor(() => expect(displayedPatch(target)).toContain("second version"));

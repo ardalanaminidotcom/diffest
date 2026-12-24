@@ -928,16 +928,6 @@ pub(crate) fn compare_commits(
     start: &str,
     end: &str,
     objects: Option<ObjectSource<'_>>,
-    on_paths: impl FnOnce(Vec<String>),
-) -> Result<Vec<ChangedFile>, String> {
-    compare_available_commits(checkout, start, end, objects, &[], on_paths)
-}
-
-pub(crate) fn compare_available_commits(
-    checkout: &Path,
-    start: &str,
-    end: &str,
-    objects: Option<ObjectSource<'_>>,
     missing: &[ChangedFile],
     on_paths: impl FnOnce(Vec<String>),
 ) -> Result<Vec<ChangedFile>, String> {
@@ -1624,7 +1614,7 @@ mod tests {
         let (storage, objects) = crate::Application::temporary_review_objects(path).unwrap();
         super::fetch_pull_objects(path, "origin", 42, &[&base, &head], &objects).unwrap();
         let source = super::ObjectSource::Pull(Some(&objects));
-        let files = super::compare_commits(path, &base, &head, Some(source), |_| {}).unwrap();
+        let files = super::compare_commits(path, &base, &head, Some(source), &[], |_| {}).unwrap();
         storage.close().unwrap();
         assert!(super::resolve_commit(path, &head).is_err());
         assert!(super::resolve_commit(path, &base).is_err());

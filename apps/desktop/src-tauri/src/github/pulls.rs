@@ -870,7 +870,36 @@ pub(crate) struct PullPages {
 }
 impl tauri::Resource for PullPages {}
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullIndex {
+    files: Vec<PullFile>,
+    page_resource: Option<tauri::ResourceId>,
+}
+
 impl PullPages {
+    fn publish(
+        webview: &tauri::Webview,
+        files: &[PullFile],
+        repository: &Repository,
+        account_id: Option<u64>,
+        comparison: Option<PullComparison>,
+    ) -> Option<tauri::ResourceId> {
+        let pages: HashMap<_, _> = files
+            .iter()
+            .filter_map(|file| file.pages.as_ref())
+            .map(|pages| (pages.key.clone(), pages.clone()))
+            .collect();
+        (!pages.is_empty() || comparison.is_some()).then(|| {
+            webview.resources_table().add(PullPages {
+                pages,
+                repository_id: repository.id,
+                private_account: account_id.filter(|_| !repository.public),
+                comparison,
+            })
+        })
+    }
+
     pub(crate) fn read(&self, key: &str, page: usize) -> std::result::Result<PatchPage, String> {
         self.pages.get(key).ok_or("Unknown patch")?.read(page)
     }
@@ -908,7 +937,7 @@ pub async fn github_open_pull(
     repository: Repository,
     number: u32,
     load_missing: Option<Revision>,
-    on_paths: tauri::ipc::Channel<Vec<String>>,
+    on_paths: tauri::ipc::Channel<PullIndex>,
 ) -> Result<Review> {
     let (session, mut session_expired) = github.review_session(account_id, &repository).await?;
     let token = session
@@ -982,6 +1011,13 @@ pub async fn github_open_pull(
     };
     let mut fetched = None;
     let checkout = checkout.filter(|path| !path.as_os_str().is_empty());
+    // Keep GitHub's verified patch pages readable while Git fetches the
+    // changed blobs. The final review takes ownership of its own page set.
+    let preview_resource = if checkout.is_none() {
+        PullPages::publish(&webview, &files, &repository, account_id, None)
+    } else {
+        None
+    };
     if checkout.is_none()
         || merge_base.is_none()
         || files.len() != current.changed_files
@@ -1015,11 +1051,21 @@ pub async fn github_open_pull(
                     start.as_deref(),
                     commits,
                     cache_token.as_deref(),
-                    |paths| {
+                    |entries| {
+                        let mut preview = files.clone();
                         // A rename with edits can appear as two entries until we have the blobs.
-                        if paths.len() == expected {
-                            let _ = on_paths.send(paths);
+                        if preview.len() < expected && entries.len() == expected {
+                            let known: HashSet<_> = files.iter().map(|file| &file.path).collect();
+                            preview.extend(
+                                entries
+                                    .into_iter()
+                                    .filter(|file| !known.contains(&file.path)),
+                            );
                         }
+                        let _ = on_paths.send(PullIndex {
+                            files: preview,
+                            page_resource: preview_resource,
+                        });
                     },
                 ),
             };
@@ -1064,19 +1110,10 @@ pub async fn github_open_pull(
         }
         remaining -= allowance - available;
     }
-    let pages: HashMap<_, _> = files
-        .iter()
-        .filter_map(|file| file.pages.as_ref())
-        .map(|pages| (pages.key.clone(), pages.clone()))
-        .collect();
-    let page_resource = (!pages.is_empty() || fetched.is_some()).then(|| {
-        webview.resources_table().add(PullPages {
-            pages,
-            repository_id: repository.id,
-            private_account: account_id.filter(|_| !repository.public),
-            comparison: fetched,
-        })
-    });
+    let page_resource = PullPages::publish(&webview, &files, &repository, account_id, fetched);
+    if let Some(id) = preview_resource {
+        let _ = webview.resources_table().close(id);
+    }
     Ok(Review {
         page_resource,
         id: current.node_id.clone(),
