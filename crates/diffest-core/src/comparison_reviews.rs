@@ -143,11 +143,32 @@ impl Application {
         mode: ComparisonMode,
         refresh: bool,
     ) -> Result<ComparisonSession, String> {
+        self.open_comparison_with_paths(checkout, base, target, mode, refresh, |_| {})
+    }
+
+    pub fn open_comparison_with_paths(
+        &self,
+        checkout: &Path,
+        base: &str,
+        target: &str,
+        mode: ComparisonMode,
+        refresh: bool,
+        paths: impl FnOnce(Vec<String>),
+    ) -> Result<ComparisonSession, String> {
         let selection = ReviewSelection::resolve(checkout, base, target, mode)?;
-        self.open_selection(checkout, selection, (base, target), refresh)
+        self.open_selection(checkout, selection, (base, target), refresh, paths)
     }
 
     pub fn open_commit(&self, checkout: &Path, commit: &str) -> Result<ComparisonSession, String> {
+        self.open_commit_with_paths(checkout, commit, |_| {})
+    }
+
+    pub fn open_commit_with_paths(
+        &self,
+        checkout: &Path,
+        commit: &str,
+        paths: impl FnOnce(Vec<String>),
+    ) -> Result<ComparisonSession, String> {
         let target = git::resolve_commit(checkout, commit)?;
         let base = git::commit_base(checkout, &target)?;
         let selection = ReviewSelection {
@@ -155,7 +176,7 @@ impl Application {
             target,
             mode: ComparisonMode::Between,
         };
-        self.open_selection(checkout, selection, ("Parent", commit), false)
+        self.open_selection(checkout, selection, ("Parent", commit), false, paths)
     }
 
     fn open_selection(
@@ -164,6 +185,7 @@ impl Application {
         selection: ReviewSelection,
         labels: (&str, &str),
         refresh: bool,
+        paths: impl FnOnce(Vec<String>),
     ) -> Result<ComparisonSession, String> {
         let mut active = self
             .active_review
@@ -208,23 +230,7 @@ impl Application {
                     let storage = if worktree.is_empty() {
                         None
                     } else {
-                        let mut builder = tempfile::Builder::new();
-                        builder.prefix("diffest-review-");
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            builder.permissions(std::fs::Permissions::from_mode(0o700));
-                        }
-                        let storage = builder.tempdir().map_err(|error| {
-                            format!("Cannot create a working-tree snapshot: {error}")
-                        })?;
-                        let objects = Self::objects_with_alternate(
-                            &git::common_directory(&checkout)?,
-                            std::path::absolute(storage.path()).map_err(|error| {
-                                format!("Cannot locate the working-tree snapshot: {error}")
-                            })?,
-                        )?;
-                        Some((storage, objects))
+                        Some(Self::temporary_review_objects(&checkout)?)
                     };
                     let latest = Self::compare_with_objects(
                         &checkout,
@@ -233,6 +239,7 @@ impl Application {
                         selection.mode,
                         labels,
                         storage.as_ref().map(|(_, objects)| objects),
+                        paths,
                     )?;
                     snapshot = storage.map(|(storage, objects)| {
                         Arc::new(ActiveSnapshot {
@@ -307,6 +314,7 @@ impl Application {
             db.commit().map_err(storage_error)?;
             *active_snapshot = snapshot;
             *active = next;
+            self.publish_patches(comparison.files.iter())?;
             Ok(ComparisonSession {
                 comparison,
                 progress,
@@ -453,6 +461,7 @@ impl Application {
             finish_review(&self.connect()?, *active).map_err(storage_error)?;
             *active = None;
         }
+        self.publish_patches(std::iter::empty())?;
         self.active_snapshot
             .lock()
             .map_err(|error| error.to_string())?
@@ -801,11 +810,11 @@ fn same_snapshot(first: &Comparison, second: &Comparison) -> bool {
             .eq(second.files.iter().map(file_identity))
 }
 
-fn file_identity(file: &crate::ChangedFile) -> (char, &[u8], Option<&[u8]>, &str) {
+fn file_identity(file: &crate::ChangedFile) -> (char, &[u8], Option<&[u8]>, String) {
     (
         file.status,
         file.path_bytes(),
         file.previous_path_bytes(),
-        &file.patch,
+        file.patch_key(),
     )
 }

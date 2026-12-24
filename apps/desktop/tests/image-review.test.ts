@@ -1,4 +1,4 @@
-/* eslint-disable no-undefined -- The mounted file has no worktree patch or category. */
+/* eslint-disable no-undefined -- The mounted image has no worktree patch, category, or document format. */
 import type { FileDetails } from "../src/lib/file-details.js";
 import type { ImageLayout } from "../src/lib/image-viewer.js";
 import type { DiffLayout } from "../src/lib/revisions.js";
@@ -31,7 +31,7 @@ const images: FileDetails = {
   },
 };
 
-function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
+function render(diffLayout: DiffLayout, details = images, inlineImageTools = true): HTMLDivElement {
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockResolvedValue(null);
   const host = document.createElement("div");
@@ -47,20 +47,24 @@ function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
     target: host,
     props : {
       entry: {
-        id       : "0",
-        index    : 0,
+        id        : "0",
+        index     : 0,
         file,
-        patch    : undefined,
-        category : undefined,
-        reviewed : false,
-        collapsed: false,
+        patch     : undefined,
+        category  : undefined,
+        document  : undefined,
+        previewing: false,
+        reviewed  : false,
+        collapsed : false,
       },
-      position   : "first",
+      position    : "first",
+      headerLayout: "standard",
+      inlineImageTools,
       host,
       slots,
-      readPreview: () => details,
-      checkout   : "/checkout",
-      comparison : {
+      readPreview : () => details,
+      checkout    : "/checkout",
+      comparison  : {
         baseLabel  : "main",
         targetLabel: "head",
         mode       : "between",
@@ -81,6 +85,7 @@ function render(diffLayout: DiffLayout, details = images): HTMLDivElement {
       sizeChange: null,
       modes     : "",
       busy      : false,
+      onpreview : vi.fn(),
       ontoggle  : vi.fn(),
       onreview  : vi.fn(),
       onstage   : vi.fn(),
@@ -111,8 +116,8 @@ function clickButton(review: HTMLElement, label: string): void {
   flushSync();
 }
 
-it("opens the selected layout and divider position in a separate viewer", async () => {
-  const review = render("split");
+it.each([true, false])("opens the selected layout and divider position with inline tools %s", async (inline) => {
+  const review = render("split", images, inline);
   await expect.poll(() => review.querySelector("button[aria-label='Image layout']")).not.toBeNull();
   clickButton(review, "Image layout");
   const swipe = document.querySelector<HTMLButtonElement>("#image-layout-0-options button[value='swipe']");

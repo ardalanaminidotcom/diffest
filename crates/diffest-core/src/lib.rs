@@ -4,6 +4,8 @@ mod comparison_reviews;
 mod diff_layout;
 mod file_details;
 mod git;
+mod patches;
+mod project_icons;
 mod project_sources;
 mod pull_comparison;
 mod review_sessions;
@@ -15,6 +17,8 @@ pub use commit_history::CommitHistoryPage;
 pub use comparison_reviews::{ComparisonUpdate, ReviewRetention, ReviewSelection};
 pub use diff_layout::DiffLayout;
 pub use file_details::{FileDetails, FileDetailsSource, FileRead, FileVersionDetails};
+pub use patches::{PatchPage, PatchPages, PatchStore, PullFilePair};
+pub use project_icons::{IconFile, ProjectIcon, ProjectIcons};
 pub use project_sources::{GitHubRemote, GitHubRepository};
 pub use pull_comparison::{PullComparison, PullFile, PullRead};
 pub use review_sessions::{ReviewSession, ReviewTab, SavedReviewSessions};
@@ -37,6 +41,7 @@ pub struct Application {
     settings: CategorySettings,
     active_review: Mutex<Option<i64>>,
     active_snapshot: Mutex<Option<Arc<ActiveSnapshot>>>,
+    patches: patches::ActivePatches,
     commit_history: Mutex<Option<commit_history::CommitHistory>>,
 }
 
@@ -147,6 +152,8 @@ pub struct ChangedFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_path_bytes: Option<Vec<u8>>,
     pub patch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<PatchPages>,
 }
 
 impl ChangedFile {
@@ -158,6 +165,7 @@ impl ChangedFile {
             path_bytes: invalid_utf8(path),
             previous_path_bytes: previous_path.and_then(invalid_utf8),
             patch,
+            pages: None,
         }
     }
 
@@ -232,6 +240,7 @@ impl Application {
             settings,
             active_review: Default::default(),
             active_snapshot: Default::default(),
+            patches: Default::default(),
             commit_history: Default::default(),
         }
     }
@@ -533,6 +542,7 @@ impl Application {
             mode,
             (base, target),
             objects.as_ref(),
+            |_| {},
         )
     }
 
@@ -543,6 +553,7 @@ impl Application {
         mode: ComparisonMode,
         labels: (&str, &str),
         objects: Option<&git::ReviewObjects>,
+        paths: impl FnOnce(Vec<String>),
     ) -> Result<Comparison, String> {
         let base = base.to_owned();
         let head = if objects.is_some() { "HEAD" } else { target };
@@ -560,6 +571,7 @@ impl Application {
             &start,
             &end,
             objects.map(git::ObjectSource::Snapshot),
+            paths,
         )?;
         Ok(Comparison {
             base_label: labels.0.into(),
@@ -583,6 +595,17 @@ impl Application {
                 .with_extension("review-objects")
                 .join(format!("{key:x}")),
         )
+    }
+
+    fn temporary_review_objects(
+        checkout: &Path,
+    ) -> Result<(tempfile::TempDir, git::ReviewObjects), String> {
+        let storage = patches::review_directory()
+            .map_err(|error| format!("Cannot create temporary review storage: {error}"))?;
+        let directory = std::path::absolute(storage.path())
+            .map_err(|error| format!("Cannot locate temporary review storage: {error}"))?;
+        let objects = Self::objects_with_alternate(&git::common_directory(checkout)?, directory)?;
+        Ok((storage, objects))
     }
 
     fn objects_with_alternate(
@@ -616,6 +639,7 @@ impl Application {
                 )",
             )?;
             connection.execute_batch(reviews::SCHEMA)?;
+            connection.execute_batch(patches::SCHEMA)?;
             connection.execute_batch(
                 "CREATE TABLE IF NOT EXISTS project_sidebar (
                     project_id INTEGER PRIMARY KEY REFERENCES projects(id),
@@ -635,6 +659,7 @@ impl Application {
             connection.execute_batch(worktree_review::SCHEMA)?;
             connection.execute_batch(settings::SCHEMA)?;
             connection.execute_batch(project_sources::SCHEMA)?;
+            connection.execute_batch(project_icons::SCHEMA)?;
             Ok::<_, rusqlite::Error>(connection)
         };
         open_database().map_err(|error| format!("Cannot open {}: {error}", self.database.display()))

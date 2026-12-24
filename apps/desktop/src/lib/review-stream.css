@@ -1,0 +1,67 @@
+/* Applied inside each virtualized Pierre diff with a shared constructable stylesheet. */
+[data-diffs-header] {
+  background: var(--ui-surface);
+  box-shadow: inset 0 -1px var(--ui-divider);
+  padding-inline: 8px 12px;
+  min-height: 44px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+[data-header-content] { min-width: 0; }
+::slotted([slot="header-metadata"]) { min-width: 0; }
+[data-change-icon] { display: none; }
+/* Paged files show totals for the whole file in the first header. */
+:host([data-paged]) :is([data-deletions-count], [data-additions-count]),
+:host([data-continuation]) [data-diffs-header] { display: none; }
+[data-metadata] {
+  font-size: 12px;
+  /* Let long paths truncate before the file actions wrap. */
+  flex: none;
+  max-width: calc(100% - 124px);
+}
+
+/* Pierre sizes both in ch. A larger spacer shifts the code when it scrolls out of the DOM. */
+[data-column-number], [data-gutter-buffer] { font-size: 12px; }
+
+:host([data-header-layout="compact"]) [data-diffs-header] {
+  padding-inline: 4px 6px;
+  gap: 4px;
+}
+:host([data-header-layout="compact"]) [data-header-content] { gap: 5px; }
+:host([data-header-layout="compact"]) [data-metadata] { gap: 5px; }
+
+:host([data-header-layout="stacked"]) [data-diffs-header] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  gap: 0;
+  min-height: 76px;
+  padding: 4px 8px;
+  line-height: 20px;
+}
+:host([data-header-layout="stacked"]) [data-header-content] { min-height: 34px; }
+:host([data-header-layout="stacked"]) [data-metadata] {
+  max-width: none;
+  min-height: 34px;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-inline-start: 9px;
+}
+:host([data-header-layout="stacked"]) [data-metadata] > span:last-of-type { margin-inline-end: auto; }
+
+/* Studio supplies the finished line colors. Pierre's default mix would tint them twice. */
+[data-line-type="change-addition"], [data-line-type="change-deletion"] {
+  --mix-light: 0%;
+  --mix-dark: 0%;
+}
+
+[data-line] span {
+  --syntax: light-dark(var(--diffs-token-light, var(--diffs-light)), var(--diffs-token-dark, var(--diffs-dark)));
+  color: color-mix(in srgb, var(--syntax) 68%, var(--ui-foreground));
+}
+
+/* Keep Pierre's empty placeholder line measurable while its annotation displays a preview. */
+:host([data-inline-preview]) [data-code] { grid-template-columns: 0 minmax(0, 1fr); }
+:host([data-inline-preview]) [data-gutter] { visibility: hidden; }
+:host([data-inline-preview]) :is([data-line], [data-column-number]) { height: 1px; visibility: hidden; }

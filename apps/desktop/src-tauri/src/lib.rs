@@ -2,6 +2,8 @@ mod category_settings;
 mod github;
 mod image_viewer;
 mod markdown_image;
+#[cfg(any(target_os = "macos", test))]
+mod window_controls;
 
 use diffest_core::category_settings::CategorySettings;
 use diffest_core::{
@@ -60,6 +62,54 @@ async fn save_review_session(
     session: ReviewSession,
 ) -> Result<(), String> {
     app.save_review_session(project_id, &session)
+}
+
+#[tauri::command]
+async fn project_icons(
+    handle: AppHandle,
+    project_id: i64,
+) -> Result<diffest_core::ProjectIcons, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<Application>().project_icons(project_id)
+    })
+    .await
+    .map_err(|error| format!("Cannot load project icons: {error}"))?
+}
+
+#[tauri::command]
+async fn choose_project_icon(
+    handle: AppHandle,
+    app: State<'_, Application>,
+    project_id: i64,
+) -> Result<Option<diffest_core::IconFile>, String> {
+    let root = app.project_icon_root(project_id)?;
+    let mut picker = handle
+        .dialog()
+        .file()
+        .set_title("Choose a project icon")
+        .add_filter(
+            "Images",
+            &["png", "ico", "svg", "webp", "jpg", "jpeg", "gif"],
+        );
+    if let Some(dir) = &root {
+        picker = picker.set_directory(dir);
+    }
+    picker
+        .blocking_pick_file()
+        .map(|file| {
+            let path = file.into_path().map_err(|error| error.to_string())?;
+            diffest_core::IconFile::from_selection(root.as_deref(), &path)
+        })
+        .transpose()
+}
+
+#[tauri::command]
+async fn save_project_icon(
+    app: State<'_, Application>,
+    project_id: i64,
+    choice: Option<diffest_core::ProjectIcon>,
+) -> Result<(), String> {
+    app.save_project_icon(project_id, choice)
 }
 
 #[tauri::command]
@@ -280,42 +330,98 @@ async fn commit_history_page(
     .map_err(|error| format!("Cannot read commit history: {error}"))?
 }
 
+async fn review_checkout<T: Send + 'static>(
+    handle: AppHandle,
+    checkout: PathBuf,
+    review: impl FnOnce(&Application, &std::path::Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<Application>();
+        let checkout = app.require_registered_checkout(&checkout, false)?;
+        review(&app, &checkout)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn compare_revisions(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
     base: String,
     target: String,
     mode: ComparisonMode,
     refresh: Option<bool>,
+    on_paths: Channel<Vec<String>>,
 ) -> Result<ComparisonSession, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.open_comparison(&checkout, &base, &target, mode, refresh.unwrap_or(false))
+    review_checkout(handle, checkout, move |app, checkout| {
+        app.open_comparison_with_paths(
+            checkout,
+            &base,
+            &target,
+            mode,
+            refresh.unwrap_or(false),
+            |paths| {
+                let _ = on_paths.send(paths);
+            },
+        )
+    })
+    .await
 }
 
 #[tauri::command]
 async fn open_commit(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
     commit: String,
+    on_paths: Channel<Vec<String>>,
 ) -> Result<ComparisonSession, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.open_commit(&checkout, &commit)
+    review_checkout(handle, checkout, move |app, checkout| {
+        app.open_commit_with_paths(checkout, &commit, |paths| {
+            let _ = on_paths.send(paths);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_patch_page(
+    webview: tauri::Webview,
+    resource: Option<tauri::ResourceId>,
+    app: State<'_, Application>,
+    key: String,
+    page: usize,
+) -> Result<diffest_core::PatchPage, String> {
+    if let Some(id) = resource {
+        let pages = webview
+            .resources_table()
+            .get::<github::pulls::PullPages>(id)
+            .map_err(|error| error.to_string())?;
+        return pages.read(&key, page);
+    }
+    app.read_patch_page(&key, page)
 }
 
 #[tauri::command]
 async fn start_commit_review(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
     selection: ReviewSelection,
-    comparison: Comparison,
+    mut comparison: Comparison,
     layout: Option<DiffLayout>,
     file_index: Option<usize>,
     file_indices: Option<Vec<usize>>,
 ) -> Result<CommitReviewProgress, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    let indices = review_items(file_index, file_indices)?;
-    app.start_comparison_review_with_files(&checkout, &selection, &comparison, layout, &indices)
+    review_checkout(handle, checkout, move |app, checkout| {
+        let indices = review_items(file_index, file_indices)?;
+        for file in &mut comparison.files {
+            if let Some(pages) = &file.pages {
+                file.pages = Some(app.active_pages(&pages.key)?);
+            }
+        }
+        app.start_comparison_review_with_files(checkout, &selection, &comparison, layout, &indices)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -364,11 +470,13 @@ async fn save_review_retention(
 
 #[tauri::command]
 async fn open_worktree_review(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
 ) -> Result<Vec<WorktreePatch>, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.open_worktree_review(&checkout)
+    review_checkout(handle, checkout, move |app, checkout| {
+        app.open_worktree_review(checkout)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -388,15 +496,21 @@ async fn worktree_update(
 
 #[tauri::command]
 async fn set_worktree_patch_reviewed(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
     fingerprint: Option<String>,
     fingerprints: Option<Vec<String>>,
     reviewed: bool,
 ) -> Result<Vec<WorktreePatch>, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    let fingerprints = review_items(fingerprint, fingerprints)?;
-    app.set_worktree_patches_reviewed(&checkout, fingerprints.iter().map(String::as_str), reviewed)
+    review_checkout(handle, checkout, move |app, checkout| {
+        let fingerprints = review_items(fingerprint, fingerprints)?;
+        app.set_worktree_patches_reviewed(
+            checkout,
+            fingerprints.iter().map(String::as_str),
+            reviewed,
+        )
+    })
+    .await
 }
 
 fn review_items<T>(single: Option<T>, multiple: Option<Vec<T>>) -> Result<Vec<T>, String> {
@@ -409,12 +523,14 @@ fn review_items<T>(single: Option<T>, multiple: Option<Vec<T>>) -> Result<Vec<T>
 
 #[tauri::command]
 async fn stage_worktree_patch(
-    app: State<'_, Application>,
+    handle: AppHandle,
     checkout: PathBuf,
     fingerprint: String,
 ) -> Result<StageWorktreePatchResult, String> {
-    let checkout = app.require_registered_checkout(&checkout, false)?;
-    app.stage_worktree_patch(&checkout, &fingerprint)
+    review_checkout(handle, checkout, move |app, checkout| {
+        app.stage_worktree_patch(checkout, &fingerprint)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -537,15 +653,29 @@ pub fn run() {
                 format!("window.diffestWindowChrome = '{}';", window_chrome()),
             );
             #[cfg(target_os = "macos")]
-            let window = window
-                .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true);
+            {
+                let main = window
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true)
+                    .build()?;
+                window_controls::center(&main.as_ref().window());
+            }
             #[cfg(not(target_os = "macos"))]
-            let window = window.decorations(false);
-            window.build()?;
+            window.decorations(false).build()?;
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::ScaleFactorChanged { .. }
+                        | tauri::WindowEvent::Focused(true)
+                )
+            {
+                window_controls::center(window);
+            }
             if !matches!(event, tauri::WindowEvent::Destroyed) {
                 return;
             }
@@ -576,6 +706,7 @@ pub fn run() {
             github::github_project_repository,
             github::pulls::github_pulls,
             github::pulls::github_open_pull,
+            github::pulls::github_snapshot_pages,
             github::pulls::file_contents::github_read_file,
             github::pulls::file_contents::github_open_image_viewer,
             github::pulls::github_viewed,
@@ -589,6 +720,9 @@ pub fn run() {
             save_review_session,
             save_project_sidebar,
             rename_project,
+            project_icons,
+            choose_project_icon,
+            save_project_icon,
             checkout_home_prefix,
             register_project,
             pick_clone_destination,
@@ -605,6 +739,7 @@ pub fn run() {
             commit_history_page,
             compare_revisions,
             open_commit,
+            read_patch_page,
             start_commit_review,
             comparison_update,
             leave_comparison_review,

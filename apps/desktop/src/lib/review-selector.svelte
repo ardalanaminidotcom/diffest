@@ -13,6 +13,7 @@ import {
   type WorktreePatch,
   rangeBranchChoices,
 } from "./revisions.js";
+import Button from "./ui/button.svelte";
 import Picker from "./ui/picker.svelte";
 
 interface Properties {
@@ -55,24 +56,28 @@ function branchLabel(value: string): string {
 }
 </script>
 
-<div class="border-be border-divider px-[0.8rem] py-[0.6rem]">
+<div class="shrink-0 border-be border-divider p-[16px]">
   <div id="review-panel-worktree" role="tabpanel" aria-labelledby="review-tab-worktree" hidden={tab !== "worktree"} tabindex="0">
-    <strong>Uncommitted changes</strong>
-    <p class="m-0 text-[0.9rem] text-muted">{staged} staged · {unstaged} unstaged</p>
+    <strong class="text-[14px]">Uncommitted changes</strong>
+    <p class="m-0 mt-1 text-[12px] text-muted">{staged} staged · {unstaged} unstaged</p>
   </div>
 
   <div id="review-panel-range" role="tabpanel" aria-labelledby="review-tab-range" hidden={tab !== "range"}>
-    <div class="relative grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-[0.45rem] gap-y-[0.32rem] text-[0.9rem]">
-      <label for="target" class="justify-self-center text-muted">Target</label>
+    <div class="relative grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-[8px] gap-y-[6px] text-[0.9rem]">
+      <label for="target" class="text-muted">Target</label>
       <Picker id="target" label="Target" value={target} groups={branches} disabled={busy || !branches.length}
         placeholder={branchLabel(target)} onselect={value => changeBranch(value, "target")} />
-      <Icon icon={arrowDown} class="ui-icon pointer-events-none absolute inset-x-0 top-1/2 col-start-1 col-end-2 mx-auto size-3 -translate-y-1/2 text-muted"
-        aria-hidden="true" />
-      <label for="base" class="justify-self-center text-muted">Source</label>
+      <label for="base" class="text-muted">Source</label>
       <Picker id="base" label="Source" value={base} groups={branches} disabled={busy || !branches.length}
         placeholder={branchLabel(base)} onselect={value => changeBranch(value, "base")} />
+      <Button variant="quiet" class="absolute col-[1/2] row-[1/3] h-[20px] min-h-0 w-[30px] place-self-center
+        rounded-[5px] text-muted enabled:hover:bg-selection enabled:hover:text-accent focus-visible:text-accent" title="Swap source and target"
+        aria-label="Swap source and target" disabled={busy || !base || !target || base === target}
+        onclick={() => oncompare({ ...range, base: target, target: base })}>
+        <Icon icon={arrowDown} class="size-[13px]" aria-hidden="true" />
+      </Button>
     </div>
-    <label class="mt-[0.45rem] flex items-center gap-[0.35rem] text-[0.9rem]">
+    <label class="mt-[10px] flex items-center gap-[6px] text-[0.9rem]">
       <span class="ui-checkbox-control">
         <input class="ui-checkbox" type="checkbox" checked={mode === "divergence"} disabled={busy || !branches.length}
           onclick={event => {
@@ -86,7 +91,7 @@ function branchLabel(value: string): string {
       </span>
       Compare since divergence
     </label>
-    <p class="m-0 ms-[1.3rem] text-[0.8rem] text-muted">
+    <p class="m-0 ms-[20px] mt-[2px] text-[0.8rem] text-muted">
       {mode === "divergence" ? "Compare from the common ancestor." : "Compare the selected branch tips."}
     </p>
   </div>

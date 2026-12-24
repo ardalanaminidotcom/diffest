@@ -3,14 +3,16 @@ import Icon from "@iconify/svelte/dist/OfflineIcon.svelte";
 import arrowDown from "@iconify-icons/lucide/arrow-down";
 import arrowUp from "@iconify-icons/lucide/arrow-up";
 import ellipsis from "@iconify-icons/lucide/ellipsis";
-import githubIcon from "@iconify-icons/lucide/github";
 import gripVertical from "@iconify-icons/lucide/grip-vertical";
+import palette from "@iconify-icons/lucide/palette";
 import pencil from "@iconify-icons/lucide/pencil";
 import pin from "@iconify-icons/lucide/pin";
 import pinOff from "@iconify-icons/lucide/pin-off";
 import trash from "@iconify-icons/lucide/trash-2";
 import x from "@iconify-icons/lucide/x";
-import { tick } from "svelte";
+import { type Snippet, tick } from "svelte";
+import ProjectIcon from "./project-icon.svelte";
+import RepositoryLink, { repositoryLinkError } from "./repository-link.svelte";
 import { type Project, canOpenProject } from "./revisions.js";
 import Button from "./ui/button.svelte";
 import Picker, { type ChoiceGroup } from "./ui/picker.svelte";
@@ -38,6 +40,7 @@ interface DropTarget {
 const {
   projects, pinnedProjectIds, activeProjectId, busy, checkoutLabel, onopen, onclose, onpins, onremove, onrename,
 }: Properties = $props();
+
 const pinned = $derived(pinnedProjectIds.flatMap((id) => {
   const project = projects.find(item => item.id === id);
   return project ? [project] : [];
@@ -46,6 +49,9 @@ const other = $derived(projects.filter(project => !pinnedProjectIds.includes(pro
 let listElement = $state<HTMLDivElement>();
 let dragged = $state<Project | null>(null);
 let dropTarget = $state<DropTarget | null>(null);
+let linkError = $state<number | null>(null);
+const icons = $state<Record<number, ReturnType<typeof ProjectIcon>>>({});
+let iconId = $state<number | null>(null);
 let renamedId = $state<number | null>(null);
 let displayName = $state("");
 let renameError = $state("");
@@ -57,6 +63,7 @@ const actionIcons = {
   up    : arrowUp,
   down  : arrowDown,
   rename: pencil,
+  icon  : palette,
   close : x,
   remove: trash,
 };
@@ -87,6 +94,10 @@ function actions(index: number, selected: boolean): ChoiceGroup[] {
         {
           value: "rename",
           label: "Rename project",
+        },
+        {
+          value: "icon",
+          label: "Change project icon…",
         },
         pinChoice,
         ...moveChoices,
@@ -181,6 +192,7 @@ async function saveName(project: Project): Promise<void> {
 }
 
 function select(project: Project, index: number, value: string): void {
+  if (value === "icon") iconId = project.id;
   if (value === "rename") void startRename(project);
   if (value === "close") onclose(project);
   if (value === "remove") onremove(project);
@@ -190,6 +202,10 @@ function select(project: Project, index: number, value: string): void {
     void savePins(ids, project.id, `${ project.name } unpinned.`);
   }
   if (value === "up" || value === "down") moveByOne(project, index, value === "down");
+}
+
+function toolbarIcon(): Snippet | null {
+  return activeProjectId === null ? null : icons[activeProjectId]?.toolbarIcon() ?? null;
 }
 
 function dragStart(event: DragEvent, project: Project): void {
@@ -226,7 +242,7 @@ function drop(event: DragEvent, id: number): void {
   endDrag();
 }
 
-export { focusActions, focusProject };
+export { focusActions, focusProject, toolbarIcon };
 </script>
 
 {#snippet rows(items: Project[], isPinned: boolean)}
@@ -244,10 +260,9 @@ export { focusActions, focusProject };
       }}
       ondrop={event => drop(event, project.id)}>
       <div class={[
-        "project-row relative grid min-w-0 rounded-(--ui-control-radius) border",
-        isPinned && "pinned",
+        "project-row relative grid min-w-0 rounded-[9px]",
         renamedId === project.id && "editing",
-        selected ? "border-selection-border bg-selection" : "border-transparent hover:bg-hover",
+        selected && "selected",
         dragged?.id === project.id && "opacity-50",
         dropTarget?.id === project.id && "before:pointer-events-none before:absolute before:inset-x-0 before:z-1 before:h-0.5 before:rounded before:bg-accent",
         dropTarget?.id === project.id && (dropTarget.after ? "before:-bottom-0.5" : "before:-top-0.5"),
@@ -277,30 +292,32 @@ export { focusActions, focusProject };
               </Button>
             </div>
           </form>
-        {:else}
-          {#if isPinned}
-            <Button id={gripId(project.id)} variant="quiet" class="project-grip w-5 shrink-0 px-0 enabled:cursor-grab active:cursor-grabbing"
-              aria-label={`Reorder ${ project.name }`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-              title="Drag to reorder. Press Alt + Up or Down to move using the keyboard."
-              disabled={busy} draggable={!busy} ondragstart={event => dragStart(event, project)} ondragend={endDrag}
-              onkeydown={event => {
-                if (!event.altKey || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
-                event.preventDefault();
-                moveByOne(project, index, event.key === "ArrowDown");
-              }}>
-              <Icon icon={gripVertical} class="ui-icon" aria-hidden="true" />
-            </Button>
-          {/if}
+        {:else if isPinned}
+          <Button id={gripId(project.id)} variant="quiet" class="project-grip shrink-0 px-0 enabled:cursor-grab active:cursor-grabbing"
+            aria-label={`Reorder ${ project.name }`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+            title="Drag to reorder. Press Alt + Up or Down to move using the keyboard."
+            disabled={busy} draggable={!busy} ondragstart={event => dragStart(event, project)} ondragend={endDrag}
+            onkeydown={event => {
+              if (!event.altKey || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+              event.preventDefault();
+              moveByOne(project, index, event.key === "ArrowDown");
+            }}>
+            <Icon icon={gripVertical} class="ui-icon" aria-hidden="true" />
+          </Button>
+        {/if}
+        <ProjectIcon bind:this={icons[project.id]} {project} {busy} editing={iconId === project.id}
+          onedit={open => { iconId = open ? project.id : null; }} />
+        {#if renamedId !== project.id}
           <Button id={`project-open-${ project.id }`} variant="row" class="project-open min-w-0 border-transparent [&[aria-current]]:bg-transparent"
             title={checkout ?? repository ?? project.name} aria-current={selected ? "true" : undefined}
             onclick={() => onopen(project)} disabled={busy || !canOpenProject(project)}>
-            <strong class="block truncate">{project.name}</strong>
-            {#if detail}
-              <small class="block truncate text-[0.85rem] text-muted">{detail}</small>
-            {/if}
+            <span class="min-w-0 leading-[22px]">
+              <strong class="block truncate">{project.name}</strong>
+              {#if detail}<small class="block truncate text-[11px] text-muted">{detail}</small>{/if}
+            </span>
           </Button>
           <Picker id={actionId(project.id)} label={`Actions for ${ project.name }`} value="" groups={actions(isPinned ? index : -1, selected)}
-            iconOnly="quiet" actionMenu minMenuWidth={168} disabled={busy}
+            iconOnly="quiet" actionMenu minMenuWidth={196} disabled={busy}
             class="project-actions [&_button[value=remove]]:text-removed-ink"
             onselect={value => select(project, isPinned ? index : -1, value)}>
             {#snippet icon()}
@@ -311,12 +328,13 @@ export { focusActions, focusProject };
             {/snippet}
           </Picker>
           {#if repository}
-            <span role="img" aria-label="GitHub repository" title={repository} class="github-indicator grid place-items-center text-muted">
-              <Icon icon={githubIcon} class="block size-3.5" aria-hidden="true" />
-            </span>
+            <RepositoryLink {repository} onfailure={failed => { linkError = failed ? project.id : null; }} />
           {/if}
         {/if}
       </div>
+      {#if linkError === project.id}
+        <p role="alert" class="m-0 px-2 text-[12px] text-removed-ink">{repositoryLinkError}</p>
+      {/if}
       {#if project.worktreeError}
         <p class="m-0 px-[0.52rem] text-[0.85rem] wrap-anywhere text-muted">{project.worktreeError}</p>
       {/if}
@@ -324,10 +342,9 @@ export { focusActions, focusProject };
   {/each}
 {/snippet}
 
-<div class="project-list overflow-auto overscroll-none px-[0.65rem] py-[0.35rem]" bind:this={listElement}>
+<div class="project-list overflow-auto overscroll-none px-[9px] pt-3 pb-5" bind:this={listElement}>
   {#if pinned.length}
-    <h2 class="m-0 flex items-center gap-1 px-[0.32rem] pb-1 text-[0.85rem] font-semibold text-muted">
-      <Icon icon={pin} class="size-3.5 shrink-0" aria-hidden="true" />
+    <h2 class="m-0 px-[10px] pb-1.5 text-[11.5px] font-semibold text-muted">
       Pinned
     </h2>
     <ul class="m-0 list-none p-0" aria-label="Pinned projects">
@@ -336,7 +353,7 @@ export { focusActions, focusProject };
   {/if}
   {#if other.length}
     {#if pinned.length}
-      <h2 class="m-0 mt-3 px-[0.32rem] pb-1 text-[0.85rem] font-semibold text-muted">Other projects</h2>
+      <h2 class="m-0 mt-6 px-[10px] pb-1.5 text-[11.5px] font-semibold text-muted">Other projects</h2>
     {/if}
     <ul class="m-0 list-none p-0" aria-label={pinned.length ? "Other projects" : "Project list"}>
       {@render rows(other, false)}
@@ -347,29 +364,93 @@ export { focusActions, focusProject };
 <style>
   .project-row {
     grid-template-columns: minmax(0, 1fr) var(--ui-control-height);
-    grid-template-rows: 24px 16px;
-    row-gap: 3px;
-    padding: 6px 4px 6px 0;
+    grid-template-rows: 27px 26px;
+    padding-right: 2px;
   }
-
-  .project-row.pinned {
-    grid-template-columns: 20px minmax(0, 1fr) var(--ui-control-height);
-    column-gap: 2px;
-  }
-
+  .project-row:hover { background: color-mix(in srgb, var(--ui-foreground) 6%, transparent); }
+  .project-row.selected { background: color-mix(in srgb, var(--ui-fill) 17%, transparent); }
+  .selected :global(.github-indicator), .selected strong { color: color-mix(in srgb, var(--ui-accent) 85%, var(--ui-foreground)); }
   .project-row.editing { display: block; padding: 0 2px 0 0; }
-  .project-row :global(.project-grip) { grid-row: 1 / 3; align-self: center; }
+  .project-row.editing :global(.project-icon) { display: none; }
 
   .project-row :global(.project-open) {
-    display: grid;
-    grid-column: -3;
-    grid-row: 1 / 3;
-    grid-template-rows: subgrid;
+    display: flex;
     align-items: center;
-    padding-block: 0;
+    gap: 10px;
+    grid-area: 1 / 1 / -1 / 2;
+    padding: 0 0 0 46px;
+    background: transparent;
+    border-color: transparent;
   }
 
-  .project-row :global(.project-actions) { grid-column: -2; grid-row: 1; align-self: center; }
-  .project-row :global(.project-actions > button:focus-visible) { outline-offset: -4px; }
-  .github-indicator { grid-column: -2; grid-row: 2; }
+  .project-row :global(.project-icon) {
+    position: absolute;
+    top: 50%;
+    left: 7px;
+    translate: 0 -50%;
+    z-index: 1;
+    border-radius: 9px;
+  }
+
+  @container sidebar (width < 191px) {
+    .project-row :global(.project-icon) { display: none; }
+    .project-row :global(.project-open) { padding-left: 9px; }
+    .project-list h2 { padding-left: 9px; }
+  }
+
+  /* Keep the reorder target in the gutter, separate from the icon button. */
+  .project-row :global(.project-grip) {
+    position: absolute;
+    z-index: 1;
+    top: 50%;
+    left: -9px;
+    width: 16px;
+    --ui-icon-size: 12px;
+    outline-offset: -2px;
+    translate: 0 -50%;
+    opacity: 0;
+  }
+  .project-row:hover :global(.project-grip) { opacity: 1; }
+  .project-row :global(.project-grip:is(:hover, :focus-visible, :active)) { opacity: 1; background: var(--ui-hover); }
+  .project-row :global(.project-actions) { display: grid; grid-area: 1 / 2; }
+  .project-row :global(.repository-link) {
+    height: 100%;
+    padding-bottom: 5px;
+    grid-area: 2 / 2;
+  }
+  .project-row :global(.project-actions > button) {
+    --highlight-inset: 5px 3px 1px;
+    border-radius: 0;
+    outline: none;
+    position: relative;
+    isolation: isolate;
+    min-height: 0;
+    height: 100%;
+    padding: var(--highlight-inset);
+    border: 0;
+    background: transparent;
+  }
+  .project-row :global(.project-actions > button)::before {
+    content: "";
+    position: absolute;
+    inset: var(--highlight-inset);
+    z-index: -1;
+    border-radius: 6px;
+  }
+  .project-row :global(.project-actions > button:focus-visible)::before {
+    outline: 2px solid var(--ui-accent);
+  }
+  .project-row :global(.project-actions > button[aria-disabled="false"]:is(:hover, :focus-visible))::before {
+    background-color: color-mix(in srgb, var(--ui-foreground) 9%, transparent);
+  }
+  .project-row :global(.project-actions > button[aria-disabled="false"]:is(:active, [aria-expanded="true"]))::before {
+    background-color: color-mix(in srgb, var(--ui-foreground) 14%, transparent);
+  }
+  @media (hover: hover) {
+    .project-row:not(:hover, :focus-within, .selected) :global(.project-actions > button) { opacity: 0; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .project-row,
+    .project-row :global(.project-actions > button)::before { transition: background-color 160ms; }
+  }
 </style>

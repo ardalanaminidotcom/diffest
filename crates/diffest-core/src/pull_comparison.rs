@@ -1,9 +1,10 @@
 use crate::{
-    Application, ChangedFile, FileDetails, FileRead, file_details::tree_version, git,
+    Application, ChangedFile, FileDetails, FileRead, PatchPages, file_details::tree_version, git,
     project_sources,
 };
 use serde::Serialize;
 use std::{
+    borrow::Cow,
     collections::HashMap,
     path::{Path, PathBuf},
 };
@@ -15,11 +16,16 @@ pub struct PullFile {
     pub previous_path: Option<String>,
     pub status: char,
     pub patch: String,
-    pub additions: u32,
-    pub deletions: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<PatchPages>,
+    pub additions: usize,
+    pub deletions: usize,
 }
 
-fn changed_lines(patch: &str) -> (u32, u32) {
+fn changed_lines(patch: &str, pages: Option<&PatchPages>) -> (usize, usize) {
+    if let Some(pages) = pages {
+        return (pages.added, pages.removed);
+    }
     let mut additions = 0;
     let mut deletions = 0;
     for line in patch.lines().skip_while(|line| !line.starts_with("@@ ")) {
@@ -34,7 +40,67 @@ fn changed_lines(patch: &str) -> (u32, u32) {
 
 impl PullFile {
     pub fn needs_patch(&self) -> bool {
-        changed_lines(&self.patch) != (self.additions, self.deletions)
+        changed_lines(&self.patch, self.pages.as_ref()) != (self.additions, self.deletions)
+    }
+
+    pub fn recover_patch(&mut self, patch: String, pages: Option<PatchPages>) {
+        if changed_lines(&patch, pages.as_ref()) == (self.additions, self.deletions)
+            && self.matches_patch(&patch, pages.as_ref())
+        {
+            self.patch = patch;
+            self.pages = pages;
+        }
+    }
+
+    // GitHub may omit the end of a patch. Read at most one API patch and
+    // stream the matching prefix of the potentially much larger Git diff.
+    pub fn matches_patch(&self, patch: &str, pages: Option<&PatchPages>) -> bool {
+        let expected = match &self.pages {
+            None => Cow::Borrowed(self.patch.as_str()),
+            Some(source) => {
+                let mut text = String::new();
+                for index in 0..source.rows.len() {
+                    let Ok(page) = source.read(index) else {
+                        return false;
+                    };
+                    text.push_str(&page.text);
+                }
+                Cow::Owned(text)
+            }
+        };
+        let mut remaining = expected.trim_end_matches('\n').as_bytes();
+        let mut started = false;
+        for index in 0..pages.map_or(1, |pages| pages.rows.len()) {
+            if remaining.is_empty() {
+                return true;
+            }
+            let page;
+            let mut chunk = match pages {
+                None => patch,
+                Some(pages) => {
+                    let Ok(data) = pages.read(index) else {
+                        return false;
+                    };
+                    page = data;
+                    &page.text
+                }
+            };
+            if !started {
+                if !chunk.starts_with("@@ ") {
+                    let Some(offset) = chunk.find("\n@@ ") else {
+                        continue;
+                    };
+                    chunk = &chunk[offset + 1..];
+                }
+                started = true;
+            }
+            let n = remaining.len().min(chunk.len());
+            if remaining[..n] != chunk.as_bytes()[..n] {
+                return false;
+            }
+            remaining = &remaining[n..];
+        }
+        remaining.is_empty()
     }
 
     pub fn same_change(&self, other: &Self) -> bool {
@@ -46,7 +112,7 @@ impl PullFile {
     }
 
     fn from_git(file: ChangedFile) -> Self {
-        let (additions, deletions) = changed_lines(&file.patch);
+        let (additions, deletions) = changed_lines(&file.patch, file.pages.as_ref());
         // Keep the preview for a rename without text changes, including images.
         let patch = if file.status == 'R' && additions == 0 && deletions == 0 {
             String::new()
@@ -60,19 +126,22 @@ impl PullFile {
             additions,
             deletions,
             patch,
+            pages: file.pages,
         }
     }
 }
 
 pub enum PullRead {
-    Open { number: u32, commits: usize },
+    Open { fetch: Option<u32>, commits: usize },
     File { status: char },
 }
 
 pub struct PullComparison {
     checkout: PathBuf,
+    repository: String,
     start: String,
     head: String,
+    fetched: Option<(tempfile::TempDir, git::ReviewObjects)>,
 }
 
 impl Application {
@@ -100,20 +169,33 @@ impl Application {
             return Err("The pull request revision is invalid.".into());
         }
         let mut start = merge_base.unwrap_or(base).to_owned();
+        let mut fetched = None;
         match read {
-            PullRead::Open { number, commits } => {
+            PullRead::Open { fetch, commits } => {
                 let missing: Vec<_> = [start.as_str(), head]
                     .into_iter()
-                    .filter(|commit| !git::has_pull_commit(&checkout, commit))
+                    .filter(|commit| !git::has_pull_commit(&checkout, commit, None))
                     .collect();
                 if !missing.is_empty() {
-                    git::fetch_pull_objects(&checkout, &remote.name, number, &missing)?;
+                    // Keep the checkout a read-only alternate. A Git fetch has no byte limit.
+                    let number =
+                        fetch.ok_or("The pull request commits are not in the checkout.")?;
+                    let (storage, objects) = Self::temporary_review_objects(&checkout)?;
+                    git::fetch_pull_objects(&checkout, &remote.name, number, &missing, &objects)?;
+                    fetched = Some((storage, objects));
                 }
                 if merge_base.is_none() {
                     // An empty binary patch cannot tell whether the base absorbed
                     // part of the PR. Verify the commit range as well as the files.
                     let git = |args: &[&str]| {
-                        git::git_with_objects(&checkout, args, &[], Some(git::ObjectSource::Pull))
+                        git::git_with_objects(
+                            &checkout,
+                            args,
+                            &[],
+                            Some(git::ObjectSource::Pull(
+                                fetched.as_ref().map(|(_, objects)| objects),
+                            )),
+                        )
                     };
                     let count = git(&["rev-list", "--count", &format!("{base}..{head}")])?;
                     if String::from_utf8_lossy(&count).trim_end() != commits.to_string() {
@@ -129,8 +211,8 @@ impl Application {
             }
             PullRead::File { status } => {
                 if (status != 'A'
-                    && (merge_base.is_none() || !git::has_pull_commit(&checkout, &start)))
-                    || (status != 'D' && !git::has_pull_commit(&checkout, head))
+                    && (merge_base.is_none() || !git::has_pull_commit(&checkout, &start, None)))
+                    || (status != 'D' && !git::has_pull_commit(&checkout, head, None))
                 {
                     return Err("The pull request commits are not in the checkout.".into());
                 }
@@ -138,13 +220,36 @@ impl Application {
         }
         Ok(PullComparison {
             checkout,
+            repository: repository.to_owned(),
             start,
             head: head.to_owned(),
+            fetched,
         })
     }
 }
 
 impl PullComparison {
+    fn source(&self) -> git::ObjectSource<'_> {
+        git::ObjectSource::Pull(self.fetched.as_ref().map(|(_, objects)| objects))
+    }
+
+    pub fn has_fetched_objects(&self) -> bool {
+        self.fetched.is_some()
+    }
+
+    pub fn matches(
+        &self,
+        checkout: &Path,
+        repository: &str,
+        start: Option<&str>,
+        head: &str,
+    ) -> bool {
+        self.checkout == checkout
+            && self.repository.eq_ignore_ascii_case(repository)
+            && Some(self.start.as_str()) == start
+            && self.head == head
+    }
+
     pub fn start(&self) -> &str {
         &self.start
     }
@@ -154,7 +259,8 @@ impl PullComparison {
             &self.checkout,
             &self.start,
             &self.head,
-            Some(git::ObjectSource::Pull),
+            Some(self.source()),
+            |_| {},
         )
     }
 
@@ -184,12 +290,8 @@ impl PullComparison {
             let index = known.get(file.path.as_str()).copied();
             if let Some(index) = index {
                 let original = &files[index];
-                let hunks = file
-                    .patch
-                    .find("\n@@ ")
-                    .map_or("", |start| &file.patch[start + 1..]);
                 if !original.same_change(&file)
-                    || !hunks.starts_with(original.patch.trim_end_matches('\n'))
+                    || !original.matches_patch(&file.patch, file.pages.as_ref())
                 {
                     return Err(mismatch.into());
                 }
@@ -225,7 +327,7 @@ impl PullComparison {
                 &self.checkout,
                 commit,
                 path.as_bytes(),
-                Some(git::ObjectSource::Pull),
+                Some(self.source()),
                 read,
             );
             if details.byte_size.is_none() && details.format != Some("Submodule") {

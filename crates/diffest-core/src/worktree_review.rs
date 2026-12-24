@@ -174,6 +174,7 @@ impl Application {
         };
         update().map_err(error)?;
         transaction.commit().map_err(error)?;
+        self.publish_patches(patches.iter().map(|patch| &patch.file))?;
         Ok(StageWorktreePatchResult {
             patches,
             error: stage_error,

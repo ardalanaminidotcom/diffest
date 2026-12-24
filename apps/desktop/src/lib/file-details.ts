@@ -9,6 +9,7 @@ interface GitHubFileReview {
   accountId: number | null;
   repository: GitHubRepository;
   number: number;
+  pageResource?: number | undefined;
   revision: GitHubRevision;
   mergeBase: string | null;
   headRepository: GitHubRepository | null;
