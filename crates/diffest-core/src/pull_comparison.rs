@@ -237,6 +237,8 @@ impl PullBlobs<'_> {
 pub struct PullComparison {
     storage: PullStorage,
     missing: HashMap<String, git::PullEntry>,
+    // Regular additions and deletions only. A missing size still permits a rename.
+    rename_candidates: HashMap<String, Option<u64>>,
     patch_trees: Option<[String; 2]>,
     repository: String,
     start: String,
@@ -329,6 +331,7 @@ impl PullComparison {
         Ok(Self {
             storage,
             missing: HashMap::new(),
+            rename_candidates: HashMap::new(),
             patch_trees: None,
             repository: repository.to_owned(),
             start: merge_base.unwrap_or(base).to_owned(),
@@ -394,11 +397,11 @@ impl PullComparison {
                 .extract_if(.., |entry| !blobs.reserve(entry))
                 .map(|entry| (entry.file.path.clone(), entry)),
         );
-        let blobs: BTreeSet<_> = entries.iter().flat_map(git::PullEntry::blobs).collect();
+        let blob_ids: BTreeSet<_> = entries.iter().flat_map(git::PullEntry::blobs).collect();
         let mut missing = HashSet::new();
         // Keep refspecs below the Windows command line limit. If upload-pack
         // rejects an object, retry the rest without losing the entire batch.
-        for batch in blobs.into_iter().collect::<Vec<_>>().chunks(256) {
+        for batch in blob_ids.into_iter().collect::<Vec<_>>().chunks(256) {
             let mut ids = batch.to_vec();
             while !ids.is_empty() {
                 let Err(error) = comparison.fetch_objects(&[], &ids, token) else {
@@ -418,6 +421,24 @@ impl PullComparison {
         );
         if !comparison.missing.is_empty() {
             comparison.patch_trees = Some(git::pull_patch_trees(comparison.directory(), &entries)?);
+            let candidates = entries
+                .iter()
+                .chain(comparison.missing.values())
+                .filter_map(|entry| Some((&entry.file, entry.rename_blob()?)));
+            if ['A', 'D']
+                .into_iter()
+                .all(|status| candidates.clone().any(|(file, _)| file.status == status))
+            {
+                comparison.rename_candidates = candidates
+                    .map(|(file, id)| {
+                        let size = match blobs {
+                            PullBlobs::Automatic { sizes, .. } => sizes.get(id).copied(),
+                            PullBlobs::Requested => None,
+                        };
+                        (file.path.clone(), size)
+                    })
+                    .collect();
+            }
         }
         Ok(comparison)
     }
@@ -571,12 +592,57 @@ impl PullComparison {
             }
             recovered.push(file);
         }
-        if recovered.len() + changes.len() != expected {
+        let total = recovered.len() + changes.len();
+        if total < expected
+            || (total > expected && !self.defer_unpaired_renames(&mut changes, total - expected))
+        {
             return Err(mismatch.into());
         }
         recovered.extend(changes.into_values());
         *files = recovered;
         Ok(())
+    }
+
+    // A rename omitted by GitHub can be split when Git lacks either blob.
+    // Leave ambiguous paths for Load missing changes, without discarding
+    // independent patches or guessing which addition goes with which deletion.
+    fn defer_unpaired_renames(
+        &self,
+        changes: &mut BTreeMap<String, PullFile>,
+        excess: usize,
+    ) -> bool {
+        let sizes = |status, deferred_only| {
+            changes
+                .values()
+                .filter(|file| file.status == status && (!deferred_only || file.unavailable))
+                .filter_map(|file| self.rename_candidates.get(&file.path).copied())
+                .collect::<BTreeSet<_>>()
+        };
+        let additions = sizes('A', false);
+        let deletions = sizes('D', false);
+        let deferred_additions = sizes('A', true);
+        let deferred_deletions = sizes('D', true);
+        let (mut added, mut deleted, mut deferred) = (0, 0, 0);
+        changes.retain(|path, file| {
+            let Some(size) = self.rename_candidates.get(path) else {
+                return true;
+            };
+            let (count, opposite) = match (file.status, file.unavailable) {
+                ('A', true) => (&mut added, &deletions),
+                ('A', false) => (&mut added, &deferred_deletions),
+                ('D', true) => (&mut deleted, &additions),
+                ('D', false) => (&mut deleted, &deferred_additions),
+                _ => return true,
+            };
+            if !could_be_rename(*size, opposite) {
+                return true;
+            }
+            *count += 1;
+            deferred += usize::from(file.unavailable);
+            false
+        });
+        // Every extra entry needs a distinct pair and at least one missing blob.
+        excess <= added.min(deleted).min(deferred)
     }
 
     fn deferred_entry(&self, file: &PullFile) -> Option<(&Path, &git::PullEntry)> {
@@ -620,4 +686,17 @@ impl PullComparison {
                 .transpose()?,
         })
     }
+}
+
+// Git's default 50% similarity requires the smaller file to contain at
+// least half as many bytes as the larger. Unknown sizes prove nothing.
+fn could_be_rename(size: Option<u64>, opposite: &BTreeSet<Option<u64>>) -> bool {
+    let Some(size) = size else {
+        return !opposite.is_empty();
+    };
+    opposite.contains(&None)
+        || opposite
+            .range(Some(size.div_ceil(2))..=Some(size.saturating_mul(2)))
+            .next()
+            .is_some()
 }

@@ -889,6 +889,16 @@ pub(crate) struct PullEntry {
 }
 
 impl PullEntry {
+    // Git only scores inexact renames between regular files.
+    pub fn rename_blob(&self) -> Option<&str> {
+        let version = match self.file.status {
+            'A' => self.after.as_ref()?,
+            'D' => self.before.as_ref()?,
+            _ => return None,
+        };
+        matches!(version.mode.as_str(), "100644" | "100755").then_some(&version.object_id)
+    }
+
     pub fn blobs(&self) -> impl Iterator<Item = &str> {
         self.blob_pair().into_iter().flatten()
     }

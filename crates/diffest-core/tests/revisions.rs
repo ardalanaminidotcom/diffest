@@ -3449,6 +3449,127 @@ fn github_only_recovers_available_changes_with_thousands_of_deferred_files() {
 
 #[cfg(unix)]
 #[test]
+fn github_only_keeps_independent_patches_when_an_omitted_rename_is_deferred() {
+    let Some(upstream) = github_only_fixture(
+        "github_only_keeps_independent_patches_when_an_omitted_rename_is_deferred",
+    ) else {
+        return;
+    };
+    fs::write(upstream.join("old.txt"), "shared original line\nold\n").unwrap();
+    fs::write(upstream.join("updated.txt"), "before\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    let mut prefix = Vec::new();
+    for index in 0..3_000 {
+        let path = format!("file-{index:04}");
+        fs::write(upstream.join(&path), "line\n").unwrap();
+        prefix.push(diffest_core::PullFile {
+            path,
+            previous_path: None,
+            status: 'A',
+            patch: "@@ -0,0 +1 @@\n+line".into(),
+            pages: None,
+            additions: 1,
+            deletions: 0,
+            unavailable: false,
+        });
+    }
+    git(&upstream, &["mv", "old.txt", "renamed.txt"]);
+    fs::write(upstream.join("renamed.txt"), "shared original line\nnew\n").unwrap();
+    fs::write(upstream.join("updated.txt"), "after\n").unwrap();
+    fs::write(upstream.join("visible.txt"), "available\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(
+        &upstream,
+        &["commit", "-m", "Changes beyond the files response"],
+    );
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let blob = |spec| git(&upstream, &["rev-parse", spec]);
+    let sizes = std::collections::HashMap::from([
+        (blob("HEAD:file-0000"), 5),
+        (blob("HEAD^:old.txt"), 25),
+        (blob("HEAD:renamed.txt"), 25),
+        (blob("HEAD^:updated.txt"), 7),
+        (blob("HEAD:updated.txt"), 6),
+        (blob("HEAD:visible.txt"), 10),
+    ]);
+    // A missing old size makes both additions possible destinations. If both
+    // sizes are known, the 10-byte addition cannot be the 25-byte file's rename.
+    for (unknown, per_file, expect_addition) in [
+        (Some("HEAD:renamed.txt"), 50, true),
+        (Some("HEAD^:old.txt"), 50, false),
+        (None, 20, true),
+    ] {
+        let mut available = sizes.clone();
+        if let Some(spec) = unknown {
+            available.remove(&blob(spec));
+        }
+        let comparison = diffest_core::PullComparison::fetch(
+            "acme/widgets",
+            42,
+            [&base, &head],
+            Some(&base),
+            1,
+            None,
+            diffest_core::PullBlobs::Automatic {
+                sizes: &available,
+                remaining: &mut 20_000,
+                per_file,
+            },
+            |_| {},
+        )
+        .unwrap();
+        let mut files = prefix.clone();
+        assert!(comparison.recover_files(&mut files, 3_002).is_err());
+        assert_eq!(files.len(), prefix.len());
+        comparison.recover_files(&mut files, 3_003).unwrap();
+        let recovered = &files[3_000..];
+        assert!(
+            recovered
+                .iter()
+                .any(|file| file.path == "updated.txt" && file.patch.contains("-before\n+after"))
+        );
+        assert_eq!(
+            recovered
+                .iter()
+                .any(|file| file.path == "visible.txt" && file.patch.contains("+available")),
+            expect_addition
+        );
+        assert!(
+            files.len() < 3_003,
+            "Load missing changes must remain available"
+        );
+        assert!(
+            !recovered
+                .iter()
+                .any(|file| matches!(file.path.as_str(), "old.txt" | "renamed.txt"))
+        );
+    }
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Requested,
+        |_| {},
+    )
+    .unwrap();
+    assert!(comparison.recover_files(&mut prefix, 3_002).is_err());
+    comparison.recover_files(&mut prefix, 3_003).unwrap();
+    assert_eq!(prefix.len(), 3_003);
+    let rename = prefix
+        .iter()
+        .find(|file| file.path == "renamed.txt")
+        .unwrap();
+    assert_eq!(rename.previous_path.as_deref(), Some("old.txt"));
+    assert!(rename.patch.contains("-old\n+new"));
+}
+
+#[cfg(unix)]
+#[test]
 fn github_only_checks_the_pinned_symlink_blob_before_recovering_an_omitted_file() {
     let Some(upstream) = github_only_fixture(
         "github_only_checks_the_pinned_symlink_blob_before_recovering_an_omitted_file",
