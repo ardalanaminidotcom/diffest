@@ -3,8 +3,8 @@ use super::{
     UNEXPECTED_RESPONSE, checked, decode, is_public_repository, paged, send,
 };
 use diffest_core::{
-    Application, PatchPage, PatchPages, PatchStore, PullComparison, PullFile, PullFilePair,
-    PullRead,
+    Application, PatchPage, PatchPages, PatchStore, PullBlobs, PullComparison, PullFile,
+    PullFilePair, PullRead,
 };
 use reqwest::{
     RequestBuilder,
@@ -24,8 +24,8 @@ const ORGANIZATION_APPROVAL_REQUIRED: &str = "organization_approval_required";
 const REVISION_CHANGED: &str =
     "The pull request changed while its files were loading. Refresh to open the latest revision.";
 const MAX_PULL_FILES: usize = 3_000;
-// Share the automatic recovery budget across all downloaded versions and
-// generated patches. A reviewer can request the rest for the pinned revision.
+// Share the automatic recovery budget across Git blobs, REST downloads and
+// REST patch reconstruction. Only an explicit request can exceed it.
 const AUTOMATIC_RECOVERY_BYTES: u64 = 16 * 1024 * 1024;
 const PULL_PAGE_SIZE: usize = 25;
 const SEARCH_PAGES: usize = 1_000 / PULL_PAGE_SIZE;
@@ -634,6 +634,42 @@ impl GitHub {
         .await
     }
 
+    async fn blob_sizes(
+        &self,
+        repository: &Repository,
+        token: Option<&str>,
+        revisions: [&str; 2],
+    ) -> HashMap<String, u64> {
+        #[derive(Deserialize)]
+        struct Tree {
+            tree: Vec<Entry>,
+        }
+        #[derive(Deserialize)]
+        struct Entry {
+            sha: String,
+            size: Option<u64>,
+        }
+
+        // Match sizes by object ID, never by path. GitHub may truncate a
+        // recursive tree or omit sizes, so unknown blobs must stay deferred.
+        let mut sizes = HashMap::new();
+        for revision in revisions {
+            if !commit_id(revision) {
+                continue;
+            }
+            let path = format!("/repos/{}/git/trees/{revision}", repository.full_name);
+            let request = self.rest_get(&path, token).query(&[("recursive", "1")]);
+            if let Ok(tree) = self.json::<Tree>(request, PR_MISSING).await {
+                sizes.extend(
+                    tree.tree
+                        .into_iter()
+                        .filter_map(|entry| Some((entry.sha, entry.size?))),
+                );
+            }
+        }
+        sizes
+    }
+
     async fn pull_files(
         &self,
         token: Option<&str>,
@@ -1009,6 +1045,12 @@ pub async fn github_open_pull(
                 compare.matching_base(&files, current.changed_files, current.commits)
             }),
     };
+    // Leave room for smaller files if one automatic reconstruction is too large.
+    let (mut remaining, per_file) = if load_missing.is_some() {
+        (u64::MAX, u64::MAX)
+    } else {
+        (AUTOMATIC_RECOVERY_BYTES, AUTOMATIC_RECOVERY_BYTES / 2)
+    };
     let mut fetched = None;
     let checkout = checkout.filter(|path| !path.as_os_str().is_empty());
     // Keep GitHub's verified patch pages readable while Git fetches the
@@ -1034,7 +1076,18 @@ pub async fn github_open_pull(
         let cache_token = read_token
             .filter(|_| checkout.is_none() && !repository.public)
             .map(str::to_owned);
-        (files, merge_base, fetched) = tauri::async_runtime::spawn_blocking(move || {
+        let sizes = if checkout.is_none() && fetch.is_none() {
+            github
+                .blob_sizes(
+                    &repository,
+                    read_token,
+                    [start.as_deref().unwrap_or(&pinned.base), &pinned.head],
+                )
+                .await
+        } else {
+            HashMap::new()
+        };
+        (files, merge_base, fetched, remaining) = tauri::async_runtime::spawn_blocking(move || {
             let revisions = [pinned.base.as_str(), pinned.head.as_str()];
             let comparison = match checkout {
                 Some(path) => handle.state::<Application>().prepare_pull_comparison(
@@ -1051,6 +1104,15 @@ pub async fn github_open_pull(
                     start.as_deref(),
                     commits,
                     cache_token.as_deref(),
+                    if fetch.is_some() {
+                        PullBlobs::Requested
+                    } else {
+                        PullBlobs::Automatic {
+                            sizes: &sizes,
+                            remaining: &mut remaining,
+                            per_file,
+                        }
+                    },
                     |entries| {
                         let mut preview = files.clone();
                         // A rename with edits can appear as two entries until we have the blobs.
@@ -1074,19 +1136,13 @@ pub async fn github_open_pull(
             {
                 let base = comparison.start().to_owned();
                 let retained = comparison.has_fetched_objects().then_some(comparison);
-                return (files, Some(base), retained);
+                return (files, Some(base), retained, remaining);
             }
-            (files, start, None)
+            (files, start, None, remaining)
         })
         .await
         .map_err(|_| GitHubError::new(UNEXPECTED_RESPONSE))?;
     }
-    // Leave room for smaller files if one automatic reconstruction is too large.
-    let (mut remaining, per_file) = if load_missing.is_some() {
-        (u64::MAX, u64::MAX)
-    } else {
-        (AUTOMATIC_RECOVERY_BYTES, AUTOMATIC_RECOVERY_BYTES / 2)
-    };
     for file in files.iter_mut().filter(|file| file.needs_patch()) {
         if remaining == 0 {
             break;

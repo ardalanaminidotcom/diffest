@@ -3046,6 +3046,7 @@ fn github_only_review_retains_the_exact_blobs_across_a_force_push() {
             Some(&base),
             1,
             None,
+            diffest_core::PullBlobs::Requested,
             |_| {},
         )
     };
@@ -3152,6 +3153,7 @@ fn github_only_recovers_a_large_review_from_changed_blobs_and_gitlinks() {
         None,
         1,
         None,
+        diffest_core::PullBlobs::Requested,
         |entries| paths = entries,
     )
     .unwrap();
@@ -3241,6 +3243,7 @@ fn github_only_recovers_other_files_when_one_blob_is_unavailable() {
         Some(&base),
         1,
         None,
+        diffest_core::PullBlobs::Requested,
         |_| {},
     )
     .unwrap();
@@ -3274,4 +3277,81 @@ fn github_only_recovers_other_files_when_one_blob_is_unavailable() {
         .find(|file| file.path == "missing.txt")
         .unwrap();
     assert!(missing.needs_patch());
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_limits_automatic_blobs_before_downloading_or_diffing_them() {
+    let Some(upstream) = github_only_fixture(
+        "github_only_limits_automatic_blobs_before_downloading_or_diffing_them",
+    ) else {
+        return;
+    };
+    fs::write(upstream.join("a.txt"), "a".repeat(4_000)).unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Original"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    fs::write(upstream.join("1.txt"), "d".repeat(8_001)).unwrap();
+    fs::write(upstream.join("a.txt"), "b".repeat(4_000)).unwrap();
+    fs::copy(upstream.join("a.txt"), upstream.join("copy.txt")).unwrap();
+    fs::write(upstream.join("b.txt"), "c".repeat(4_000)).unwrap();
+    fs::write(
+        upstream.join("compressed.txt"),
+        "x".repeat(16 * 1024 * 1024 + 1),
+    )
+    .unwrap();
+    fs::write(upstream.join("unknown.txt"), "missing size").unwrap();
+    fs::write(upstream.join("z.txt"), "small\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Mixed sizes"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let blob = |spec| git(&upstream, &["rev-parse", spec]);
+    let sizes = std::collections::HashMap::from([
+        (blob("HEAD:1.txt"), 8_001_u64),
+        (blob("HEAD^:a.txt"), 4_000),
+        (blob("HEAD:a.txt"), 4_000),
+        (blob("HEAD:b.txt"), 4_000),
+        (blob("HEAD:compressed.txt"), 16 * 1024 * 1024 + 1),
+        (blob("HEAD:z.txt"), 6),
+    ]);
+    let mut remaining = 10_000_u64;
+    let mut paths = Vec::new();
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Automatic {
+            sizes: &sizes,
+            remaining: &mut remaining,
+            per_file: 8_000,
+        },
+        |entries| paths = entries,
+    )
+    .unwrap();
+    assert_eq!(paths.len(), 7);
+    for path in ["1.txt", "b.txt", "compressed.txt", "unknown.txt"] {
+        assert!(
+            comparison
+                .file_versions(path, None, 'A', FileRead::DiffText)
+                .is_err(),
+            "{path} should not have been downloaded"
+        );
+    }
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 7).unwrap();
+    let file = |name| files.iter().find(|file| file.path == name).unwrap();
+    assert!(file("a.txt").patch.contains("+bbbb"));
+    assert!(file("z.txt").patch.contains("+small"));
+    assert!(file("1.txt").needs_patch());
+    assert!(file("b.txt").needs_patch());
+    assert!(
+        file("copy.txt").needs_patch(),
+        "shared blobs still cost a second diff"
+    );
+    assert!(file("compressed.txt").needs_patch());
+    assert!(file("unknown.txt").needs_patch());
+    assert_eq!(remaining, 1_994);
 }

@@ -5,7 +5,7 @@ use crate::{
 use serde::Serialize;
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -182,6 +182,41 @@ pub enum PullRead {
     File { status: char },
 }
 
+pub enum PullBlobs<'a> {
+    Automatic {
+        sizes: &'a HashMap<String, u64>,
+        remaining: &'a mut u64,
+        per_file: u64,
+    },
+    Requested,
+}
+
+impl PullBlobs<'_> {
+    fn reserve(&mut self, blobs: &[String]) -> bool {
+        let Self::Automatic {
+            sizes,
+            remaining,
+            per_file,
+        } = self
+        else {
+            return true;
+        };
+        // Charge both versions for each path before deduplication. Reused
+        // blobs still cost Git work for each copy in the diff.
+        let Some(bytes) = blobs
+            .iter()
+            .try_fold(0_u64, |sum, id| sum.checked_add(*sizes.get(id)?))
+        else {
+            return false;
+        };
+        if bytes > *per_file || bytes > **remaining {
+            return false;
+        }
+        **remaining -= bytes;
+        true
+    }
+}
+
 pub struct PullComparison {
     storage: PullStorage,
     missing: Vec<ChangedFile>,
@@ -289,6 +324,7 @@ impl PullComparison {
         merge_base: Option<&str>,
         commits: usize,
         token: Option<&str>,
+        mut blobs: PullBlobs<'_>,
         on_paths: impl FnOnce(Vec<PullFile>),
     ) -> Result<Self, String> {
         if !project_sources::valid_full_name(repository) {
@@ -327,12 +363,17 @@ impl PullComparison {
                 token,
             )?;
         }
-        let entries = git::pull_entries(comparison.directory(), &comparison.start, head)?;
+        let mut entries = git::pull_entries(comparison.directory(), &comparison.start, head)?;
         on_paths(
             entries
                 .iter()
                 .map(|entry| PullFile::pending(&entry.file))
                 .collect(),
+        );
+        comparison.missing.extend(
+            entries
+                .extract_if(.., |entry| !blobs.reserve(&entry.blobs))
+                .map(|entry| entry.file),
         );
         let blobs: BTreeSet<_> = entries
             .iter()
@@ -354,11 +395,12 @@ impl PullComparison {
                 missing.insert(ids.swap_remove(index).to_owned());
             }
         }
-        comparison.missing = entries
-            .into_iter()
-            .filter(|entry| entry.blobs.iter().any(|id| missing.contains(id)))
-            .map(|entry| entry.file)
-            .collect();
+        comparison.missing.extend(
+            entries
+                .into_iter()
+                .filter(|entry| entry.blobs.iter().any(|id| missing.contains(id)))
+                .map(|entry| entry.file),
+        );
         Ok(comparison)
     }
 
