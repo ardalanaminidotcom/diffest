@@ -571,7 +571,6 @@ impl Application {
             &start,
             &end,
             objects.map(git::ObjectSource::Snapshot),
-            &[],
             paths,
         )?;
         Ok(Comparison {

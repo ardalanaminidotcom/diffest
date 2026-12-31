@@ -505,13 +505,7 @@ impl PatchStore {
         pair: &PullFilePair,
         remaining: &mut u64,
     ) -> Result<(String, Option<PatchPages>), String> {
-        let inline = self.inline;
-        let offset = self
-            .backing_file()
-            .and_then(|mut file| file.seek(SeekFrom::End(0)))
-            .map_err(|error| error.to_string())?;
-        let mut result = None;
-        let status = crate::git::stream_git(
+        self.compare_download(
             pair.0.path(),
             &[
                 "diff",
@@ -524,20 +518,82 @@ impl PatchStore {
                 "before",
                 "after",
             ],
-            |stdout| {
-                let limit = remaining.saturating_add(1);
-                let mut input = stdout.take(limit);
-                let diff = self.index(io::BufReader::new(&mut input));
-                let consumed = limit - input.limit();
-                if consumed > *remaining {
-                    *remaining = 0;
-                    return Err("The remaining patch needs an explicit download.".into());
-                }
-                *remaining -= consumed;
-                result = Some(diff?);
-                Ok(())
-            },
-        );
+            None,
+            remaining,
+        )
+    }
+
+    pub(crate) fn compare_pinned_pair(
+        &mut self,
+        directory: &std::path::Path,
+        entry: &crate::git::PullEntry,
+        pair: &PullFilePair,
+        remaining: &mut u64,
+    ) -> Result<(String, Option<PatchPages>), String> {
+        use crate::git::{self, ObjectSource};
+        let source = Some(ObjectSource::PullCache(None));
+        for (blob, path) in entry
+            .blob_pair()
+            .into_iter()
+            .zip([pair.before(), pair.after()])
+        {
+            let Some(expected) = blob else { continue };
+            let id = git::git_with_objects(
+                directory,
+                &["hash-object", "-w", "--no-filters", "--"],
+                &[path.as_os_str()],
+                source,
+            )?;
+            if id.trim_ascii_end() != expected.as_bytes() {
+                return Err("The downloaded blob does not match the reviewed file.".into());
+            }
+        }
+        // Diff the original modes and object IDs, including symlinks, without
+        // creating symlinks or following them on the local filesystem.
+        let [before, after] = git::pull_patch_trees(directory, std::slice::from_ref(entry))?;
+        self.compare_download(
+            directory,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--find-renames",
+                &before,
+                &after,
+                "--",
+            ],
+            source,
+            remaining,
+        )
+    }
+
+    fn compare_download(
+        &mut self,
+        directory: &std::path::Path,
+        args: &[&str],
+        source: Option<crate::git::ObjectSource<'_>>,
+        remaining: &mut u64,
+    ) -> Result<(String, Option<PatchPages>), String> {
+        let inline = self.inline;
+        let offset = self
+            .backing_file()
+            .and_then(|mut file| file.seek(SeekFrom::End(0)))
+            .map_err(|error| error.to_string())?;
+        let mut result = None;
+        let status = crate::git::stream_git(directory, args, source, |stdout| {
+            let limit = remaining.saturating_add(1);
+            let mut input = stdout.take(limit);
+            let diff = self.index(io::BufReader::new(&mut input));
+            let consumed = limit - input.limit();
+            if consumed > *remaining {
+                *remaining = 0;
+                return Err("The remaining patch needs an explicit download.".into());
+            }
+            *remaining -= consumed;
+            result = Some(diff?);
+            Ok(())
+        });
         if let Err(error) = status {
             // Discard every partial page from this attempt, preserving earlier files.
             self.inline = inline;

@@ -97,6 +97,7 @@ fn git_with_storage(
         paths,
         index,
         objects,
+        Stdio::null(),
         |stdout| {
             let mut output = Vec::new();
             stdout
@@ -119,9 +120,20 @@ fn git_with_storage(
 pub(crate) fn stream_git(
     directory: &Path,
     args: &[&str],
+    objects: Option<ObjectSource<'_>>,
     read: impl FnOnce(ChildStdout) -> Result<(), String>,
 ) -> Result<(), String> {
-    run_git(directory, args, &[], None, None, read, |_| &[]).map(|_| ())
+    run_git(
+        directory,
+        args,
+        &[],
+        None,
+        objects,
+        Stdio::null(),
+        read,
+        |_| &[],
+    )
+    .map(|_| ())
 }
 
 const NONINTERACTIVE_CREDENTIALS: &str = "credential.interactive=false";
@@ -132,6 +144,7 @@ fn run_git<T>(
     paths: &[&OsStr],
     index: Option<&Path>,
     objects: Option<ObjectSource<'_>>,
+    input: Stdio,
     read: impl FnOnce(ChildStdout) -> Result<T, String>,
     failure_output: fn(&T) -> &[u8],
 ) -> Result<(T, Vec<u8>), String> {
@@ -227,7 +240,7 @@ fn run_git<T>(
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -871,7 +884,23 @@ pub(crate) fn merge_base(checkout: &Path, base: &str, target: &str) -> Result<St
 
 pub(crate) struct PullEntry {
     pub file: ChangedFile,
-    pub blobs: Vec<String>,
+    before: Option<PatchVersion>,
+    after: Option<PatchVersion>,
+}
+
+impl PullEntry {
+    pub fn blobs(&self) -> impl Iterator<Item = &str> {
+        self.blob_pair().into_iter().flatten()
+    }
+
+    pub fn blob_pair(&self) -> [Option<&str>; 2] {
+        [&self.before, &self.after].map(|version| {
+            version
+                .as_ref()
+                .filter(|version| version.mode != GITLINK_MODE)
+                .map(|version| version.object_id.as_str())
+        })
+    }
 }
 
 // Exact renames can be detected from the tree alone. Gitlinks are commit
@@ -905,11 +934,6 @@ pub(crate) fn pull_entries(
         .into_iter()
         .map(|record| {
             let [old, new, before, after] = record.versions();
-            let blobs = [(old, before), (new, after)]
-                .into_iter()
-                .filter(|(mode, _)| !matches!(*mode, MISSING_MODE | GITLINK_MODE))
-                .map(|(_, id)| id.to_owned())
-                .collect();
             PullEntry {
                 file: ChangedFile::new(
                     record.status,
@@ -917,10 +941,63 @@ pub(crate) fn pull_entries(
                     record.previous_path,
                     String::new(),
                 ),
-                blobs,
+                before: version(old, before),
+                after: version(new, after),
             }
         })
         .collect())
+}
+
+// Keep all available rename candidates in one diff without passing any
+// repository paths on the command line. Only the bare review cache is written.
+pub(crate) fn pull_patch_trees(
+    directory: &Path,
+    entries: &[PullEntry],
+) -> Result<[String; 2], String> {
+    use std::io::{Seek, Write};
+
+    let source = Some(ObjectSource::PullCache(None));
+    let tree = |before: bool| -> Result<String, String> {
+        let scratch = tempfile::tempdir_in(directory).map_err(index_error)?;
+        let index = scratch.path().join("index");
+        let input = tempfile::tempfile_in(scratch.path()).map_err(index_error)?;
+        let mut input = io::BufWriter::new(input);
+        for entry in entries {
+            let file = &entry.file;
+            let (version, path) = if before {
+                (
+                    &entry.before,
+                    file.previous_path_bytes()
+                        .unwrap_or_else(|| file.path_bytes()),
+                )
+            } else {
+                (&entry.after, file.path_bytes())
+            };
+            if let Some(version) = version {
+                write!(input, "{} {}\t", version.mode, version.object_id)
+                    .and_then(|_| input.write_all(path))
+                    .and_then(|_| input.write_all(&[0]))
+                    .map_err(index_error)?;
+            }
+        }
+        let mut input = input
+            .into_inner()
+            .map_err(|error| index_error(error.into_error()))?;
+        input.rewind().map_err(index_error)?;
+        run_git(
+            directory,
+            &["update-index", "-z", "--index-info"],
+            &[],
+            Some(&index),
+            source,
+            input.into(),
+            |_| Ok(()),
+            |_| &[],
+        )?;
+        let (output, _) = git_with_storage(directory, &["write-tree"], &[], Some(&index), source)?;
+        Ok(String::from_utf8_lossy(&output).trim_end().into())
+    };
+    Ok([tree(true)?, tree(false)?])
 }
 
 pub(crate) fn compare_commits(
@@ -928,18 +1005,11 @@ pub(crate) fn compare_commits(
     start: &str,
     end: &str,
     objects: Option<ObjectSource<'_>>,
-    missing: &[ChangedFile],
     on_paths: impl FnOnce(Vec<String>),
 ) -> Result<Vec<ChangedFile>, String> {
-    let exclude: Vec<_> = missing
-        .iter()
-        .flat_map(|file| std::iter::once(&file.path).chain(file.previous_path.as_ref()))
-        .map(|path| format!(":(exclude,literal){path}"))
-        .collect();
     let mut args = vec!["diff", "--patch-with-raw", "-z", "--find-renames"];
     args.extend(PATCH_OPTIONS);
     args.extend([start, end, "--"]);
-    args.extend(exclude.iter().map(String::as_str));
     let mut files = Vec::new();
     stream_patches(
         checkout,
@@ -1178,6 +1248,7 @@ pub(crate) fn uncommitted_patches_for(
             &[os_path(path)?],
             None,
             None,
+            Stdio::null(),
             |stdout| {
                 store
                     .read(&mut BufReader::new(stdout), &mut Vec::new(), None)
@@ -1530,6 +1601,7 @@ fn stream_patches(
         paths,
         index,
         objects,
+        Stdio::null(),
         |stdout| {
             let mut input = BufReader::new(stdout);
             // Git emits all NUL-separated raw records first, followed by one
@@ -1614,7 +1686,7 @@ mod tests {
         let (storage, objects) = crate::Application::temporary_review_objects(path).unwrap();
         super::fetch_pull_objects(path, "origin", 42, &[&base, &head], &objects).unwrap();
         let source = super::ObjectSource::Pull(Some(&objects));
-        let files = super::compare_commits(path, &base, &head, Some(source), &[], |_| {}).unwrap();
+        let files = super::compare_commits(path, &base, &head, Some(source), |_| {}).unwrap();
         storage.close().unwrap();
         assert!(super::resolve_commit(path, &head).is_err());
         assert!(super::resolve_commit(path, &base).is_err());

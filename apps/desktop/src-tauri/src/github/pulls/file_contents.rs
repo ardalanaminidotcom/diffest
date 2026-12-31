@@ -54,20 +54,37 @@ impl PullFileSource {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Download<'a> {
+    Blob(&'a str),
+    Path { revision: &'a str, path: &'a str },
+}
+
 impl GitHub {
     async fn file_response(
         &self,
         repository: &Repository,
         token: Option<&str>,
-        revision: &str,
-        path: &str,
+        version: Download<'_>,
     ) -> Result<reqwest::Response> {
-        let mut url = Url::parse(&format!("{API}/repos/{}/contents", repository.full_name))
-            .map_err(|_| GitHubError::new(FILE_UNAVAILABLE))?;
-        url.path_segments_mut()
-            .map_err(|_| GitHubError::new(FILE_UNAVAILABLE))?
-            .extend(path.split('/'));
-        url.query_pairs_mut().append_pair("ref", revision);
+        let root = format!("{API}/repos/{}", repository.full_name);
+        let unavailable = |_| GitHubError::new(FILE_UNAVAILABLE);
+        let url = match version {
+            // The Contents endpoint can follow symlinks. When we know the
+            // object ID, request exactly the bytes stored in the tree.
+            Download::Blob(id) if commit_id(id) => {
+                Url::parse(&format!("{root}/git/blobs/{id}")).map_err(unavailable)?
+            }
+            Download::Path { revision, path } if commit_id(revision) && valid_path(path) => {
+                let mut url = Url::parse(&format!("{root}/contents")).map_err(unavailable)?;
+                url.path_segments_mut()
+                    .map_err(|_| GitHubError::new(FILE_UNAVAILABLE))?
+                    .extend(path.split('/'));
+                url.query_pairs_mut().append_pair("ref", revision);
+                url
+            }
+            _ => return Err(GitHubError::new(FILE_UNAVAILABLE)),
+        };
         let request = self.rest_headers(self.client.get(url), "application/vnd.github.raw+json");
         let mut response = send(match token {
             Some(token) => request.bearer_auth(token),
@@ -103,18 +120,15 @@ impl GitHub {
         &self,
         repository: &Repository,
         token: Option<&str>,
-        revision: &str,
-        path: &str,
+        version: Download<'_>,
         destination: PathBuf,
         remaining: &mut u64,
     ) -> Result<()> {
         use std::io::Write;
-        if *remaining == 0 || !valid_path(path) || !commit_id(revision) {
+        if *remaining == 0 {
             return Err(GitHubError::new(FILE_UNAVAILABLE));
         }
-        let mut response = self
-            .file_response(repository, token, revision, path)
-            .await?;
+        let mut response = self.file_response(repository, token, version).await?;
         if response
             .content_length()
             .is_some_and(|size| size > *remaining)
@@ -150,7 +164,7 @@ impl GitHub {
         read: FileRead,
     ) -> Result<FileVersionDetails> {
         let mut response = self
-            .file_response(repository, token, revision, path)
+            .file_response(repository, token, Download::Path { revision, path })
             .await?;
         let size = response.content_length();
         if let Some(size) = size.filter(|&size| size > read.limit()) {

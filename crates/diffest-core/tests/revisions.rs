@@ -3004,9 +3004,27 @@ exec git upload-pack "$DIFFEST_TEST_GITHUB_REMOTE/project"
     )
     .unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    // Enforce the Windows command-line limit for our ASCII fixture paths.
+    let wrapper = temp.path().join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+args="$*"
+if [ "${#args}" -ge 32767 ]; then
+    echo "Git command exceeds Windows command-line limit" >&2
+    exit 1
+fi
+PATH="$DIFFEST_TEST_PATH"
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
     let output = Command::new(env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env(FIXTURE, temp.path())
+        .env("DIFFEST_TEST_PATH", env::var_os("PATH").unwrap())
+        .env("PATH", temp.path())
         .env("GIT_EXEC_PATH", temp.path())
         .output()
         .unwrap();
@@ -3262,9 +3280,15 @@ fn github_only_recovers_other_files_when_one_blob_is_unavailable() {
     assert_eq!(files[0].previous_path.as_deref(), Some("old.txt"));
     assert!(files[0].needs_patch());
     assert!(files[0].patch.ends_with("+fir"));
+    let pair = diffest_core::PullFilePair::new().unwrap();
+    fs::write(pair.before(), "shared original line\nold\n").unwrap();
+    fs::write(pair.after(), "shared original line\nfirst\n").unwrap();
+    let mut remaining = 1_000;
     files[0].recover_patch(
-        "@@ -1,2 +1,2 @@\n shared original line\n-old\n+first\n".into(),
-        None,
+        &pair,
+        Some(&comparison),
+        &mut diffest_core::PatchStore::default(),
+        &mut remaining,
     );
     assert!(!files[0].needs_patch());
     let good = files
@@ -3354,4 +3378,134 @@ fn github_only_limits_automatic_blobs_before_downloading_or_diffing_them() {
     assert!(file("compressed.txt").needs_patch());
     assert!(file("unknown.txt").needs_patch());
     assert_eq!(remaining, 1_994);
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_recovers_available_changes_with_thousands_of_deferred_files() {
+    let Some(upstream) = github_only_fixture(
+        "github_only_recovers_available_changes_with_thousands_of_deferred_files",
+    ) else {
+        return;
+    };
+    fs::write(upstream.join("a.txt"), "shared original line\nold\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    let renamed = "z [renamed]\nfile.txt";
+    git(&upstream, &["mv", "a.txt", renamed]);
+    fs::write(upstream.join(renamed), "shared original line\nnew\n").unwrap();
+    fs::create_dir(upstream.join("generated")).unwrap();
+    for index in 0..3_100 {
+        fs::write(
+            upstream.join(format!("generated/file-{index}.txt")),
+            "deferred\n",
+        )
+        .unwrap();
+    }
+    fs::write(upstream.join("zz.txt"), "available\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Defer generated files"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let sizes = std::collections::HashMap::from([
+        (git(&upstream, &["rev-parse", "HEAD^:a.txt"]), 25),
+        (
+            git(&upstream, &["rev-parse", &format!("HEAD:{renamed}")]),
+            25,
+        ),
+        (git(&upstream, &["rev-parse", "HEAD:zz.txt"]), 10),
+    ]);
+    let mut remaining = 100;
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Automatic {
+            sizes: &sizes,
+            remaining: &mut remaining,
+            per_file: 50,
+        },
+        |_| {},
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 3_102).unwrap();
+    assert_eq!(
+        files.iter().filter(|file| file.needs_patch()).count(),
+        3_100
+    );
+    let change = files.iter().find(|file| file.path == renamed).unwrap();
+    assert_eq!(change.previous_path.as_deref(), Some("a.txt"));
+    assert!(change.patch.contains("-old\n+new"));
+    assert!(
+        files
+            .iter()
+            .any(|file| file.path == "zz.txt" && file.patch.contains("+available"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_checks_the_pinned_symlink_blob_before_recovering_an_omitted_file() {
+    let Some(upstream) = github_only_fixture(
+        "github_only_checks_the_pinned_symlink_blob_before_recovering_an_omitted_file",
+    ) else {
+        return;
+    };
+    fs::write(upstream.join("target.txt"), "unrelated contents\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Original target"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    std::os::unix::fs::symlink("target.txt", upstream.join("link")).unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Add symlink"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let mut remaining = 100_000;
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Automatic {
+            sizes: &Default::default(),
+            remaining: &mut remaining,
+            per_file: 50_000,
+        },
+        |_| {},
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 1).unwrap();
+    let link = &mut files[0];
+    assert!(link.needs_patch());
+    let blob = git(&upstream, &["rev-parse", "HEAD:link"]);
+    assert_eq!(
+        comparison.deferred_blobs(link),
+        Some([None, Some(blob.as_str())])
+    );
+    let pair = diffest_core::PullFilePair::new().unwrap();
+    let mut store = diffest_core::PatchStore::default();
+    fs::write(pair.after(), "unrelated contents\n").unwrap();
+    link.recover_patch(&pair, Some(&comparison), &mut store, &mut remaining);
+    assert!(
+        link.needs_patch(),
+        "the target file is not the symlink blob"
+    );
+    assert!(link.patch.is_empty());
+
+    fs::write(pair.after(), "target.txt").unwrap();
+    link.recover_patch(&pair, None, &mut store, &mut remaining);
+    assert!(
+        link.needs_patch(),
+        "counts alone cannot verify a missing entry"
+    );
+    link.recover_patch(&pair, Some(&comparison), &mut store, &mut remaining);
+    assert!(!link.needs_patch());
+    assert!(link.patch.contains("+target.txt"));
+    assert!(link.patch.contains("new file mode 120000"));
 }

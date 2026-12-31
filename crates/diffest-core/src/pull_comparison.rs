@@ -1,6 +1,6 @@
 use crate::{
-    Application, ChangedFile, FileDetails, FileRead, PatchPages, file_details::tree_version, git,
-    project_sources,
+    Application, ChangedFile, FileDetails, FileRead, PatchPages, PatchStore, PullFilePair,
+    file_details::tree_version, git, project_sources,
 };
 use serde::Serialize;
 use std::{
@@ -51,13 +51,30 @@ impl PullFile {
             || changed_lines(&self.patch, self.pages.as_ref()) != (self.additions, self.deletions)
     }
 
-    pub fn recover_patch(&mut self, patch: String, pages: Option<PatchPages>) {
-        let counts = changed_lines(&patch, pages.as_ref());
+    pub fn recover_patch(
+        &mut self,
+        pair: &PullFilePair,
+        comparison: Option<&PullComparison>,
+        store: &mut PatchStore,
+        remaining: &mut u64,
+    ) {
         let unknown_counts = self.unavailable && (self.additions, self.deletions) == (0, 0);
-        if (counts == (self.additions, self.deletions) || unknown_counts)
-            && (counts != (0, 0) || patch.contains("Binary files "))
-            && self.matches_patch(&patch, pages.as_ref())
-        {
+        let result = match comparison.and_then(|comparison| comparison.deferred_entry(self)) {
+            Some((directory, entry)) => {
+                store.compare_pinned_pair(directory, entry, pair, remaining)
+            }
+            // Without GitHub's counts or a pinned blob there is no evidence for a patch.
+            None if unknown_counts => return,
+            None => store.compare_pair(pair, remaining),
+        };
+        let Ok((patch, pages)) = result else {
+            return;
+        };
+        let counts = changed_lines(&patch, pages.as_ref());
+        if !unknown_counts && counts != (self.additions, self.deletions) {
+            return;
+        }
+        if (!patch.is_empty() || pages.is_some()) && self.matches_patch(&patch, pages.as_ref()) {
             (self.additions, self.deletions) = counts;
             self.unavailable = false;
             self.patch = patch;
@@ -192,7 +209,7 @@ pub enum PullBlobs<'a> {
 }
 
 impl PullBlobs<'_> {
-    fn reserve(&mut self, blobs: &[String]) -> bool {
+    fn reserve(&mut self, entry: &git::PullEntry) -> bool {
         let Self::Automatic {
             sizes,
             remaining,
@@ -203,8 +220,8 @@ impl PullBlobs<'_> {
         };
         // Charge both versions for each path before deduplication. Reused
         // blobs still cost Git work for each copy in the diff.
-        let Some(bytes) = blobs
-            .iter()
+        let Some(bytes) = entry
+            .blobs()
             .try_fold(0_u64, |sum, id| sum.checked_add(*sizes.get(id)?))
         else {
             return false;
@@ -219,7 +236,8 @@ impl PullBlobs<'_> {
 
 pub struct PullComparison {
     storage: PullStorage,
-    missing: Vec<ChangedFile>,
+    missing: HashMap<String, git::PullEntry>,
+    patch_trees: Option<[String; 2]>,
     repository: String,
     start: String,
     head: String,
@@ -310,7 +328,8 @@ impl PullComparison {
         }
         Ok(Self {
             storage,
-            missing: Vec::new(),
+            missing: HashMap::new(),
+            patch_trees: None,
             repository: repository.to_owned(),
             start: merge_base.unwrap_or(base).to_owned(),
             head: head.to_owned(),
@@ -372,13 +391,10 @@ impl PullComparison {
         );
         comparison.missing.extend(
             entries
-                .extract_if(.., |entry| !blobs.reserve(&entry.blobs))
-                .map(|entry| entry.file),
+                .extract_if(.., |entry| !blobs.reserve(entry))
+                .map(|entry| (entry.file.path.clone(), entry)),
         );
-        let blobs: BTreeSet<_> = entries
-            .iter()
-            .flat_map(|entry| entry.blobs.iter().map(String::as_str))
-            .collect();
+        let blobs: BTreeSet<_> = entries.iter().flat_map(git::PullEntry::blobs).collect();
         let mut missing = HashSet::new();
         // Keep refspecs below the Windows command line limit. If upload-pack
         // rejects an object, retry the rest without losing the entire batch.
@@ -397,10 +413,12 @@ impl PullComparison {
         }
         comparison.missing.extend(
             entries
-                .into_iter()
-                .filter(|entry| entry.blobs.iter().any(|id| missing.contains(id)))
-                .map(|entry| entry.file),
+                .extract_if(.., |entry| entry.blobs().any(|id| missing.contains(id)))
+                .map(|entry| (entry.file.path.clone(), entry)),
         );
+        if !comparison.missing.is_empty() {
+            comparison.patch_trees = Some(git::pull_patch_trees(comparison.directory(), &entries)?);
+        }
         Ok(comparison)
     }
 
@@ -494,14 +512,11 @@ impl PullComparison {
     }
 
     pub fn files(&self) -> Result<Vec<ChangedFile>, String> {
-        git::compare_commits(
-            self.directory(),
-            &self.start,
-            &self.head,
-            Some(self.source()),
-            &self.missing,
-            |_| {},
-        )
+        let (start, end) = match &self.patch_trees {
+            Some([start, end]) => (start, end),
+            None => (&self.start, &self.head),
+        };
+        git::compare_commits(self.directory(), start, end, Some(self.source()), |_| {})
     }
 
     /// Keep GitHub's paths, order and line coordinates. A prefix can have
@@ -511,7 +526,7 @@ impl PullComparison {
         let mismatch = "The Git comparison does not match the pull request.";
         if local
             .iter()
-            .chain(&self.missing)
+            .chain(self.missing.values().map(|entry| &entry.file))
             .any(|file| file.path_bytes.is_some() || file.previous_path_bytes.is_some())
         {
             return Err(mismatch.into());
@@ -519,7 +534,11 @@ impl PullComparison {
         let mut changes: BTreeMap<_, _> = local
             .into_iter()
             .map(PullFile::from_git)
-            .chain(self.missing.iter().map(PullFile::pending))
+            .chain(
+                self.missing
+                    .values()
+                    .map(|entry| PullFile::pending(&entry.file)),
+            )
             .map(|file| (file.path.clone(), file))
             .collect();
         let mut recovered = Vec::with_capacity(changes.len());
@@ -558,6 +577,18 @@ impl PullComparison {
         recovered.extend(changes.into_values());
         *files = recovered;
         Ok(())
+    }
+
+    fn deferred_entry(&self, file: &PullFile) -> Option<(&Path, &git::PullEntry)> {
+        let entry = self.missing.get(&file.path)?;
+        // An edited rename may still be a separate deletion and addition in
+        // the tree index. Never use only one half as the entire comparison.
+        (file.previous_path == entry.file.previous_path).then(|| (self.directory(), entry))
+    }
+
+    pub fn deferred_blobs(&self, file: &PullFile) -> Option<[Option<&str>; 2]> {
+        self.deferred_entry(file)
+            .map(|(_, entry)| entry.blob_pair())
     }
 
     pub fn file_versions(

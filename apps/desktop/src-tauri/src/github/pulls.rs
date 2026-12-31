@@ -6,6 +6,7 @@ use diffest_core::{
     Application, PatchPage, PatchPages, PatchStore, PullBlobs, PullComparison, PullFile,
     PullFilePair, PullRead,
 };
+use file_contents::Download;
 use reqwest::{
     RequestBuilder,
     header::{ACCEPT, HeaderMap, HeaderValue, LINK},
@@ -731,22 +732,18 @@ impl GitHub {
         &self,
         repository: &Repository,
         token: Option<&str>,
-        base: Option<&str>,
-        head: &str,
         fork: Option<&Repository>,
-        file: &PullFile,
+        [before, after]: [Option<Download<'_>>; 2],
         remaining: &mut u64,
     ) -> Result<PullFilePair> {
         let pair = PullFilePair::new().map_err(|_| GitHubError::new(PR_MISSING))?;
-        if file.status != 'A' {
-            let start = base.ok_or_else(|| GitHubError::new(PR_MISSING))?;
-            let path = file.previous_path.as_deref().unwrap_or(&file.path);
-            self.download_version(repository, token, start, path, pair.before(), remaining)
+        if let Some(before) = before {
+            self.download_version(repository, token, before, pair.before(), remaining)
                 .await?;
         }
-        if file.status != 'D' {
+        if let Some(after) = after {
             if let Err(error) = self
-                .download_version(repository, token, head, &file.path, pair.after(), remaining)
+                .download_version(repository, token, after, pair.after(), remaining)
                 .await
             {
                 let Some(fork) =
@@ -758,7 +755,7 @@ impl GitHub {
                 if let Some(token) = token {
                     self.verify_repository(token, fork).await?;
                 }
-                self.download_version(fork, token, head, &file.path, pair.after(), remaining)
+                self.download_version(fork, token, after, pair.after(), remaining)
                     .await?;
             }
         }
@@ -1149,20 +1146,40 @@ pub async fn github_open_pull(
         }
         let allowance = remaining.min(per_file);
         let mut available = allowance;
+        let sources = if let Some(blobs) = fetched
+            .as_ref()
+            .and_then(|cache| cache.deferred_blobs(file))
+        {
+            blobs.map(|id| id.map(Download::Blob))
+        } else {
+            let before = if file.status == 'A' {
+                None
+            } else {
+                let Some(revision) = merge_base.as_deref() else {
+                    continue;
+                };
+                Some(Download::Path {
+                    revision,
+                    path: file.previous_path.as_deref().unwrap_or(&file.path),
+                })
+            };
+            let after = (file.status != 'D').then_some(Download::Path {
+                revision: &revision.head,
+                path: &file.path,
+            });
+            [before, after]
+        };
         if let Ok(pair) = github
             .missing_patch(
                 &repository,
                 read_token,
-                merge_base.as_deref(),
-                &revision.head,
                 head_repository.as_ref(),
-                file,
+                sources,
                 &mut available,
             )
             .await
-            && let Ok((text, pages)) = store.compare_pair(&pair, &mut available)
         {
-            file.recover_patch(text, pages);
+            file.recover_patch(&pair, fetched.as_ref(), &mut store, &mut available);
         }
         remaining -= allowance - available;
     }
