@@ -2621,6 +2621,7 @@ fn pull_comparison_recovers_omissions_only_when_the_pr_matches() {
         )
         .unwrap();
     let mut files = vec![diffest_core::PullFile {
+        unavailable: false,
         pages: None,
         path: "notes.txt".into(),
         previous_path: None,
@@ -2685,6 +2686,7 @@ fn pull_recovery_checks_every_returned_page_before_replacing_a_truncated_patch()
             .unwrap();
         assert!(pages.as_ref().unwrap().rows.len() > 1);
         vec![diffest_core::PullFile {
+            unavailable: false,
             path: "notes.txt".into(),
             previous_path: None,
             status: 'M',
@@ -2793,9 +2795,9 @@ esac
     assert!(open(missing, Some(42)).is_err());
     let comparison = open(&head, Some(42)).unwrap();
     assert!(comparison.has_fetched_objects());
-    assert!(comparison.matches(&checkout, "acme/widgets", Some(&base), &head));
-    assert!(!comparison.matches(&checkout, "fork/widgets", Some(&base), &head));
-    assert!(!comparison.matches(&checkout, "acme/widgets", Some(&base), missing));
+    assert!(comparison.matches(Some(&checkout), "acme/widgets", Some(&base), &head));
+    assert!(!comparison.matches(Some(&checkout), "fork/widgets", Some(&base), &head));
+    assert!(!comparison.matches(Some(&checkout), "acme/widgets", Some(&base), missing));
     let versions = comparison
         .file_versions("notes.txt", None, 'M', FileRead::DiffText)
         .unwrap();
@@ -2965,4 +2967,891 @@ fn comparison_marks_survive_paging_latin1_but_clear_on_a_byte_change() {
     fs::write(main.join("note.txt"), b"caf\xe8 ".repeat(10_000)).unwrap();
     git(&main, &["commit", "-am", "Change accent"]);
     assert!(open(true).progress.is_none());
+}
+
+#[cfg(unix)]
+fn github_only_fixture(name: &str) -> Option<PathBuf> {
+    use std::{env, os::unix::fs::PermissionsExt};
+
+    const FIXTURE: &str = "DIFFEST_TEST_GITHUB_REMOTE";
+    if let Some(root) = env::var_os(FIXTURE) {
+        let upstream = init_project(Path::new(&root));
+        git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
+        git(
+            &upstream,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        return Some(upstream);
+    }
+    // Only the child uses this transport. Git still negotiates packs with a
+    // real upload-pack, including the case where the PR ref has moved.
+    let temp = tempfile::tempdir().unwrap();
+    let helper = temp.path().join("git-remote-https");
+    fs::write(
+        &helper,
+        r#"#!/bin/sh
+set -eu
+test "$2" = https://github.com/acme/widgets.git
+test "$(git rev-parse --is-bare-repository)" = true
+pwd > "$DIFFEST_TEST_GITHUB_REMOTE/review-cache"
+read -r request
+test "$request" = capabilities
+printf 'connect\n\n'
+read -r request
+test "$request" = 'connect git-upload-pack'
+printf '\n'
+exec git upload-pack "$DIFFEST_TEST_GITHUB_REMOTE/project"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    // Enforce the Windows command-line limit for our ASCII fixture paths.
+    let wrapper = temp.path().join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+args="$*"
+if [ "${#args}" -ge 32767 ]; then
+    echo "Git command exceeds Windows command-line limit" >&2
+    exit 1
+fi
+PATH="$DIFFEST_TEST_PATH"
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(FIXTURE, temp.path())
+        .env("DIFFEST_TEST_PATH", env::var_os("PATH").unwrap())
+        .env("PATH", temp.path())
+        .env("GIT_EXEC_PATH", temp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    None
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_review_retains_the_exact_blobs_across_a_force_push() {
+    let Some(upstream) =
+        github_only_fixture("github_only_review_retains_the_exact_blobs_across_a_force_push")
+    else {
+        return;
+    };
+    fs::write(upstream.join("notes.txt"), "shared\nold\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    let push = |line: &str| {
+        git(&upstream, &["switch", "--detach", &base]);
+        fs::write(upstream.join("notes.txt"), format!("shared\n{line}\n")).unwrap();
+        git(&upstream, &["commit", "-am", line]);
+        let sha = git(&upstream, &["rev-parse", "HEAD"]);
+        git(&upstream, &["update-ref", "refs/pull/42/head", &sha]);
+        sha
+    };
+    let open = |head: &str| {
+        diffest_core::PullComparison::fetch(
+            "acme/widgets",
+            42,
+            [&base, head],
+            Some(&base),
+            1,
+            None,
+            diffest_core::PullBlobs::Requested,
+            |_| {},
+        )
+    };
+    let head = push("first");
+    let original = open(&head).unwrap();
+    let mut files = vec![diffest_core::PullFile {
+        path: "notes.txt".into(),
+        previous_path: None,
+        status: 'M',
+        additions: 1,
+        deletions: 1,
+        patch: "@@ -1,2 +1,2 @@\n shared\n-old\n+fir".into(),
+        pages: None,
+        unavailable: false,
+    }];
+    original.recover_files(&mut files, 1).unwrap();
+    assert!(
+        files[0].patch.ends_with("+first\n"),
+        "even the last changed line can be truncated"
+    );
+    let next = push("second");
+    git(&upstream, &["reflog", "expire", "--expire=now", "--all"]);
+    git(&upstream, &["gc", "--prune=now"]);
+    assert!(open(&head).is_err(), "never substitute the new PR ref");
+    let refreshed = open(&next).unwrap();
+    for (comparison, expected) in [
+        (original, "shared\nfirst\n"),
+        (refreshed, "shared\nsecond\n"),
+    ] {
+        let details = comparison
+            .file_versions("notes.txt", None, 'M', FileRead::DiffText)
+            .unwrap();
+        assert_eq!(
+            details.before.unwrap().text.as_deref(),
+            Some("shared\nold\n")
+        );
+        assert_eq!(details.after.unwrap().text.as_deref(), Some(expected));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_recovers_a_large_review_from_changed_blobs_and_gitlinks() {
+    let Some(upstream) =
+        github_only_fixture("github_only_recovers_a_large_review_from_changed_blobs_and_gitlinks")
+    else {
+        return;
+    };
+    fs::write(upstream.join("unchanged"), "not part of this review").unwrap();
+    fs::write(upstream.join("old.png"), b"\x89PNG\0").unwrap();
+    fs::write(upstream.join("link"), "original\n").unwrap();
+    fs::write(upstream.join("gone"), "removed\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["mv", "old.png", "new.png"]);
+    git(&upstream, &["rm", "gone"]);
+    fs::write(upstream.join("data.bin"), b"\0binary").unwrap();
+    fs::write(
+        upstream.join("image.jpg"),
+        format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 4200\n",
+            "a".repeat(64)
+        ),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("unchanged", upstream.join("symlink")).unwrap();
+    fs::rename(upstream.join("symlink"), upstream.join("link")).unwrap();
+    for index in 0..3_000 {
+        fs::write(
+            upstream.join(format!("z-{index}")),
+            format!("line {index}\n"),
+        )
+        .unwrap();
+    }
+    let line = "x".repeat(1024);
+    for name in ["big", "bigger"] {
+        fs::write(
+            upstream.join(name),
+            format!("{}end of {name}\n", format!("{line}\n").repeat(8192)),
+        )
+        .unwrap();
+    }
+    git(&upstream, &["add", "."]);
+    let gitlink = "1234567890abcdef1234567890abcdef12345678";
+    git(
+        &upstream,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            gitlink,
+            "module",
+        ],
+    );
+    git(&upstream, &["commit", "-m", "Large mixed diff"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let mut paths = Vec::new();
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        None,
+        1,
+        None,
+        diffest_core::PullBlobs::Requested,
+        |entries| paths = entries,
+    )
+    .unwrap();
+    assert_eq!(paths.len(), 3008);
+    assert!(paths.iter().any(|file| file.path == "z-2999"));
+    assert!(
+        paths
+            .iter()
+            .any(|file| file.path == "new.png" && file.previous_path.as_deref() == Some("old.png"))
+    );
+    let mut files = vec![diffest_core::PullFile {
+        unavailable: false,
+        path: "big".into(),
+        previous_path: None,
+        status: 'A',
+        additions: 8193,
+        deletions: 0,
+        patch: format!("@@ -0,0 +1,8193 @@\n+{line}"),
+        pages: None,
+    }];
+    comparison.recover_files(&mut files, 3008).unwrap();
+    assert_eq!(files.len(), 3008);
+    let file = |name| files.iter().find(|file| file.path == name).unwrap();
+    for name in ["big", "bigger"] {
+        let pages = file(name).pages.as_ref().unwrap();
+        assert_eq!(pages.added, 8193);
+        assert!(
+            pages
+                .read(pages.rows.len() - 1)
+                .unwrap()
+                .text
+                .ends_with(&format!("+end of {name}\n"))
+        );
+    }
+    assert!(file("z-2999").patch.contains("+line 2999"));
+    assert_eq!(file("link").status, 'T');
+    assert_eq!((file("link").additions, file("link").deletions), (1, 1));
+    assert!(file("data.bin").patch.contains("Binary files"));
+    assert!(file("image.jpg").patch.contains("+oid sha256:"));
+    assert_eq!(file("new.png").previous_path.as_deref(), Some("old.png"));
+    assert!(file("gone").patch.contains("-removed"));
+    assert!(
+        file("module")
+            .patch
+            .contains(&format!("+Subproject commit {gitlink}"))
+    );
+    assert!(
+        comparison
+            .file_versions("unchanged", None, 'M', FileRead::DiffText)
+            .is_err(),
+        "the review should not download unrelated files"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_recovers_other_files_when_one_blob_is_unavailable() {
+    let Some(upstream) =
+        github_only_fixture("github_only_recovers_other_files_when_one_blob_is_unavailable")
+    else {
+        return;
+    };
+    fs::write(upstream.join("old.txt"), "shared original line\nold\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    git(&upstream, &["mv", "old.txt", "new.txt"]);
+    fs::write(upstream.join("new.txt"), "shared original line\nfirst\n").unwrap();
+    fs::write(upstream.join("available.txt"), "all the lines\n").unwrap();
+    fs::write(upstream.join("missing.txt"), "unavailable\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(
+        &upstream,
+        &["commit", "-m", "Two additions and an edited rename"],
+    );
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    for spec in ["HEAD:missing.txt", "HEAD:new.txt"] {
+        let blob = git(&upstream, &["rev-parse", spec]);
+        let objects = upstream.join(".git/objects");
+        fs::remove_file(objects.join(&blob[..2]).join(&blob[2..])).unwrap();
+    }
+
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Requested,
+        |_| {},
+    )
+    .unwrap();
+    let mut files = vec![diffest_core::PullFile {
+        path: "new.txt".into(),
+        previous_path: Some("old.txt".into()),
+        status: 'R',
+        additions: 1,
+        deletions: 1,
+        patch: "@@ -1,2 +1,2 @@\n shared original line\n-old\n+fir".into(),
+        pages: None,
+        unavailable: false,
+    }];
+    comparison.recover_files(&mut files, 3).unwrap();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[0].previous_path.as_deref(), Some("old.txt"));
+    assert!(files[0].needs_patch());
+    assert!(files[0].patch.ends_with("+fir"));
+    let pair = diffest_core::PullFilePair::new().unwrap();
+    fs::write(pair.before(), "shared original line\nold\n").unwrap();
+    fs::write(pair.after(), "shared original line\nfirst\n").unwrap();
+    let mut remaining = 1_000;
+    files[0].recover_patch(
+        &pair,
+        Some(&comparison),
+        &mut diffest_core::PatchStore::default(),
+        &mut remaining,
+    );
+    assert!(!files[0].needs_patch());
+    let good = files
+        .iter()
+        .find(|file| file.path == "available.txt")
+        .unwrap();
+    assert!(good.patch.contains("+all the lines"));
+    let missing = files
+        .iter()
+        .find(|file| file.path == "missing.txt")
+        .unwrap();
+    assert!(missing.needs_patch());
+}
+
+#[cfg(unix)]
+fn github_trees(
+    upstream: &Path,
+    revisions: [&str; 2],
+    sizes: &std::collections::HashMap<String, u64>,
+) -> [Vec<diffest_core::PullTreeEntry>; 2] {
+    revisions.map(|revision| {
+        let listing = git(upstream, &["ls-tree", "-r", "-t", "-z", revision]);
+        listing
+            .split_terminator('\0')
+            .map(|record| {
+                let (header, path) = record.split_once('\t').unwrap();
+                let mut fields = header.split_whitespace();
+                let mode = fields.next().unwrap();
+                let sha = fields.last().unwrap();
+                diffest_core::PullTreeEntry {
+                    path: path.into(),
+                    mode: mode.into(),
+                    sha: sha.into(),
+                    size: sizes.get(sha).copied(),
+                }
+            })
+            .collect()
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_fetches_changed_directories_without_their_unchanged_descendants() {
+    let Some(upstream) = github_only_fixture(
+        "github_only_fetches_changed_directories_without_their_unchanged_descendants",
+    ) else {
+        return;
+    };
+    for i in 0..100 {
+        let dir = upstream.join(format!("src/static/{i}/nested"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("value"), format!("{i}\n")).unwrap();
+    }
+    fs::write(upstream.join("src/file"), "before\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    fs::write(upstream.join("src/file"), "after\n").unwrap();
+    git(&upstream, &["commit", "-am", "One change"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let sizes = std::collections::HashMap::from([
+        (git(&upstream, &["rev-parse", "HEAD^:src/file"]), 7),
+        (git(&upstream, &["rev-parse", "HEAD:src/file"]), 6),
+    ]);
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Automatic {
+            trees: &github_trees(&upstream, [&base, &head], &sizes),
+            remaining: &mut 100,
+            per_file: 50,
+        },
+        |_| {},
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 1).unwrap();
+    assert!(files[0].patch.contains("-before\n+after"));
+    let details = comparison
+        .file_versions("src/file", None, 'M', FileRead::DiffText)
+        .unwrap();
+    assert_eq!(details.before.unwrap().text.as_deref(), Some("before\n"));
+    assert_eq!(details.after.unwrap().text.as_deref(), Some("after\n"));
+    let cache = fs::read_to_string(upstream.parent().unwrap().join("review-cache")).unwrap();
+    let objects = git(
+        Path::new(cache.trim()),
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objecttype)",
+        ],
+    );
+    assert_eq!(objects.lines().filter(|kind| *kind == "tree").count(), 4);
+
+    let mut trees = github_trees(&upstream, [&base, &head], &sizes);
+    trees[1].retain(|entry| entry.path != "src/file");
+    for baseline in [Some(base.as_str()), None] {
+        let result = diffest_core::PullComparison::fetch(
+            "acme/widgets",
+            42,
+            [&base, &head],
+            baseline,
+            1,
+            None,
+            diffest_core::PullBlobs::Automatic {
+                trees: &trees,
+                remaining: &mut 100,
+                per_file: 50,
+            },
+            |_| panic!("An unverified tree must never replace GitHub's files"),
+        );
+        assert!(result.is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_limits_automatic_blobs_before_downloading_or_diffing_them() {
+    let Some(upstream) = github_only_fixture(
+        "github_only_limits_automatic_blobs_before_downloading_or_diffing_them",
+    ) else {
+        return;
+    };
+    fs::write(upstream.join("a.txt"), "a".repeat(4_000)).unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Original"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    fs::write(upstream.join("1.txt"), "d".repeat(8_001)).unwrap();
+    fs::write(upstream.join("a.txt"), "b".repeat(4_000)).unwrap();
+    fs::copy(upstream.join("a.txt"), upstream.join("copy.txt")).unwrap();
+    fs::write(upstream.join("b.txt"), "c".repeat(4_000)).unwrap();
+    fs::write(
+        upstream.join("compressed.txt"),
+        "x".repeat(16 * 1024 * 1024 + 1),
+    )
+    .unwrap();
+    fs::write(upstream.join("unknown.txt"), "missing size").unwrap();
+    fs::write(upstream.join("z.txt"), "small\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Mixed sizes"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let blob = |spec| git(&upstream, &["rev-parse", spec]);
+    let sizes = std::collections::HashMap::from([
+        (blob("HEAD:1.txt"), 8_001_u64),
+        (blob("HEAD^:a.txt"), 4_000),
+        (blob("HEAD:a.txt"), 4_000),
+        (blob("HEAD:b.txt"), 4_000),
+        (blob("HEAD:compressed.txt"), 16 * 1024 * 1024 + 1),
+        (blob("HEAD:z.txt"), 6),
+    ]);
+    let mut remaining = 10_000_u64;
+    let mut paths = Vec::new();
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Automatic {
+            trees: &github_trees(&upstream, [&base, &head], &sizes),
+            remaining: &mut remaining,
+            per_file: 8_000,
+        },
+        |entries| paths = entries,
+    )
+    .unwrap();
+    assert_eq!(paths.len(), 7);
+    for path in ["1.txt", "b.txt", "compressed.txt", "unknown.txt"] {
+        assert!(
+            comparison
+                .file_versions(path, None, 'A', FileRead::DiffText)
+                .is_err(),
+            "{path} should not have been downloaded"
+        );
+    }
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 7).unwrap();
+    let file = |name| files.iter().find(|file| file.path == name).unwrap();
+    assert!(file("a.txt").patch.contains("+bbbb"));
+    assert!(file("z.txt").patch.contains("+small"));
+    assert!(file("1.txt").needs_patch());
+    assert!(file("b.txt").needs_patch());
+    assert!(
+        file("copy.txt").needs_patch(),
+        "shared blobs still cost a second diff"
+    );
+    assert!(file("compressed.txt").needs_patch());
+    assert!(file("unknown.txt").needs_patch());
+    assert_eq!(remaining, 1_994);
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_recovers_available_changes_with_thousands_of_deferred_files() {
+    let Some(upstream) = github_only_fixture(
+        "github_only_recovers_available_changes_with_thousands_of_deferred_files",
+    ) else {
+        return;
+    };
+    fs::write(upstream.join("a.txt"), "shared original line\nold\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    let renamed = "z [renamed]\nfile.txt";
+    git(&upstream, &["mv", "a.txt", renamed]);
+    fs::write(upstream.join(renamed), "shared original line\nnew\n").unwrap();
+    fs::create_dir(upstream.join("generated")).unwrap();
+    for index in 0..3_100 {
+        fs::write(
+            upstream.join(format!("generated/file-{index}.txt")),
+            "deferred\n",
+        )
+        .unwrap();
+    }
+    fs::write(upstream.join("zz.txt"), "available\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Defer generated files"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let sizes = std::collections::HashMap::from([
+        (git(&upstream, &["rev-parse", "HEAD^:a.txt"]), 25),
+        (
+            git(&upstream, &["rev-parse", &format!("HEAD:{renamed}")]),
+            25,
+        ),
+        (git(&upstream, &["rev-parse", "HEAD:zz.txt"]), 10),
+    ]);
+    let mut remaining = 100;
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Automatic {
+            trees: &github_trees(&upstream, [&base, &head], &sizes),
+            remaining: &mut remaining,
+            per_file: 50,
+        },
+        |_| {},
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 3_102).unwrap();
+    assert_eq!(
+        files.iter().filter(|file| file.needs_patch()).count(),
+        3_100
+    );
+    let change = files.iter().find(|file| file.path == renamed).unwrap();
+    assert_eq!(change.previous_path.as_deref(), Some("a.txt"));
+    assert!(change.patch.contains("-old\n+new"));
+    assert!(
+        files
+            .iter()
+            .any(|file| file.path == "zz.txt" && file.patch.contains("+available"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_defers_large_path_lists_until_the_pinned_review_is_requested() {
+    use std::{io::Write, process::Stdio};
+
+    let Some(upstream) = github_only_fixture(
+        "github_only_defers_large_path_lists_until_the_pinned_review_is_requested",
+    ) else {
+        return;
+    };
+    git(
+        &upstream,
+        &["commit", "--allow-empty", "-m", "Shared baseline"],
+    );
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    fs::write(upstream.join("example"), "hello\n").unwrap();
+    let blob = git(&upstream, &["hash-object", "-w", "example"]);
+    // Build the tree directly to avoid platform-specific checkout path limits.
+    // The paths alone exceed 16 MiB, although all 5,000 files share six bytes.
+    let tree = |entries: String| {
+        let mut child = Command::new("git")
+            .current_dir(&upstream)
+            .arg("mktree")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(entries.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let mut root = tree(
+        (0..5_000)
+            .map(|i| format!("100644 blob {blob}\tfile-{i:04}\n"))
+            .collect(),
+    );
+    let folder = "d".repeat(200);
+    for _ in 0..17 {
+        root = tree(format!("040000 tree {root}\t{folder}\n"));
+    }
+    let head = git(
+        &upstream,
+        &["commit-tree", &root, "-p", &base, "-m", "Long paths"],
+    );
+    git(&upstream, &["update-ref", "refs/pull/42/head", &head]);
+
+    let mut remaining = 1_000_000;
+    let automatic = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Automatic {
+            trees: &github_trees(
+                &upstream,
+                [&base, &head],
+                &std::collections::HashMap::from([(blob, 6)]),
+            ),
+            remaining: &mut remaining,
+            per_file: 50,
+        },
+        |_| panic!("A partial index must not replace the GitHub preview"),
+    );
+    let error = automatic.err().unwrap();
+    assert!(error.contains("explicit download"), "{error}");
+    assert_eq!(remaining, 1_000_000);
+
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Requested,
+        |paths| {
+            assert_eq!(paths.len(), 5_000);
+            assert!(paths.last().unwrap().path.ends_with("/file-4999"));
+        },
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 5_000).unwrap();
+    let last = files.last().unwrap();
+    assert!(last.path.ends_with("/file-4999"));
+    assert_eq!(last.additions, 1);
+    assert!(!last.needs_patch());
+}
+
+#[test]
+fn github_only_skips_automatic_tree_fetches_when_even_short_paths_would_overflow() {
+    let temp = tempfile::tempdir().unwrap();
+    let upstream = init_project(temp.path());
+    git(
+        &upstream,
+        &["commit", "--allow-empty", "-m", "Shared baseline"],
+    );
+    fs::write(upstream.join("x"), "hello\n").unwrap();
+    git(&upstream, &["add", "x"]);
+    git(&upstream, &["commit", "-m", "One-byte path"]);
+    let record = git(
+        &upstream,
+        &["diff", "--raw", "--no-abbrev", "-z", "HEAD^", "HEAD"],
+    );
+    let count = 16 * 1024 * 1024 / record.len();
+    assert!(diffest_core::PullComparison::can_index_automatically(count));
+    assert!(!diffest_core::PullComparison::can_index_automatically(
+        count + 1
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_keeps_independent_patches_when_an_omitted_rename_is_deferred() {
+    let Some(upstream) = github_only_fixture(
+        "github_only_keeps_independent_patches_when_an_omitted_rename_is_deferred",
+    ) else {
+        return;
+    };
+    fs::write(upstream.join("old.txt"), "shared original line\nold\n").unwrap();
+    fs::write(upstream.join("updated.txt"), "before\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    let mut prefix = Vec::new();
+    for index in 0..3_000 {
+        let path = format!("file-{index:04}");
+        fs::write(upstream.join(&path), "line\n").unwrap();
+        prefix.push(diffest_core::PullFile {
+            path,
+            previous_path: None,
+            status: 'A',
+            patch: "@@ -0,0 +1 @@\n+line".into(),
+            pages: None,
+            additions: 1,
+            deletions: 0,
+            unavailable: false,
+        });
+    }
+    git(&upstream, &["mv", "old.txt", "renamed.txt"]);
+    fs::write(upstream.join("renamed.txt"), "shared original line\nnew\n").unwrap();
+    fs::write(upstream.join("updated.txt"), "after\n").unwrap();
+    fs::write(upstream.join("visible.txt"), "available\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(
+        &upstream,
+        &["commit", "-m", "Changes beyond the files response"],
+    );
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let blob = |spec| git(&upstream, &["rev-parse", spec]);
+    let sizes = std::collections::HashMap::from([
+        (blob("HEAD:file-0000"), 5),
+        (blob("HEAD^:old.txt"), 25),
+        (blob("HEAD:renamed.txt"), 25),
+        (blob("HEAD^:updated.txt"), 7),
+        (blob("HEAD:updated.txt"), 6),
+        (blob("HEAD:visible.txt"), 10),
+    ]);
+    // A missing old size makes both additions possible destinations. If both
+    // sizes are known, the 10-byte addition cannot be the 25-byte file's rename.
+    for (unknown, per_file, expect_addition) in [
+        (Some("HEAD:renamed.txt"), 50, true),
+        (Some("HEAD^:old.txt"), 50, false),
+        (None, 20, true),
+    ] {
+        let mut available = sizes.clone();
+        if let Some(spec) = unknown {
+            available.remove(&blob(spec));
+        }
+        let comparison = diffest_core::PullComparison::fetch(
+            "acme/widgets",
+            42,
+            [&base, &head],
+            Some(&base),
+            1,
+            None,
+            diffest_core::PullBlobs::Automatic {
+                trees: &github_trees(&upstream, [&base, &head], &available),
+                remaining: &mut 20_000,
+                per_file,
+            },
+            |_| {},
+        )
+        .unwrap();
+        let mut files = prefix.clone();
+        assert!(comparison.recover_files(&mut files, 3_002).is_err());
+        assert_eq!(files.len(), prefix.len());
+        comparison.recover_files(&mut files, 3_003).unwrap();
+        let recovered = &files[3_000..];
+        assert!(
+            recovered
+                .iter()
+                .any(|file| file.path == "updated.txt" && file.patch.contains("-before\n+after"))
+        );
+        assert_eq!(
+            recovered
+                .iter()
+                .any(|file| file.path == "visible.txt" && file.patch.contains("+available")),
+            expect_addition
+        );
+        assert!(
+            files.len() < 3_003,
+            "Load missing changes must remain available"
+        );
+        assert!(
+            !recovered
+                .iter()
+                .any(|file| matches!(file.path.as_str(), "old.txt" | "renamed.txt"))
+        );
+    }
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Requested,
+        |_| {},
+    )
+    .unwrap();
+    assert!(comparison.recover_files(&mut prefix, 3_002).is_err());
+    comparison.recover_files(&mut prefix, 3_003).unwrap();
+    assert_eq!(prefix.len(), 3_003);
+    let rename = prefix
+        .iter()
+        .find(|file| file.path == "renamed.txt")
+        .unwrap();
+    assert_eq!(rename.previous_path.as_deref(), Some("old.txt"));
+    assert!(rename.patch.contains("-old\n+new"));
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_checks_the_pinned_symlink_blob_before_recovering_an_omitted_file() {
+    let Some(upstream) = github_only_fixture(
+        "github_only_checks_the_pinned_symlink_blob_before_recovering_an_omitted_file",
+    ) else {
+        return;
+    };
+    fs::write(upstream.join("target.txt"), "unrelated contents\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Original target"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    std::os::unix::fs::symlink("target.txt", upstream.join("link")).unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Add symlink"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let mut remaining = 100_000;
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Automatic {
+            trees: &github_trees(&upstream, [&base, &head], &Default::default()),
+            remaining: &mut remaining,
+            per_file: 50_000,
+        },
+        |_| {},
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 1).unwrap();
+    let link = &mut files[0];
+    assert!(link.needs_patch());
+    let blob = git(&upstream, &["rev-parse", "HEAD:link"]);
+    assert_eq!(
+        comparison.deferred_blobs(link),
+        Some([None, Some(blob.as_str())])
+    );
+    let pair = diffest_core::PullFilePair::new().unwrap();
+    let mut store = diffest_core::PatchStore::default();
+    fs::write(pair.after(), "unrelated contents\n").unwrap();
+    link.recover_patch(&pair, Some(&comparison), &mut store, &mut remaining);
+    assert!(
+        link.needs_patch(),
+        "the target file is not the symlink blob"
+    );
+    assert!(link.patch.is_empty());
+
+    fs::write(pair.after(), "target.txt").unwrap();
+    link.recover_patch(&pair, None, &mut store, &mut remaining);
+    assert!(
+        link.needs_patch(),
+        "counts alone cannot verify a missing entry"
+    );
+    link.recover_patch(&pair, Some(&comparison), &mut store, &mut remaining);
+    assert!(!link.needs_patch());
+    assert!(link.patch.contains("+target.txt"));
+    assert!(link.patch.contains("new file mode 120000"));
 }

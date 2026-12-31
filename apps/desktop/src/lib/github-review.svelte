@@ -15,7 +15,7 @@ import gitPullRequest from "@iconify-icons/lucide/git-pull-request";
 import gitPullRequestClosed from "@iconify-icons/lucide/git-pull-request-closed";
 import gitPullRequestDraft from "@iconify-icons/lucide/git-pull-request-draft";
 import loaderCircle from "@iconify-icons/lucide/loader-circle";
-import { Resource, invoke } from "@tauri-apps/api/core";
+import { Channel, Resource, invoke } from "@tauri-apps/api/core";
 import { type Snippet, onMount, tick, untrack } from "svelte";
 import { type Categorization, type FileCategory, type FileSidebarLayout, groupFiles } from "./category-settings.js";
 import { reviewFileOrder, samePaths } from "./file-hierarchy.js";
@@ -88,6 +88,7 @@ const pickerCatalog = $derived(pullQuery ? searchCatalog ?? catalog : catalog);
 const moreCatalog = $derived(pullQuery ? searchCatalog : catalog);
 const hasMorePulls = $derived(Boolean(moreCatalog?.nextRequestedPage || moreCatalog?.nextPage));
 let review = $state.raw<GitHubReview | null>(null);
+let discovered = $state.raw<GitHubReview["files"]>([]);
 let writeDenied = $state<"organization" | "repository" | null>(null);
 let readApprovalRequired = $state(false);
 let privateAccessDenied = $state(false);
@@ -223,7 +224,7 @@ const pullGroups = $derived.by(() => {
     },
   ].filter(group => group.choices.length);
 });
-const files = $derived(review?.files ?? []);
+const files = $derived(review?.files ?? discovered);
 const paths = $derived(files.map(file => file.path));
 const viewed = $derived.by(() => {
   const viewedPathSet = new Set(viewedPaths);
@@ -255,7 +256,7 @@ const lineTotals = $derived({
   removed: review?.deletions ?? files.reduce((total, file) => total + file.deletions, 0),
 });
 const progress = $derived.by(() => {
-  if (!review) return "";
+  if (!review) return discovered.length > 0 ? "Indexing changes…" : "";
   if (unavailableCount) {
     const label = unavailableCount === 1 ? "file" : "files";
     return `${ viewed.size } of ${ files.length } available files viewed · ${ unavailableCount } ${ label } unavailable`;
@@ -566,8 +567,25 @@ async function syncViewed(retry = false): Promise<void> {
   }
 }
 
+function attachPages(index: Pick<GitHubReview, "files" | "pageResource">): void {
+  if (index.pageResource == null) return;
+  for (const file of index.files) {
+    if (!file.pages) continue;
+    file.pages.resource = index.pageResource;
+  }
+}
+
 function releasePages(current: GitHubReview | null): void {
   if (current?.pageResource != null) void new Resource(current.pageResource).close();
+}
+
+async function jumpToFile(index: number): Promise<void> {
+  sidebar.dismiss();
+  selected = index;
+  openedDiff = true;
+  panel = "diff";
+  await tick();
+  stream?.jumpTo(index);
 }
 
 async function openPull(next: number, expected: GitHubRevision | null = null, loadMissing = false): Promise<void> {
@@ -588,6 +606,7 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
   }
   number = next;
   const request = ++reviewRequest;
+  discovered = [];
   const openingAccount = account;
   viewEpoch++;
   loadingReview = true;
@@ -603,6 +622,11 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
       checkout,
       number: next,
       loadMissing: loadMissing ? expected : null,
+      onPaths: new Channel<Pick<GitHubReview, "files" | "pageResource">>((index) => {
+        if (disposed || request !== reviewRequest || review || !loadingReview || expected) return;
+        attachPages(index);
+        discovered = index.files;
+      }),
     });
     const { syncError: viewedError, ...opened } = response;
     if (disposed || request !== reviewRequest) {
@@ -617,15 +641,13 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
 
     restoringRevision = null;
     const sameReview = review?.id === opened.id && sameGitHubRevision(review.revision, opened.revision);
+    const pending = panel === "diff" ? discovered[selected]?.path : null;
     if (!sameReview) {
       previousRevision = review?.revision ?? null;
       selected = 0;
     }
     releasePages(review);
-    for (const file of opened.files) {
-      if (!file.pages || opened.pageResource == null) continue;
-      file.pages.resource = opened.pageResource;
-    }
+    attachPages(opened);
     review = opened;
     overview = opened;
     const sameSession = account === openingAccount;
@@ -642,6 +664,10 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
       return snapshotMarks;
     });
     loadLocalMarks();
+    if (pending) {
+      const index = opened.files.findIndex(file => file.path === pending);
+      if (index !== -1) await jumpToFile(index);
+    }
   } catch (error) {
     if (disposed || request !== reviewRequest) return;
     if (account !== openingAccount) {
@@ -650,7 +676,10 @@ async function openPull(next: number, expected: GitHubRevision | null = null, lo
     }
     reviewError = failure(error);
   } finally {
-    if (!disposed && request === reviewRequest) loadingReview = false;
+    if (!disposed && request === reviewRequest) {
+      loadingReview = false;
+      discovered = [];
+    }
   }
   if (!disposed && request === reviewRequest) {
     const accountChanged = account !== openingAccount;
@@ -666,15 +695,6 @@ function movePanel(event: KeyboardEvent, index: number): void {
   if (!target) return;
   panel = target;
   panelTabs?.querySelector<HTMLButtonElement>(`#pr-${ target }-tab`)?.focus();
-}
-
-async function jumpToFile(index: number): Promise<void> {
-  sidebar.dismiss();
-  selected = index;
-  openedDiff = true;
-  panel = "diff";
-  await tick();
-  stream?.jumpTo(index);
 }
 
 function retryViewed(): void {
@@ -970,28 +990,35 @@ export async function refresh(): Promise<void> {
       <div id="pr-diff-panel" role="tabpanel" aria-labelledby="pr-diff-tab" tabindex="0"
         hidden={panel !== "diff"} class:hidden={panel !== "diff"}
         class="min-h-0 min-w-0 flex-1 flex-col" class:flex={panel === "diff"}>
-        {#if missing.length || files.length < review.changedFiles}
+        {#if missing.length || files.length < review.changedFiles || review.comparisonDeferred}
           {@const current = review}
           <div class="flex shrink-0 flex-wrap items-start gap-2 border-be border-divider px-4 py-2 text-[0.85rem] text-muted">
             <details class="min-w-0 flex-1 basis-52">
-              <summary>GitHub returned an incomplete diff</summary>
+              <summary>Some changes are missing or could not be verified</summary>
+              {#if review.comparisonDeferred}
+                <p class="m-0">Load the full Git comparison to verify GitHub’s patches against this revision.</p>
+              {/if}
               {#if files.length < review.changedFiles}
                 <p class="m-0">GitHub returned {files.length} of {review.changedFiles} changed files.</p>
-                {#if !checkout}<p class="m-0">Open this PR from a linked checkout to load the remaining files.</p>{/if}
               {/if}
               {#if missing.length}
                 <ul class="m-0 max-h-40 list-disc overflow-y-auto ps-5">
-                  {#each missing as file (file.path)}<li class="wrap-anywhere">{file.path}</li>{/each}
+                  {#each missing as file (file.path)}
+                    <li class="wrap-anywhere">
+                      {file.path}
+                      {#if file.unavailable && (file.patch || file.pages)}
+                        — Could not verify the end of the patch
+                      {/if}
+                    </li>
+                  {/each}
                 </ul>
               {/if}
             </details>
-            {#if missing.length || checkout}
-              <span>The download may need a lot of temporary disk space.</span>
-              <Button disabled={loadingReview || writing || outdated}
-                onclick={() => void openPull(current.number, current.revision, true)}>
-                {loadingReview ? "Loading missing changes…" : "Load missing changes"}
-              </Button>
-            {/if}
+            <span>The download may need a lot of temporary disk space.</span>
+            <Button disabled={loadingReview || writing || outdated}
+              onclick={() => void openPull(current.number, current.revision, true)}>
+              {loadingReview ? "Loading missing changes…" : "Load missing changes"}
+            </Button>
           </div>
         {/if}
         {#if files.length && openedDiff}
@@ -1005,9 +1032,13 @@ export async function refresh(): Promise<void> {
               onscroll={() => {}} onreview={index => mark([index], !viewed.has(index))} onstage={() => {}} bind:this={stream} />
           {/key}
         {:else if files.length === 0}
-          <p class="m-0 p-5" role="status">No changed files.</p>
+          <p class="m-0 p-5" role="status">{unavailableCount ? "No changes available." : "No changed files."}</p>
         {/if}
       </div>
+    {:else if panel === "diff" && discovered[selected] && (discovered[selected].patch || discovered[selected].pages)}
+      <ReviewStream {files} order={[selected]} {categories} reviewedFiles={viewed} worktree={null}
+        comparison={null} {checkout} {theme} {layout} {patches} sizeChange={() => null} busy={true}
+        onactivefile={() => {}} onscroll={() => {}} onreview={() => {}} onstage={() => {}} />
     {:else if needsLatest}
       <div class="p-5">
         <p class="mt-0 text-muted" role="status">The previously reviewed revision is unavailable.</p>

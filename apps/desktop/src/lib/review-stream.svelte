@@ -449,7 +449,12 @@ function mountControls(host: HTMLElement, initial: ReviewEntry): void {
           return github;
         },
         get contextUnavailable() {
-          return missingContext.get(id) === contextKey;
+          const { file, index } = entries.get(id) ?? initial;
+
+          // Multi-page patches stay virtualized and cannot be expanded as one file.
+          const pagedChange = github && file.status !== "A" && file.status !== "D"
+            && (file.pages?.rows.length ?? 0) > 1 && !patches[index]?.omittedChanges;
+          return Boolean(pagedChange) || missingContext.get(id) === contextKey;
         },
         get diffLayout() {
           return layout;

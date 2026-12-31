@@ -706,6 +706,254 @@ async function openPullOverview(review: GitHubReview): Promise<HTMLElement> {
   return target;
 }
 
+it("shows a verified patch and rename while a GitHub-only review is still being indexed", async () => {
+  const opening = Promise.withResolvers<GitHubReview>();
+  const files = ["first.txt", "second.txt"].map(path => ({
+    status      : path === "second.txt" ? "R" : "A",
+    path,
+    previousPath: path === "second.txt" ? "old.txt" : null,
+    patch       : `@@ -0,0 +1 @@\n+contents of ${ path }\n`,
+    additions   : 1,
+    deletions   : 0,
+  }));
+  revisionCommands.mockResolvedValue([]);
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_session") return githubAccount;
+    if (command === "github_repositories") return [githubRepository];
+    if (command === "github_pulls") return pullCatalog([githubPull]);
+    if (command === "github_open_pull") {
+      parameters.onPaths.onmessage({ files });
+      return opening.promise;
+    }
+    return null;
+  });
+  const target = render();
+  await openGitHubRepository(target);
+  await chooseGitHubPull(target, githubPull.number);
+  const title = "old.txt → second.txt";
+  const second = await vi.waitFor(() => sidebarRow(target, `[title='${ title }']`));
+  expect(element(target, "#review-progress").textContent).toBe("Indexing changes…");
+  second.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("contents of second.txt"));
+  opening.resolve({
+    ...githubReview,
+    changedFiles: files.length,
+    files       : files.toReversed(),
+  });
+  await vi.waitFor(() => {
+    expect(displayedPatch(target, "#file-review-0")).toContain("contents of second.txt");
+    expect(sidebarRow(target, "[aria-selected=true]").title).toBe(title);
+  });
+});
+
+it("recovers omitted paths in a GitHub-only review without replacing the pinned revision", async () => {
+  const review = {
+    ...githubReview,
+    changedFiles: 2,
+    files       : githubReview.files.slice(0, 1),
+  };
+  const target = await openPullOverview(review);
+  element(target, "#pr-diff-tab").click();
+  const panel = await vi.waitFor(() => element(target, "#pr-diff-panel"));
+  expect(panel.textContent).toContain("1 of 2 changed files");
+  expect(panel.textContent).not.toContain("linked checkout");
+
+  const resource = 413;
+  const key = "omitted";
+
+  // More than 16 MiB of changed text, served a page at a time.
+  const pageCount = 300;
+  const rows = 512;
+  const width = 114;
+  const line = `+${ "x".repeat(width) }\n`;
+  const additions = pageCount * rows;
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command !== "github_open_pull" || parameters.checkout
+      || parameters.loadMissing?.head !== firstRevision.head) return null;
+    return {
+      ...review,
+      pageResource: resource,
+      files       : [
+        ...review.files,
+        {
+          ...githubReview.files[1],
+          status: "M",
+          additions,
+          pages : {
+            key,
+            rows   : Array.from({ length: pageCount }, () => rows),
+            added  : additions,
+            removed: 0,
+          },
+        },
+      ],
+    };
+  });
+  const requested = new Set<number>();
+  revisionCommands.mockImplementation(async (command, parameters) => {
+    if (command !== "read_patch_page" || parameters.resource !== resource || parameters.key !== key) return [];
+    const page = Number(parameters.page);
+    requested.add(page);
+    if (!page) {
+      return {
+        old : 0,
+        new : 0,
+        text: `@@ -4,0 +5,${ additions } @@\n+restored from Git\n${ line.repeat(rows - 1) }`,
+      };
+    }
+    const start = 5;
+    const offset = page * rows;
+    return {
+      old : start - 1,
+      new : start + offset,
+      text: line.repeat(rows - 1) + (page === pageCount - 1 ? "+end of recovered file\n" : line),
+    };
+  });
+  githubButton(panel, "Load missing changes").click();
+  await vi.waitFor(() => expect(displayedPatch(target, "#file-review-1")).toContain("restored from Git"));
+  expect(panel.querySelector("summary")).toBeNull();
+  expect(requested.has(pageCount - 1)).toBe(false);
+  expect(element(target, "#file-review-1").textContent).toContain("Full file context unavailable");
+  const stream = element(panel, ".file-stream");
+  const height = Number.parseFloat(element(stream, ":scope > div").style.height);
+  stream.scrollTop = height - viewportHeight;
+  stream.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => {
+    expect(diffPanes(target).some(pane => pane.textContent.includes("end of recovered file"))).toBe(true);
+  });
+  expect(requested.size).toBeLessThan(pageCount);
+});
+
+it("keeps GitHub-only context pinned until Refresh and identifies missing changes", async () => {
+  const shaLength = 40;
+  const mergeBase = "1".repeat(shaLength);
+  const original = {
+    base: "2".repeat(shaLength),
+    head: "3".repeat(shaLength),
+  };
+  const refreshed = {
+    ...original,
+    head: "4".repeat(shaLength),
+  };
+  const old = "old";
+  const before = `unchanged on the original branch\nline two\nline three\n${ old }\n`;
+  const changed = (text: string): GitHubReview["files"][number] => ({
+    path        : "renamed.txt",
+    previousPath: "original.txt",
+    status      : "R",
+    patch       : `@@ -3,2 +3,2 @@\n line three\n-${ old }\n+${ text }`,
+    additions   : 1,
+    deletions   : 1,
+  });
+  const resource = 714;
+  const target = await openPullOverview({
+    ...githubReview,
+    revision    : original,
+    mergeBase,
+    pageResource: resource,
+    changedFiles: 4,
+    files       : [
+      changed("first version"),
+      {
+        ...changed("patch without context"),
+        path        : "context.txt",
+        previousPath: null,
+        status      : "M",
+      },
+      {
+        path        : "missing.txt",
+        previousPath: null,
+        status      : "A",
+        additions   : 0,
+        deletions   : 0,
+        patch       : "",
+        unavailable : true,
+      },
+      {
+        ...changed("trunc"),
+        path        : "partial.txt",
+        previousPath: null,
+        status      : "M",
+        unavailable : true,
+      },
+    ],
+  });
+  githubCommands.mockImplementation(async (command, parameters) => {
+    if (command === "github_viewed") {
+      return {
+        ...unavailableGithubViewed,
+        revision: refreshed,
+      };
+    }
+    if (command === "github_open_pull") {
+      return {
+        ...githubReview,
+        revision    : refreshed,
+        mergeBase,
+        pageResource: resource + 1,
+        changedFiles: 1,
+        files       : [changed("second version")],
+      };
+    }
+    if (command !== "github_read_file" || parameters.checkout || !parameters.text) return null;
+    const { source } = parameters;
+    if (source.pageResource !== resource || source.revision.head !== original.head || source.mergeBase !== mergeBase
+      || source.previousPath !== "original.txt") return null;
+    return {
+      before: {
+        path: source.previousPath,
+        text: before,
+      },
+      after: {
+        path: source.path,
+        text: before.replace(old, "first version"),
+      },
+    };
+  });
+  globalThis.dispatchEvent(new Event("focus"));
+  const refresh = await vi.waitFor(() => element(target, "#github-refresh-review"));
+  element(target, "#pr-diff-tab").click();
+  await vi.waitFor(() => {
+    const pane = diffPanes(element(target, "#file-review-0")).at(0);
+    if (!pane) throw new Error("Missing renamed file");
+    element(pane, "[data-expand-button]").click();
+  });
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("unchanged on the original branch"));
+  expect(displayedPatch(target, "#file-review-1")).toContain("patch without context");
+  expect(element(target, "#file-review-1").textContent).toContain("Full file context unavailable");
+  const omissions = element(target, "#pr-diff-panel details");
+  expect(omissions.textContent).toContain("missing.txt");
+  expect(omissions.textContent).not.toContain("context.txt");
+  expect(omissions.textContent).toContain("partial.txt");
+  expect(omissions.textContent).toContain("Could not verify the end of the patch");
+  expect(closeResource).not.toHaveBeenCalledWith(resource);
+  refresh.click();
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("second version"));
+  expect(closeResource).toHaveBeenCalledWith(resource);
+  expect(target.querySelector("#pr-diff-panel details")).toBeNull();
+});
+
+it("offers the pinned comparison when tree indexing was deferred but the GitHub patch is complete", async () => {
+  const review = {
+    ...githubReview,
+    changedFiles: 1,
+    files       : githubReview.files.slice(0, 1),
+  };
+  const target = await openPullOverview({
+    ...review,
+    comparisonDeferred: true,
+  });
+  element(target, "#pr-diff-tab").click();
+  const panel = await vi.waitFor(() => element(target, "#pr-diff-panel"));
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("new widget"));
+  githubCommands.mockResolvedValue(review);
+  githubButton(panel, "Load missing changes").click();
+  await vi.waitFor(() => expect(panel.querySelector("summary")).toBeNull());
+  expect(githubCommands).toHaveBeenCalledWith("github_open_pull", expect.objectContaining({
+    loadMissing: firstRevision,
+  }));
+});
+
 it("requests missing changes only for the revision the reviewer chose to download", async () => {
   const target = await openPullOverview({
     ...githubReview,

@@ -110,6 +110,7 @@ impl CommitHistory {
                     &tip,
                     "--",
                 ],
+                None,
                 |stdout| {
                     let mut reader = BufReader::new(stdout);
                     let mut id = Vec::new();

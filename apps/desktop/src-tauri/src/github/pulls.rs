@@ -3,9 +3,10 @@ use super::{
     UNEXPECTED_RESPONSE, checked, decode, is_public_repository, paged, send,
 };
 use diffest_core::{
-    Application, PatchPage, PatchPages, PatchStore, PullComparison, PullFile, PullFilePair,
-    PullRead,
+    Application, PatchPage, PatchPages, PatchStore, PullBlobs, PullComparison, PullFile,
+    PullFilePair, PullRead, PullTreeEntry,
 };
+use file_contents::Download;
 use reqwest::{
     RequestBuilder,
     header::{ACCEPT, HeaderMap, HeaderValue, LINK},
@@ -24,8 +25,8 @@ const ORGANIZATION_APPROVAL_REQUIRED: &str = "organization_approval_required";
 const REVISION_CHANGED: &str =
     "The pull request changed while its files were loading. Refresh to open the latest revision.";
 const MAX_PULL_FILES: usize = 3_000;
-// Share the automatic recovery budget across all downloaded versions and
-// generated patches. A reviewer can request the rest for the pinned revision.
+// Share the automatic recovery budget across Git blobs, REST downloads and
+// REST patch reconstruction. Only an explicit request can exceed it.
 const AUTOMATIC_RECOVERY_BYTES: u64 = 16 * 1024 * 1024;
 const PULL_PAGE_SIZE: usize = 25;
 const SEARCH_PAGES: usize = 1_000 / PULL_PAGE_SIZE;
@@ -157,6 +158,7 @@ impl From<GitHubPullFile> for PullFile {
             _ => 'M',
         };
         Self {
+            unavailable: false,
             path: file.filename,
             previous_path: file.previous_filename,
             status,
@@ -242,6 +244,8 @@ pub struct Review {
     viewed: ViewedState,
     id: String,
     files: Vec<PullFile>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    comparison_deferred: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     page_resource: Option<tauri::ResourceId>,
     sync_error: Option<GitHubError>,
@@ -374,6 +378,25 @@ impl ViewedSnapshot {
             ),
         }
     }
+}
+
+async fn read_pull_tree(
+    mut response: reqwest::Response,
+    remaining: &mut u64,
+) -> Option<Vec<PullTreeEntry>> {
+    #[derive(Deserialize)]
+    struct Tree {
+        tree: Vec<PullTreeEntry>,
+        truncated: bool,
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        *remaining = remaining.checked_sub(chunk.len() as u64)?;
+        bytes.extend_from_slice(&chunk);
+    }
+    let tree: Tree = serde_json::from_slice(&bytes).ok()?;
+    (!tree.truncated).then_some(tree.tree)
 }
 
 impl GitHub {
@@ -633,6 +656,28 @@ impl GitHub {
         .await
     }
 
+    async fn pull_trees(
+        &self,
+        repository: &Repository,
+        token: Option<&str>,
+        revisions: [&str; 2],
+    ) -> Option<[Vec<PullTreeEntry>; 2]> {
+        // Bound both listings together before decoding, independently of
+        // blob downloads. A truncated listing cannot reproduce the pinned tree.
+        let mut remaining = AUTOMATIC_RECOVERY_BYTES;
+        let mut trees = [Vec::new(), Vec::new()];
+        for (tree, revision) in trees.iter_mut().zip(revisions) {
+            if !commit_id(revision) {
+                return None;
+            }
+            let path = format!("/repos/{}/git/trees/{revision}", repository.full_name);
+            let request = self.rest_get(&path, token).query(&[("recursive", "1")]);
+            let response = checked(send(request).await.ok()?, PR_MISSING).ok()?;
+            *tree = read_pull_tree(response, &mut remaining).await?;
+        }
+        Some(trees)
+    }
+
     async fn pull_files(
         &self,
         token: Option<&str>,
@@ -648,9 +693,16 @@ impl GitHub {
         let mut baseline = None;
         let mut files = Vec::new();
         for page in 1..=pull.changed_files.min(MAX_PULL_FILES).div_ceil(PAGE_SIZE) {
-            let list: Vec<GitHubPullFile> = self
+            let list: Vec<GitHubPullFile> = match self
                 .json(paged(self.rest_get(&path, token), page), PR_MISSING)
-                .await?;
+                .await
+            {
+                Ok(list) => list,
+                // Large diffs can time out partway through pagination. Keep
+                // earlier evidence and let the pinned trees supply the rest.
+                Err(error) if error.kind == "github" => break,
+                Err(error) => return Err(error),
+            };
             let count = list.len();
             for file in list {
                 // A deleted file links to its before version on the PR itself. This
@@ -687,22 +739,18 @@ impl GitHub {
         &self,
         repository: &Repository,
         token: Option<&str>,
-        base: Option<&str>,
-        head: &str,
         fork: Option<&Repository>,
-        file: &PullFile,
+        [before, after]: [Option<Download<'_>>; 2],
         remaining: &mut u64,
     ) -> Result<PullFilePair> {
         let pair = PullFilePair::new().map_err(|_| GitHubError::new(PR_MISSING))?;
-        if file.status != 'A' {
-            let start = base.ok_or_else(|| GitHubError::new(PR_MISSING))?;
-            let path = file.previous_path.as_deref().unwrap_or(&file.path);
-            self.download_version(repository, token, start, path, pair.before(), remaining)
+        if let Some(before) = before {
+            self.download_version(repository, token, before, pair.before(), remaining)
                 .await?;
         }
-        if file.status != 'D' {
+        if let Some(after) = after {
             if let Err(error) = self
-                .download_version(repository, token, head, &file.path, pair.after(), remaining)
+                .download_version(repository, token, after, pair.after(), remaining)
                 .await
             {
                 let Some(fork) =
@@ -714,7 +762,7 @@ impl GitHub {
                 if let Some(token) = token {
                     self.verify_repository(token, fork).await?;
                 }
-                self.download_version(fork, token, head, &file.path, pair.after(), remaining)
+                self.download_version(fork, token, after, pair.after(), remaining)
                     .await?;
             }
         }
@@ -855,12 +903,43 @@ pub async fn github_pulls(
 // stores independent until the webview releases the response it discarded.
 pub(crate) struct PullPages {
     pages: HashMap<String, PatchPages>,
+    repository_id: u64,
+    private_account: Option<u64>,
     // Fetched objects are private to the open review, just like its patch pages.
     comparison: Option<PullComparison>,
 }
 impl tauri::Resource for PullPages {}
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullIndex {
+    files: Vec<PullFile>,
+    page_resource: Option<tauri::ResourceId>,
+}
+
 impl PullPages {
+    fn publish(
+        webview: &tauri::Webview,
+        files: &[PullFile],
+        repository: &Repository,
+        account_id: Option<u64>,
+        comparison: Option<PullComparison>,
+    ) -> Option<tauri::ResourceId> {
+        let pages: HashMap<_, _> = files
+            .iter()
+            .filter_map(|file| file.pages.as_ref())
+            .map(|pages| (pages.key.clone(), pages.clone()))
+            .collect();
+        (!pages.is_empty() || comparison.is_some()).then(|| {
+            webview.resources_table().add(PullPages {
+                pages,
+                repository_id: repository.id,
+                private_account: account_id.filter(|_| !repository.public),
+                comparison,
+            })
+        })
+    }
+
     pub(crate) fn read(&self, key: &str, page: usize) -> std::result::Result<PatchPage, String> {
         self.pages.get(key).ok_or("Unknown patch")?.read(page)
     }
@@ -898,6 +977,7 @@ pub async fn github_open_pull(
     repository: Repository,
     number: u32,
     load_missing: Option<Revision>,
+    on_paths: tauri::ipc::Channel<PullIndex>,
 ) -> Result<Review> {
     let (session, mut session_expired) = github.review_session(account_id, &repository).await?;
     let token = session
@@ -969,81 +1049,158 @@ pub async fn github_open_pull(
                 compare.matching_base(&files, current.changed_files, current.commits)
             }),
     };
-    let mut fetched = None;
-    if (merge_base.is_none()
-        || files.len() != current.changed_files
-        || files.iter().any(PullFile::needs_patch))
-        && let Some(checkout) = checkout.filter(|path| !path.as_os_str().is_empty())
-    {
-        let full_name = repository.full_name.clone();
-        let pinned = revision.clone();
-        let start = merge_base.clone();
-        let expected = current.changed_files;
-        let commits = current.commits;
-        // Try the checkout first. An unbounded Git fetch requires the reviewer
-        // to request missing changes for this exact revision.
-        let fetch = load_missing.as_ref().map(|_| number);
-        (files, merge_base, fetched) = tauri::async_runtime::spawn_blocking(move || {
-            let comparison = handle.state::<Application>().prepare_pull_comparison(
-                &checkout,
-                &full_name,
-                [&pinned.base, &pinned.head],
-                start.as_deref(),
-                PullRead::Open { fetch, commits },
-            );
-            if let Ok(comparison) = comparison
-                && comparison.recover_files(&mut files, expected).is_ok()
-            {
-                let base = comparison.start().to_owned();
-                let retained = comparison.has_fetched_objects().then_some(comparison);
-                return (files, Some(base), retained);
-            }
-            (files, start, None)
-        })
-        .await
-        .map_err(|_| GitHubError::new(UNEXPECTED_RESPONSE))?;
-    }
     // Leave room for smaller files if one automatic reconstruction is too large.
     let (mut remaining, per_file) = if load_missing.is_some() {
         (u64::MAX, u64::MAX)
     } else {
         (AUTOMATIC_RECOVERY_BYTES, AUTOMATIC_RECOVERY_BYTES / 2)
     };
+    let mut fetched = None;
+    let checkout = checkout.filter(|path| !path.as_os_str().is_empty());
+    let github_only = checkout.is_none();
+    let trees = if github_only
+        && load_missing.is_none()
+        && PullComparison::can_index_automatically(current.changed_files)
+        && let Some(base) = merge_base.as_deref()
+    {
+        github
+            .pull_trees(&repository, read_token, [base, &revision.head])
+            .await
+    } else {
+        None
+    };
+    let compare = if github_only {
+        load_missing.is_some() || trees.is_some()
+    } else {
+        merge_base.is_none()
+            || files.len() != current.changed_files
+            || files.iter().any(PullFile::needs_patch)
+    };
+    // Keep GitHub's verified patch pages readable while Git fetches the
+    // changed blobs. The final review takes ownership of its own page set.
+    let preview_resource = if compare && github_only {
+        PullPages::publish(&webview, &files, &repository, account_id, None)
+    } else {
+        None
+    };
+    if compare {
+        let full_name = repository.full_name.clone();
+        let pinned = revision.clone();
+        let start = merge_base.clone();
+        let expected = current.changed_files;
+        let commits = current.commits;
+        // Linked checkouts can use a user-configured transport. Only fetch
+        // through it on explicit request. Public caches need no credentials.
+        let fetch = load_missing.as_ref().map(|_| number);
+        let cache_token = read_token
+            .filter(|_| checkout.is_none() && !repository.public)
+            .map(str::to_owned);
+        (files, merge_base, fetched, remaining) = tauri::async_runtime::spawn_blocking(move || {
+            let revisions = [pinned.base.as_str(), pinned.head.as_str()];
+            let comparison = match checkout {
+                Some(path) => handle.state::<Application>().prepare_pull_comparison(
+                    &path,
+                    &full_name,
+                    revisions,
+                    start.as_deref(),
+                    PullRead::Open { fetch, commits },
+                ),
+                None => PullComparison::fetch(
+                    &full_name,
+                    number,
+                    revisions,
+                    start.as_deref(),
+                    commits,
+                    cache_token.as_deref(),
+                    match (fetch, &trees) {
+                        (Some(_), _) => PullBlobs::Requested,
+                        (None, Some(trees)) => PullBlobs::Automatic {
+                            trees,
+                            remaining: &mut remaining,
+                            per_file,
+                        },
+                        (None, None) => return (files, start, None, remaining),
+                    },
+                    |entries| {
+                        let mut preview = files.clone();
+                        // A rename with edits can appear as two entries until we have the blobs.
+                        if preview.len() < expected && entries.len() == expected {
+                            let known: HashSet<_> = files.iter().map(|file| &file.path).collect();
+                            preview.extend(
+                                entries
+                                    .into_iter()
+                                    .filter(|file| !known.contains(&file.path)),
+                            );
+                        }
+                        let _ = on_paths.send(PullIndex {
+                            files: preview,
+                            page_resource: preview_resource,
+                        });
+                    },
+                ),
+            };
+            if let Ok(comparison) = comparison
+                && comparison.recover_files(&mut files, expected).is_ok()
+            {
+                let base = comparison.start().to_owned();
+                let retained = comparison.has_fetched_objects().then_some(comparison);
+                return (files, Some(base), retained, remaining);
+            }
+            (files, start, None, remaining)
+        })
+        .await
+        .map_err(|_| GitHubError::new(UNEXPECTED_RESPONSE))?;
+    }
     for file in files.iter_mut().filter(|file| file.needs_patch()) {
         if remaining == 0 {
             break;
         }
         let allowance = remaining.min(per_file);
         let mut available = allowance;
+        let sources = if let Some(blobs) = fetched
+            .as_ref()
+            .and_then(|cache| cache.deferred_blobs(file))
+        {
+            blobs.map(|id| id.map(Download::Blob))
+        } else {
+            let before = if file.status == 'A' {
+                None
+            } else {
+                let Some(revision) = merge_base.as_deref() else {
+                    continue;
+                };
+                Some(Download::Path {
+                    revision,
+                    path: file.previous_path.as_deref().unwrap_or(&file.path),
+                })
+            };
+            let after = (file.status != 'D').then_some(Download::Path {
+                revision: &revision.head,
+                path: &file.path,
+            });
+            [before, after]
+        };
         if let Ok(pair) = github
             .missing_patch(
                 &repository,
                 read_token,
-                merge_base.as_deref(),
-                &revision.head,
                 head_repository.as_ref(),
-                file,
+                sources,
                 &mut available,
             )
             .await
-            && let Ok((text, pages)) = store.compare_pair(&pair, &mut available)
         {
-            file.recover_patch(text, pages);
+            file.recover_patch(&pair, fetched.as_ref(), &mut store, &mut available);
         }
         remaining -= allowance - available;
     }
-    let pages: HashMap<_, _> = files
-        .iter()
-        .filter_map(|file| file.pages.as_ref())
-        .map(|pages| (pages.key.clone(), pages.clone()))
-        .collect();
-    let page_resource = (!pages.is_empty() || fetched.is_some()).then(|| {
-        webview.resources_table().add(PullPages {
-            pages,
-            comparison: fetched,
-        })
-    });
+    let comparison_deferred = github_only && fetched.is_none() && current.changed_files > 0;
+    let page_resource = PullPages::publish(&webview, &files, &repository, account_id, fetched);
+    if let Some(id) = preview_resource {
+        let _ = webview.resources_table().close(id);
+    }
     Ok(Review {
+        comparison_deferred,
         page_resource,
         id: current.node_id.clone(),
         overview: current.into_overview(),
@@ -1214,6 +1371,20 @@ pub async fn github_set_viewed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_tree_responses_must_be_complete_and_fit_together() {
+        let complete = r#"{"tree":[],"truncated":false}"#;
+        let read = |json: &str, remaining: &mut u64| {
+            let response = tauri::http::Response::new(json.to_owned());
+            tauri::async_runtime::block_on(read_pull_tree(response.into(), remaining))
+        };
+        let mut remaining = 2 * complete.len() as u64 - 1;
+        assert!(read(complete, &mut remaining).is_some());
+        assert!(read(complete, &mut remaining).is_none());
+        assert!(read(r#"{"tree":[],"truncated":true}"#, &mut 1_000).is_none());
+        assert!(read(r#"{"tree":[]}"#, &mut 1_000).is_none());
+    }
 
     #[test]
     fn binary_changes_require_the_same_commit_range() {

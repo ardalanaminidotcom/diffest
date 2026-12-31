@@ -48,6 +48,7 @@ interface GitHubViewedState {
 interface GitHubFile extends ChangedFile {
   additions: number;
   deletions: number;
+  unavailable?: boolean;
 }
 
 interface GitHubPullOverview extends GitHubPull {
@@ -66,6 +67,7 @@ interface GitHubPullOverview extends GitHubPull {
 interface GitHubReview extends GitHubViewedState, GitHubPullOverview {
   id: string;
   files: GitHubFile[];
+  comparisonDeferred?: boolean;
   pageResource?: number;
   mergeBase?: string | null;
   headRepository?: GitHubRepository | null;

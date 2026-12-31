@@ -20,7 +20,7 @@ pub use file_details::{FileDetails, FileDetailsSource, FileRead, FileVersionDeta
 pub use patches::{PatchPage, PatchPages, PatchStore, PullFilePair};
 pub use project_icons::{IconFile, ProjectIcon, ProjectIcons};
 pub use project_sources::{GitHubRemote, GitHubRepository};
-pub use pull_comparison::{PullComparison, PullFile, PullRead};
+pub use pull_comparison::{PullBlobs, PullComparison, PullFile, PullRead, PullTreeEntry};
 pub use review_sessions::{ReviewSession, ReviewTab, SavedReviewSessions};
 pub use reviews::{CommitReview, CommitReviewProgress, CommitReviewSummary};
 pub use settings::GitFetchSettings;

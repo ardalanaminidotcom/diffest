@@ -83,6 +83,8 @@ Choose **+ → Add a GitHub repository** and paste a pull request URL to review 
 
 Read the description in **Overview**, then choose **Review changes** to jump to the first unviewed file in **Diff**. When new commits arrive, the current diff stays in place until you choose **Refresh**.
 
+Without a checkout, Diffest uses Git to cache the comparison trees and changed files in a temporary bare repository for the open review. You can select a file while changes are being indexed. Automatic recovery is limited to 8 MiB per file and 16 MiB per review. If changes are missing, **Load missing changes** retries the same revision without those limits and may use substantial temporary disk space. **Full file context unavailable** means the patch is still readable, but unchanged lines can’t be expanded.
+
 Public pull requests work without signing in. To sync viewed marks with GitHub, open **Settings → Global → GitHub** and choose **Connect GitHub**. For private repositories, select **Include private repositories** before connecting or **Enable private repository access** if you're already signed in.
 
 ### Compare branches
