@@ -15,7 +15,7 @@ use std::{
     thread,
 };
 
-const GIT_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
+pub(crate) const GIT_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 const MISSING_MODE: &str = "000000";
 pub(crate) const SYMLINK_MODE: &str = "120000";
 pub(crate) const GITLINK_MODE: &str = "160000";
@@ -85,11 +85,11 @@ fn git_with_storage(
     index: Option<&Path>,
     objects: Option<ObjectSource<'_>>,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
-    // Review patches use the streaming reader below. Do not truncate path lists
-    // or the index records needed to verify a staging operation.
+    // Review diffs use streaming readers. Do not truncate the local index
+    // records needed to verify a staging operation.
     let listing = matches!(
         args,
-        ["ls-files", ..] | ["--literal-pathspecs", "ls-files", ..] | ["diff", "--raw", ..]
+        ["ls-files", ..] | ["--literal-pathspecs", "ls-files", ..]
     );
     run_git(
         directory,
@@ -919,6 +919,7 @@ pub(crate) fn pull_entries(
     directory: &Path,
     start: &str,
     end: &str,
+    automatic: bool,
 ) -> Result<Vec<PullEntry>, String> {
     let args = [
         "diff",
@@ -931,31 +932,71 @@ pub(crate) fn pull_entries(
         end,
         "--",
     ];
-    let records = git_with_objects(directory, &args, &[], Some(ObjectSource::PullCache(None)))?;
-    if records.is_empty() {
-        return Ok(Vec::new());
-    }
-    let changes = raw_records(
-        records
-            .strip_suffix(&[0])
-            .ok_or("Incomplete Git tree comparison")?,
-    )?;
-    Ok(changes
-        .into_iter()
-        .map(|record| {
-            let [old, new, before, after] = record.versions();
-            PullEntry {
-                file: ChangedFile::new(
-                    record.status,
-                    record.path,
-                    record.previous_path,
-                    String::new(),
-                ),
-                before: version(old, before),
-                after: version(new, after),
+    run_git(
+        directory,
+        &args,
+        &[],
+        None,
+        Some(ObjectSource::PullCache(None)),
+        Stdio::null(),
+        |stdout| {
+            if !automatic {
+                return read_pull_entries(stdout);
             }
-        })
-        .collect())
+            // Count all fields, including both paths of a rename. One extra
+            // byte distinguishes an exact fit from a truncated last record.
+            let mut input = stdout.take(GIT_OUTPUT_LIMIT as u64 + 1);
+            let entries = read_pull_entries(&mut input);
+            if input.limit() == 0 {
+                return Err("The full Git path list needs an explicit download.".into());
+            }
+            entries
+        },
+        |_| &[],
+    )
+    .map(|(entries, _)| entries)
+}
+
+fn read_pull_entries(stdout: impl Read) -> Result<Vec<PullEntry>, String> {
+    let mut input = BufReader::new(stdout);
+    let mut field = |buffer: &mut Vec<u8>| -> Result<bool, String> {
+        buffer.clear();
+        let n = input
+            .read_until(0, buffer)
+            .map_err(|error| error.to_string())?;
+        if n == 0 {
+            return Ok(false);
+        }
+        if buffer.pop() != Some(0) || buffer.is_empty() {
+            return Err("Incomplete Git tree comparison".into());
+        }
+        Ok(true)
+    };
+    let mut entries = Vec::new();
+    let mut header = Vec::new();
+    let mut names = [Vec::new(), Vec::new()];
+    while field(&mut header)? {
+        let mut names = names.iter_mut();
+        let record = raw_record(&header, || {
+            let name = names.next().ok_or("Missing Git path")?;
+            if !field(name)? {
+                return Err("Incomplete Git tree comparison".into());
+            }
+            Ok(name.as_slice())
+        })?;
+        let [old, new, before, after] = record.versions();
+        entries.push(PullEntry {
+            file: ChangedFile::new(
+                record.status,
+                record.path,
+                record.previous_path,
+                String::new(),
+            ),
+            before: version(old, before),
+            after: version(new, after),
+        });
+    }
+    Ok(entries)
 }
 
 // Keep all available rename candidates in one diff without passing any
@@ -1568,29 +1609,35 @@ fn version(mode: &str, object_id: &str) -> Option<PatchVersion> {
     })
 }
 
-fn raw_records(records: &[u8]) -> Result<Vec<RawRecord<'_>>, String> {
+fn raw_record<'a>(
+    header: &'a [u8],
+    mut next_path: impl FnMut() -> Result<&'a [u8], String>,
+) -> Result<RawRecord<'a>, String> {
     let invalid = "Unexpected output from Git diff";
+    let header = std::str::from_utf8(header).map_err(|_| invalid)?;
+    let status = header
+        .split_whitespace()
+        .last()
+        .and_then(|s| s.chars().next())
+        .ok_or(invalid)?;
+    let previous_path = matches!(status, 'R' | 'C')
+        .then(&mut next_path)
+        .transpose()?;
+    Ok(RawRecord {
+        header,
+        status,
+        previous_path,
+        path: next_path()?,
+    })
+}
+
+fn raw_records(records: &[u8]) -> Result<Vec<RawRecord<'_>>, String> {
     let mut fields = records.split(|&byte| byte == 0);
     let mut changes = Vec::new();
     while let Some(header) = fields.next() {
-        let header = std::str::from_utf8(header).map_err(|_| invalid)?;
-        let status = header
-            .split_whitespace()
-            .last()
-            .and_then(|s| s.chars().next())
-            .ok_or(invalid)?;
-        let first = fields.next().ok_or(invalid)?;
-        let (previous_path, path) = if matches!(status, 'R' | 'C') {
-            (Some(first), fields.next().ok_or(invalid)?)
-        } else {
-            (None, first)
-        };
-        changes.push(RawRecord {
-            header,
-            status,
-            previous_path,
-            path,
-        });
+        changes.push(raw_record(header, || {
+            fields.next().ok_or_else(|| "Missing Git path".into())
+        })?);
     }
     Ok(changes)
 }

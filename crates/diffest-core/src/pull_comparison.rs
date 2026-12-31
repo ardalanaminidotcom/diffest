@@ -339,6 +339,14 @@ impl PullComparison {
         })
     }
 
+    /// Skip the tree fetch when even the shortest possible raw records
+    /// would overflow the automatic read. The stream still checks actual bytes.
+    pub fn can_index_automatically(changed_files: usize) -> bool {
+        // --raw -z with two full SHA-1 IDs and a one-byte path.
+        const MIN_RECORD_BYTES: usize = 101;
+        changed_files <= git::GIT_OUTPUT_LIMIT / MIN_RECORD_BYTES
+    }
+
     pub fn fetch(
         repository: &str,
         number: u32,
@@ -385,7 +393,12 @@ impl PullComparison {
                 token,
             )?;
         }
-        let mut entries = git::pull_entries(comparison.directory(), &comparison.start, head)?;
+        let mut entries = git::pull_entries(
+            comparison.directory(),
+            &comparison.start,
+            head,
+            matches!(blobs, PullBlobs::Automatic { .. }),
+        )?;
         on_paths(
             entries
                 .iter()

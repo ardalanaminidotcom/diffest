@@ -1050,18 +1050,21 @@ pub async fn github_open_pull(
     };
     let mut fetched = None;
     let checkout = checkout.filter(|path| !path.as_os_str().is_empty());
+    let compare = if checkout.is_none() {
+        load_missing.is_some() || PullComparison::can_index_automatically(current.changed_files)
+    } else {
+        merge_base.is_none()
+            || files.len() != current.changed_files
+            || files.iter().any(PullFile::needs_patch)
+    };
     // Keep GitHub's verified patch pages readable while Git fetches the
     // changed blobs. The final review takes ownership of its own page set.
-    let preview_resource = if checkout.is_none() {
+    let preview_resource = if compare && checkout.is_none() {
         PullPages::publish(&webview, &files, &repository, account_id, None)
     } else {
         None
     };
-    if checkout.is_none()
-        || merge_base.is_none()
-        || files.len() != current.changed_files
-        || files.iter().any(PullFile::needs_patch)
-    {
+    if compare {
         let full_name = repository.full_name.clone();
         let pinned = revision.clone();
         let start = merge_base.clone();

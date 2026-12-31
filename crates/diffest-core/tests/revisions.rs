@@ -3449,6 +3449,120 @@ fn github_only_recovers_available_changes_with_thousands_of_deferred_files() {
 
 #[cfg(unix)]
 #[test]
+fn github_only_defers_large_path_lists_until_the_pinned_review_is_requested() {
+    use std::{io::Write, process::Stdio};
+
+    let Some(upstream) = github_only_fixture(
+        "github_only_defers_large_path_lists_until_the_pinned_review_is_requested",
+    ) else {
+        return;
+    };
+    git(
+        &upstream,
+        &["commit", "--allow-empty", "-m", "Shared baseline"],
+    );
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    fs::write(upstream.join("example"), "hello\n").unwrap();
+    let blob = git(&upstream, &["hash-object", "-w", "example"]);
+    // Build the tree directly to avoid platform-specific checkout path limits.
+    // The paths alone exceed 16 MiB, although all 5,000 files share six bytes.
+    let tree = |entries: String| {
+        let mut child = Command::new("git")
+            .current_dir(&upstream)
+            .arg("mktree")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(entries.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let mut root = tree(
+        (0..5_000)
+            .map(|i| format!("100644 blob {blob}\tfile-{i:04}\n"))
+            .collect(),
+    );
+    let folder = "d".repeat(200);
+    for _ in 0..17 {
+        root = tree(format!("040000 tree {root}\t{folder}\n"));
+    }
+    let head = git(
+        &upstream,
+        &["commit-tree", &root, "-p", &base, "-m", "Long paths"],
+    );
+    git(&upstream, &["update-ref", "refs/pull/42/head", &head]);
+
+    let mut remaining = 1_000_000;
+    let automatic = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Automatic {
+            sizes: &std::collections::HashMap::from([(blob, 6)]),
+            remaining: &mut remaining,
+            per_file: 50,
+        },
+        |_| panic!("A partial index must not replace the GitHub preview"),
+    );
+    assert!(automatic.err().unwrap().contains("explicit download"));
+    assert_eq!(remaining, 1_000_000);
+
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Requested,
+        |paths| {
+            assert_eq!(paths.len(), 5_000);
+            assert!(paths.last().unwrap().path.ends_with("/file-4999"));
+        },
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 5_000).unwrap();
+    let last = files.last().unwrap();
+    assert!(last.path.ends_with("/file-4999"));
+    assert_eq!(last.additions, 1);
+    assert!(!last.needs_patch());
+}
+
+#[test]
+fn github_only_skips_automatic_tree_fetches_when_even_short_paths_would_overflow() {
+    let temp = tempfile::tempdir().unwrap();
+    let upstream = init_project(temp.path());
+    git(
+        &upstream,
+        &["commit", "--allow-empty", "-m", "Shared baseline"],
+    );
+    fs::write(upstream.join("x"), "hello\n").unwrap();
+    git(&upstream, &["add", "x"]);
+    git(&upstream, &["commit", "-m", "One-byte path"]);
+    let record = git(
+        &upstream,
+        &["diff", "--raw", "--no-abbrev", "-z", "HEAD^", "HEAD"],
+    );
+    let count = 16 * 1024 * 1024 / record.len();
+    assert!(diffest_core::PullComparison::can_index_automatically(count));
+    assert!(!diffest_core::PullComparison::can_index_automatically(
+        count + 1
+    ));
+}
+
+#[cfg(unix)]
+#[test]
 fn github_only_keeps_independent_patches_when_an_omitted_rename_is_deferred() {
     let Some(upstream) = github_only_fixture(
         "github_only_keeps_independent_patches_when_an_omitted_rename_is_deferred",
