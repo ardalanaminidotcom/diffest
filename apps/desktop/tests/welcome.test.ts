@@ -933,6 +933,27 @@ it("keeps GitHub-only context pinned until Refresh and identifies missing change
   expect(target.querySelector("#pr-diff-panel details")).toBeNull();
 });
 
+it("offers the pinned comparison when tree indexing was deferred but the GitHub patch is complete", async () => {
+  const review = {
+    ...githubReview,
+    changedFiles: 1,
+    files       : githubReview.files.slice(0, 1),
+  };
+  const target = await openPullOverview({
+    ...review,
+    comparisonDeferred: true,
+  });
+  element(target, "#pr-diff-tab").click();
+  const panel = await vi.waitFor(() => element(target, "#pr-diff-panel"));
+  await vi.waitFor(() => expect(displayedPatch(target)).toContain("new widget"));
+  githubCommands.mockResolvedValue(review);
+  githubButton(panel, "Load missing changes").click();
+  await vi.waitFor(() => expect(panel.querySelector("summary")).toBeNull());
+  expect(githubCommands).toHaveBeenCalledWith("github_open_pull", expect.objectContaining({
+    loadMissing: firstRevision,
+  }));
+});
+
 it("requests missing changes only for the revision the reviewer chose to download", async () => {
   const target = await openPullOverview({
     ...githubReview,

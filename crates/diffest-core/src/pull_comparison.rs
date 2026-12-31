@@ -199,9 +199,18 @@ pub enum PullRead {
     File { status: char },
 }
 
+#[derive(serde::Deserialize)]
+pub struct PullTreeEntry {
+    pub path: String,
+    pub mode: String,
+    pub sha: String,
+    pub size: Option<u64>,
+}
+
 pub enum PullBlobs<'a> {
     Automatic {
-        sizes: &'a HashMap<String, u64>,
+        /// Complete, size-checked recursive listings for the pinned endpoints.
+        trees: &'a [Vec<PullTreeEntry>; 2],
         remaining: &'a mut u64,
         per_file: u64,
     },
@@ -209,11 +218,11 @@ pub enum PullBlobs<'a> {
 }
 
 impl PullBlobs<'_> {
-    fn reserve(&mut self, entry: &git::PullEntry) -> bool {
+    fn reserve(&mut self, entry: &git::PullEntry, sizes: &HashMap<&str, u64>) -> bool {
         let Self::Automatic {
-            sizes,
             remaining,
             per_file,
+            ..
         } = self
         else {
             return true;
@@ -368,30 +377,53 @@ impl PullComparison {
             merge_base,
         )?;
         comparison.git(&["init", "--bare", "--template=", "--object-format=sha1"])?;
-        // The normal case only needs the two endpoint trees. If GitHub
-        // couldn't establish the baseline, get the commit graph first.
-        let options: &[&str] = if merge_base.is_some() {
-            &["--filter=blob:none", "--depth=1"]
-        } else {
-            &["--filter=tree:0"]
+        // Automatic opens need only the two commits. Walking history or
+        // downloading every reachable tree requires Load missing changes.
+        let options: &[&str] = match (&blobs, merge_base) {
+            (PullBlobs::Automatic { .. }, None) => {
+                return Err("Finding the comparison base needs an explicit download.".into());
+            }
+            (PullBlobs::Automatic { .. }, Some(_)) => &["--filter=tree:0", "--depth=1"],
+            (PullBlobs::Requested, Some(_)) => &["--filter=blob:none", "--depth=1"],
+            (PullBlobs::Requested, None) => &["--filter=tree:0"],
         };
         let fetch =
             |target: &str| comparison.fetch_objects(options, &[&comparison.start, target], token);
         if fetch(head).is_err() {
             fetch(&format!("refs/pull/{number}/head"))?;
         }
-        for sha in [comparison.start.as_str(), head] {
-            if comparison.git(&["cat-file", "-t", sha])? != b"commit\n" {
-                return Err("The requested pull request commits are unavailable.".into());
-            }
-        }
-        if merge_base.is_none() {
-            comparison.find_baseline(base, commits)?;
-            comparison.fetch_objects(
-                &["--filter=blob:none", "--depth=1", "--refetch"],
-                &[&comparison.start, head],
-                token,
+        let mut sizes = HashMap::new();
+        if let PullBlobs::Automatic { trees, .. } = &blobs {
+            // Read only the tree ID from each commit, before any trees exist locally.
+            let root = |sha: &str| -> Result<String, String> {
+                let id = comparison.git(&["log", "--no-walk", "--format=%T", sha, "--"])?;
+                Ok(String::from_utf8_lossy(&id).trim_end().to_owned())
+            };
+            git::write_pull_trees(
+                comparison.directory(),
+                trees,
+                [&root(&comparison.start)?, &root(head)?],
             )?;
+            sizes.extend(
+                trees
+                    .iter()
+                    .flatten()
+                    .filter_map(|entry| Some((entry.sha.as_str(), entry.size?))),
+            );
+        } else {
+            for sha in [comparison.start.as_str(), head] {
+                if comparison.git(&["cat-file", "-t", sha])? != b"commit\n" {
+                    return Err("The requested pull request commits are unavailable.".into());
+                }
+            }
+            if merge_base.is_none() {
+                comparison.find_baseline(base, commits)?;
+                comparison.fetch_objects(
+                    &["--filter=blob:none", "--depth=1", "--refetch"],
+                    &[&comparison.start, head],
+                    token,
+                )?;
+            }
         }
         let mut entries = git::pull_entries(
             comparison.directory(),
@@ -407,7 +439,7 @@ impl PullComparison {
         );
         comparison.missing.extend(
             entries
-                .extract_if(.., |entry| !blobs.reserve(entry))
+                .extract_if(.., |entry| !blobs.reserve(entry, &sizes))
                 .map(|entry| (entry.file.path.clone(), entry)),
         );
         let blob_ids: BTreeSet<_> = entries.iter().flat_map(git::PullEntry::blobs).collect();
@@ -443,13 +475,7 @@ impl PullComparison {
                 .all(|status| candidates.clone().any(|(file, _)| file.status == status))
             {
                 comparison.rename_candidates = candidates
-                    .map(|(file, id)| {
-                        let size = match blobs {
-                            PullBlobs::Automatic { sizes, .. } => sizes.get(id).copied(),
-                            PullBlobs::Requested => None,
-                        };
-                        (file.path.clone(), size)
-                    })
+                    .map(|(file, id)| (file.path.clone(), sizes.get(id).copied()))
                     .collect();
             }
         }

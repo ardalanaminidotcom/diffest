@@ -990,11 +990,14 @@ export async function refresh(): Promise<void> {
       <div id="pr-diff-panel" role="tabpanel" aria-labelledby="pr-diff-tab" tabindex="0"
         hidden={panel !== "diff"} class:hidden={panel !== "diff"}
         class="min-h-0 min-w-0 flex-1 flex-col" class:flex={panel === "diff"}>
-        {#if missing.length || files.length < review.changedFiles}
+        {#if missing.length || files.length < review.changedFiles || review.comparisonDeferred}
           {@const current = review}
           <div class="flex shrink-0 flex-wrap items-start gap-2 border-be border-divider px-4 py-2 text-[0.85rem] text-muted">
             <details class="min-w-0 flex-1 basis-52">
               <summary>Some changes are missing or could not be verified</summary>
+              {#if review.comparisonDeferred}
+                <p class="m-0">Load the full Git comparison to verify GitHub’s patches against this revision.</p>
+              {/if}
               {#if files.length < review.changedFiles}
                 <p class="m-0">GitHub returned {files.length} of {review.changedFiles} changed files.</p>
               {/if}

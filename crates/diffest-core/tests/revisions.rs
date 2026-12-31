@@ -2993,6 +2993,7 @@ fn github_only_fixture(name: &str) -> Option<PathBuf> {
 set -eu
 test "$2" = https://github.com/acme/widgets.git
 test "$(git rev-parse --is-bare-repository)" = true
+pwd > "$DIFFEST_TEST_GITHUB_REMOTE/review-cache"
 read -r request
 test "$request" = capabilities
 printf 'connect\n\n'
@@ -3304,6 +3305,111 @@ fn github_only_recovers_other_files_when_one_blob_is_unavailable() {
 }
 
 #[cfg(unix)]
+fn github_trees(
+    upstream: &Path,
+    revisions: [&str; 2],
+    sizes: &std::collections::HashMap<String, u64>,
+) -> [Vec<diffest_core::PullTreeEntry>; 2] {
+    revisions.map(|revision| {
+        let listing = git(upstream, &["ls-tree", "-r", "-t", "-z", revision]);
+        listing
+            .split_terminator('\0')
+            .map(|record| {
+                let (header, path) = record.split_once('\t').unwrap();
+                let mut fields = header.split_whitespace();
+                let mode = fields.next().unwrap();
+                let sha = fields.last().unwrap();
+                diffest_core::PullTreeEntry {
+                    path: path.into(),
+                    mode: mode.into(),
+                    sha: sha.into(),
+                    size: sizes.get(sha).copied(),
+                }
+            })
+            .collect()
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn github_only_fetches_changed_directories_without_their_unchanged_descendants() {
+    let Some(upstream) = github_only_fixture(
+        "github_only_fetches_changed_directories_without_their_unchanged_descendants",
+    ) else {
+        return;
+    };
+    for i in 0..100 {
+        let dir = upstream.join(format!("src/static/{i}/nested"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("value"), format!("{i}\n")).unwrap();
+    }
+    fs::write(upstream.join("src/file"), "before\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "Shared baseline"]);
+    let base = git(&upstream, &["rev-parse", "HEAD"]);
+    fs::write(upstream.join("src/file"), "after\n").unwrap();
+    git(&upstream, &["commit", "-am", "One change"]);
+    let head = git(&upstream, &["rev-parse", "HEAD"]);
+    let sizes = std::collections::HashMap::from([
+        (git(&upstream, &["rev-parse", "HEAD^:src/file"]), 7),
+        (git(&upstream, &["rev-parse", "HEAD:src/file"]), 6),
+    ]);
+    let comparison = diffest_core::PullComparison::fetch(
+        "acme/widgets",
+        42,
+        [&base, &head],
+        Some(&base),
+        1,
+        None,
+        diffest_core::PullBlobs::Automatic {
+            trees: &github_trees(&upstream, [&base, &head], &sizes),
+            remaining: &mut 100,
+            per_file: 50,
+        },
+        |_| {},
+    )
+    .unwrap();
+    let mut files = Vec::new();
+    comparison.recover_files(&mut files, 1).unwrap();
+    assert!(files[0].patch.contains("-before\n+after"));
+    let details = comparison
+        .file_versions("src/file", None, 'M', FileRead::DiffText)
+        .unwrap();
+    assert_eq!(details.before.unwrap().text.as_deref(), Some("before\n"));
+    assert_eq!(details.after.unwrap().text.as_deref(), Some("after\n"));
+    let cache = fs::read_to_string(upstream.parent().unwrap().join("review-cache")).unwrap();
+    let objects = git(
+        Path::new(cache.trim()),
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objecttype)",
+        ],
+    );
+    assert_eq!(objects.lines().filter(|kind| *kind == "tree").count(), 4);
+
+    let mut trees = github_trees(&upstream, [&base, &head], &sizes);
+    trees[1].retain(|entry| entry.path != "src/file");
+    for baseline in [Some(base.as_str()), None] {
+        let result = diffest_core::PullComparison::fetch(
+            "acme/widgets",
+            42,
+            [&base, &head],
+            baseline,
+            1,
+            None,
+            diffest_core::PullBlobs::Automatic {
+                trees: &trees,
+                remaining: &mut 100,
+                per_file: 50,
+            },
+            |_| panic!("An unverified tree must never replace GitHub's files"),
+        );
+        assert!(result.is_err());
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn github_only_limits_automatic_blobs_before_downloading_or_diffing_them() {
     let Some(upstream) = github_only_fixture(
@@ -3348,7 +3454,7 @@ fn github_only_limits_automatic_blobs_before_downloading_or_diffing_them() {
         1,
         None,
         diffest_core::PullBlobs::Automatic {
-            sizes: &sizes,
+            trees: &github_trees(&upstream, [&base, &head], &sizes),
             remaining: &mut remaining,
             per_file: 8_000,
         },
@@ -3424,7 +3530,7 @@ fn github_only_recovers_available_changes_with_thousands_of_deferred_files() {
         1,
         None,
         diffest_core::PullBlobs::Automatic {
-            sizes: &sizes,
+            trees: &github_trees(&upstream, [&base, &head], &sizes),
             remaining: &mut remaining,
             per_file: 50,
         },
@@ -3508,13 +3614,18 @@ fn github_only_defers_large_path_lists_until_the_pinned_review_is_requested() {
         1,
         None,
         diffest_core::PullBlobs::Automatic {
-            sizes: &std::collections::HashMap::from([(blob, 6)]),
+            trees: &github_trees(
+                &upstream,
+                [&base, &head],
+                &std::collections::HashMap::from([(blob, 6)]),
+            ),
             remaining: &mut remaining,
             per_file: 50,
         },
         |_| panic!("A partial index must not replace the GitHub preview"),
     );
-    assert!(automatic.err().unwrap().contains("explicit download"));
+    let error = automatic.err().unwrap();
+    assert!(error.contains("explicit download"), "{error}");
     assert_eq!(remaining, 1_000_000);
 
     let comparison = diffest_core::PullComparison::fetch(
@@ -3627,7 +3738,7 @@ fn github_only_keeps_independent_patches_when_an_omitted_rename_is_deferred() {
             1,
             None,
             diffest_core::PullBlobs::Automatic {
-                sizes: &available,
+                trees: &github_trees(&upstream, [&base, &head], &available),
                 remaining: &mut 20_000,
                 per_file,
             },
@@ -3707,7 +3818,7 @@ fn github_only_checks_the_pinned_symlink_blob_before_recovering_an_omitted_file(
         1,
         None,
         diffest_core::PullBlobs::Automatic {
-            sizes: &Default::default(),
+            trees: &github_trees(&upstream, [&base, &head], &Default::default()),
             remaining: &mut remaining,
             per_file: 50_000,
         },

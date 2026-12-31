@@ -999,6 +999,87 @@ fn read_pull_entries(stdout: impl Read) -> Result<Vec<PullEntry>, String> {
     Ok(entries)
 }
 
+// Recreate only the directories Git needs to traverse. mktree hashes the
+// original names, modes and IDs without fetching any referenced objects.
+pub(crate) fn write_pull_trees(
+    directory: &Path,
+    trees: &[Vec<crate::PullTreeEntry>; 2],
+    roots: [&str; 2],
+) -> Result<(), String> {
+    use std::io::{Seek, Write};
+
+    let directories = trees.each_ref().map(|tree| {
+        tree.iter()
+            .filter(|entry| entry.mode == "040000")
+            .map(|entry| (entry.path.as_str(), entry.sha.as_str()))
+            .collect::<BTreeMap<_, _>>()
+    });
+    let mut input = io::BufWriter::new(tempfile::tempfile_in(directory).map_err(index_error)?);
+    let mut expected = Vec::new();
+    for (side, tree) in trees.iter().enumerate() {
+        let mut changed = BTreeMap::from([("", Vec::new())]);
+        for (&path, &id) in &directories[side] {
+            if directories[1 - side].get(path) != Some(&id) {
+                changed.insert(path, Vec::new());
+            }
+        }
+        for entry in tree {
+            let (parent, name) = entry.path.rsplit_once('/').unwrap_or(("", &entry.path));
+            if let Some(children) = changed.get_mut(parent) {
+                children.push((name, entry));
+            }
+        }
+        for (path, children) in changed {
+            expected.push(if path.is_empty() {
+                roots[side]
+            } else {
+                directories[side][path]
+            });
+            for (name, entry) in children {
+                let kind = match entry.mode.as_str() {
+                    "040000" => "tree",
+                    "160000" => "commit",
+                    "100644" | "100755" | "120000" => "blob",
+                    _ => return Err("Invalid Git tree mode.".into()),
+                };
+                if name.is_empty()
+                    || name.contains('\0')
+                    || entry.sha.len() != 40
+                    || !entry.sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return Err("Invalid Git tree entry.".into());
+                }
+                write!(input, "{} {kind} {}\t{name}\0", entry.mode, entry.sha)
+                    .map_err(index_error)?;
+            }
+            input.write_all(&[0]).map_err(index_error)?;
+        }
+    }
+    let mut input = input
+        .into_inner()
+        .map_err(|error| index_error(error.into_error()))?;
+    input.rewind().map_err(index_error)?;
+    run_git(
+        directory,
+        &["mktree", "--missing", "--batch", "-z"],
+        &[],
+        None,
+        Some(ObjectSource::PullCache(None)),
+        input.into(),
+        |stdout| {
+            let mut ids = BufReader::new(stdout).lines();
+            for id in expected {
+                if ids.next().transpose().map_err(index_error)?.as_deref() != Some(id) {
+                    return Err("GitHub's tree listing does not match the pinned revision.".into());
+                }
+            }
+            Ok(())
+        },
+        |_| &[],
+    )
+    .map(|_| ())
+}
+
 // Keep all available rename candidates in one diff without passing any
 // repository paths on the command line. Only the bare review cache is written.
 pub(crate) fn pull_patch_trees(
